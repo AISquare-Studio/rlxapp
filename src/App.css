@@ -128,7 +128,8 @@ a {
 }
 
 .titlebar__brand {
-  width: var(--brand-width);
+  flex: 0 1 var(--brand-width);
+  min-width: 0;
   display: flex;
   justify-content: center;
 }
@@ -140,11 +141,13 @@ a {
 }
 
 .titlebar__nav {
+  flex: none;
   display: flex;
   gap: var(--rlx-space-1);
 }
 
 .titlebar__tools {
+  flex: none;
   display: flex;
   gap: var(--rlx-space-1);
 }
@@ -2538,7 +2541,8 @@ input[type="color"] {
 
 /* ---- 2-way split: the centre's slim navigation line ------------------------------------- */
 .titlebar__spacer {
-  flex: 1;
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 .center-nav {
@@ -2681,7 +2685,9 @@ input[type="color"] {
   padding: 0 var(--gap);
 }
 
+/* The window's own buttons never shrink or move: the middle of the bar gives way first. */
 .window-buttons {
+  flex: none;
   display: flex;
   align-self: stretch;
   align-items: center;
@@ -2713,10 +2719,16 @@ input[type="color"] {
 
 /* ---- sessions: where this window is, and "+ New session" (src/sessions/) ------------------- */
 .session-controls {
+  flex: 0 1 auto;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: var(--rlx-space-3);
   margin-left: var(--rlx-space-2);
+}
+
+.session-controls__actions {
+  flex: none;
 }
 
 /* While a dialog is open, the bar's app controls wait (inert), and look it. */
@@ -2725,6 +2737,8 @@ input[type="color"] {
 }
 
 .titlebar__session {
+  flex: 0 1 auto;
+  min-width: 0;
   display: inline-flex;
   align-items: center;
   gap: var(--rlx-space-2);
@@ -2735,6 +2749,7 @@ input[type="color"] {
 }
 
 .titlebar__session > span {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -3258,4 +3273,29 @@ label.account-option,
 
 .agent-row__hold:empty {
   display: none;
+}
+
+/* A narrow window (the app's minimum is 480 px): "+ New session" shows its + alone, and the bar
+   tightens, so the window's own buttons always fit. The session label ellipsizes as needed. */
+@media (max-width: 720px) {
+  .titlebar {
+    gap: var(--rlx-space-2);
+  }
+
+  .split-button__label {
+    display: none;
+  }
+
+  .split-button__main {
+    padding: 0 var(--rlx-space-2);
+  }
+
+  .session-controls {
+    gap: var(--rlx-space-2);
+    margin-left: 0;
+  }
+
+  .window-buttons {
+    margin-left: 0;
+  }
 }

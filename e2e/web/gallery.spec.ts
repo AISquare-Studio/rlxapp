@@ -293,6 +293,15 @@ for (const theme of ["dark", "light"] as const) {
     await shot(page, `${label}-35-chrome-windows-setup`);
   });
 
+  test(`the title bar at the 480 px minimum in ${label}`, async ({ page }) => {
+    await page.setViewportSize({ width: 480, height: 360 });
+    for (const os of ["windows", "linux"] as const) {
+      await openShell(page, { theme, chrome: os });
+      await page.waitForTimeout(400);
+      await shot(page, `${label}-${os === "windows" ? 51 : 52}-chrome-480-${os}`);
+    }
+  });
+
   test(`sessions in ${label}`, async ({ page }) => {
     test.setTimeout(120_000);
     // Dialogs fade in; shoot them once they're still.

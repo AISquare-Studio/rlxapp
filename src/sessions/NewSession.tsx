@@ -83,8 +83,9 @@ function SplitButton({ onLocal, onSsh }: { onLocal: () => void; onSsh: () => voi
 
   return (
     <div className="split-button" role="group" aria-label="New session" ref={root} onKeyDown={onKeyDown}>
-      <button type="button" className="split-button__main" onClick={onLocal}>
-        <Icon name="plus" size={14} /> New session
+      {/* Named for assistive tech even when a narrow window shows only the + (App.css). */}
+      <button type="button" className="split-button__main" aria-label="New session" onClick={onLocal}>
+        <Icon name="plus" size={14} /> <span className="split-button__label">New session</span>
       </button>
       <button
         ref={toggle}

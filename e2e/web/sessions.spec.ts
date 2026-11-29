@@ -323,6 +323,50 @@ test.describe("a long SSH dialog at 960x640: 9 saved + 5 recent", () => {
   });
 });
 
+test.describe("the title bar at the minimum width, 480 px", () => {
+  test.use({ viewport: { width: 480, height: 360 } });
+
+  async function barFits(page: Page) {
+    const [scrollWidth, clientWidth] = await page.locator("header.titlebar").evaluate((el) => [el.scrollWidth, el.clientWidth]);
+    expect(scrollWidth, "the bar never overflows").toBeLessThanOrEqual(clientWidth);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth), "nor does the page").toBeLessThanOrEqual(480);
+  }
+
+  async function onScreenAndHittable(page: Page, button: ReturnType<Page["getByRole"]>, name: string) {
+    await expect(button).toBeInViewport({ ratio: 1 });
+    const b = (await button.boundingBox())!;
+    const hit = await page.evaluate(([x, y]) => document.elementFromPoint(x!, y!)?.closest("button")?.getAttribute("aria-label") ?? null, [b.x + b.width / 2, b.y + b.height / 2]);
+    expect(hit, `${name} is what a click there hits`).toBe(name);
+  }
+
+  for (const os of ["windows", "linux"] as const) {
+    test(`${os}: Minimize, Maximize and Close stay fully on screen and hit-testable, with a long session label too`, async ({ page }) => {
+      await openShell(page, { chrome: os });
+      for (const stage of ["Local", "a long SSH profile name"]) {
+        if (stage !== "Local") {
+          await connectNew(page, "devbox", { name: "The build server in the basement rack" });
+          await expect(sessionLabel(page)).toHaveText("The build server in the basement rack");
+        }
+        await barFits(page);
+        const windowButtons = page.getByRole("group", { name: "Window" });
+        for (const name of ["Minimize", "Maximize", "Close"]) await onScreenAndHittable(page, windowButtons.getByRole("button", { name }), name);
+        // The middle gave way: "+ New session" is its + alone here, still named, still on screen.
+        await onScreenAndHittable(page, page.getByRole("group", { name: "New session" }).getByRole("button", { name: "New session" }), "New session");
+        await expect(page.getByRole("group", { name: "New session" }).getByText("New session", { exact: true })).toBeHidden();
+      }
+      // Maximize still works from there.
+      await page.getByRole("group", { name: "Window" }).getByRole("button", { name: "Maximize" }).click();
+      await expect(page.getByRole("group", { name: "Window" }).getByRole("button", { name: "Restore" })).toBeInViewport({ ratio: 1 });
+    });
+  }
+
+  test("macos: the bar fits beside the traffic lights", async ({ page }) => {
+    await openShell(page, { chrome: "macos" });
+    await barFits(page);
+    await expect(page.getByRole("button", { name: "About rlx" })).toBeInViewport({ ratio: 1 });
+  });
+});
+
 test.describe("window chrome", () => {
   for (const os of ["windows", "linux"] as const) {
     test(`${os}: the app draws minimize, maximize and close at the bar's right end`, async ({ page }) => {
