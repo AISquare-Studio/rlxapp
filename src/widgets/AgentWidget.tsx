@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AGENT_WIDGET_HTML } from "../engine/fake/data.ts";
-import { newRunId, useWidgetData } from "../engine/hooks.ts";
+import { AccountNotice } from "../accounts/AccountNotice.tsx";
+import { useRoute } from "../accounts/useRoute.ts";
+import { canRun } from "../core/accounts.ts";
+import { useWidgetData } from "../engine/hooks.ts";
+import type { AccountChoice } from "../engine/types.ts";
 import type { WidgetSource } from "../platform/index.ts";
 import type { WidgetBounds } from "../platform/widgetHost.ts";
 import { useApp } from "../state/context.ts";
@@ -175,31 +179,29 @@ export function AgentWidget({ widget }: { widget: WidgetInstance }) {
   return <AgentFrame id={widget.id} version={1} title={widget.title ?? "Agent-made widget"} html={widget.html ?? AGENT_WIDGET_HTML} data={data ?? []} />;
 }
 
-/** The mock flow behind "Ask <Agent> to make a widget": a WidgetAuthor run, a preview, then Add. */
-export function AskAgentFlow({ onClose, onAdd }: { onClose: () => void; onAdd: (title: string, html: string) => void }) {
-  const { engine, state } = useApp();
+/**
+ * "Ask <Agent> to make a widget": a widget_author run through the core, on the account it was
+ * asked from (the Ask widget's "Using account"), then a preview, then Add.
+ */
+export function AskAgentFlow({ account, onClose, onAdd }: { account: AccountChoice; onClose: () => void; onAdd: (title: string, html: string) => void }) {
+  const { core, state } = useApp();
   const [prompt, setPrompt] = useState("A widget with my open pull requests");
-  const [phase, setPhase] = useState<"ask" | "building" | "preview">("ask");
+  const [phase, setPhase] = useState<"ask" | "building" | "preview" | "failed">("ask");
   const [result, setResult] = useState<{ title: string; html: string } | null>(null);
   const agent = state.settings.agentName;
+  // Making a widget mounts no connectors: only the account it was asked from matters.
+  const r = useRoute([], account);
+  const held = !canRun(r);
 
   const build = async () => {
     setPhase("building");
-    const id = await engine.run({
-      id: newRunId(),
-      kind: "widget_author",
-      prompt,
-      mount: { kind: "no_tools" },
-      needsConnectors: [],
-      persist: false,
-    });
-    const off = engine.attach(id, 1, ({ event }) => {
-      if (event.type !== "finished") return;
-      off();
-      const output = event.output as { html: string } | undefined;
-      setResult({ title: prompt, html: output?.html ?? AGENT_WIDGET_HTML });
+    try {
+      setResult(await core.authorWidget(prompt, account));
       setPhase("preview");
-    });
+    } catch {
+      // A held account shows its notice above; an engine's own failure reason isn't for people.
+      setPhase("failed");
+    }
   };
 
   return (
@@ -217,7 +219,7 @@ export function AskAgentFlow({ onClose, onAdd }: { onClose: () => void; onAdd: (
             </button>
           </>
         ) : (
-          <button type="button" className="button button--primary" disabled={phase === "building" || !prompt.trim()} onClick={() => void build()}>
+          <button type="button" className="button button--primary" disabled={phase === "building" || !prompt.trim() || held} onClick={() => void build()}>
             {phase === "building" ? `${agent} is building…` : "Make it"}
           </button>
         )
@@ -231,10 +233,14 @@ export function AskAgentFlow({ onClose, onAdd }: { onClose: () => void; onAdd: (
           </div>
         </div>
       ) : (
+        <>
+        {held ? <AccountNotice r={r} subject="the new widget" /> : null}
+        {phase === "failed" && !held ? <p className="muted">That didn't work. Try again, or describe it differently.</p> : null}
         <label className="field">
           <span>What should it show?</span>
           <textarea rows={3} value={prompt} onChange={(e) => setPrompt(e.target.value)} disabled={phase === "building"} />
         </label>
+        </>
       )}
       {phase === "building" ? (
         <div className="progress" role="progressbar" aria-label="Building the widget">

@@ -77,6 +77,8 @@ pub trait Engine: Send + Sync {
     async fn status(&self) -> Result<EngineStatus>;
     async fn sign_in(&self) -> Result<BoxStream<'static, SignInStep>>;
     async fn connectors(&self) -> Result<Vec<Connector>>;          // §4
+    async fn accounts(&self, refresh: bool) -> Result<Vec<ClaudeAccount>>; // §4.1: connectors by account
+    async fn connect_connector(&self, account: &str, connector: &str) -> Result<BoxStream<'static, ConnectorSignInStep>>;
     async fn run(&self, req: RunRequest) -> Result<RunId>;
     async fn runs(&self) -> Result<Vec<RunSummary>>;               // everything rlxd knows, live or ended
     async fn attach(&self, run: &RunId, from_seq: u64) -> Result<BoxStream<'static, Seq<RunEvent>>>;
@@ -89,7 +91,8 @@ pub struct RunRequest {
     pub kind: RunKind,       // Task | WidgetRefresh | Watch | Check | SendExecutor | WidgetAuthor | ParseInstruction
     pub prompt: String,
     pub mount: Mount,                    // NoTools (--tools "" --strict-mcp-config) | Connectors(Vec<String>)
-    pub needs_connectors: Vec<String>,   // must be "connected" in system/init (§4)
+    pub needs_connectors: Vec<String>,   // the run's connectors: Auto routes on them (§4.1); "connected" in system/init (§4)
+    pub account: AccountChoice,          // Auto | Pinned(account id) (§4.1)
     pub output_schema: Option<serde_json::Value>,
     pub persist: bool,                   // false = --no-session-persistence (§14)
 }
@@ -166,6 +169,19 @@ type SendAdapter = {          // shipped data, one per send tool
 ```
 
 **Access and send adapters are data, not code.** Access comes from MCP `readOnlyHint` (ask H), else a shipped table, else name heuristics (`get`, `list`, `search`, `read`); unmatched tools are `unknown`, treated as writes. Access never lets a call skip the gate (§8.1), and heuristics only label tools: a refresh may call a tool only if `readOnlyHint` or the table marks it read, since writes can look like reads (`mark-as-read`). A send adapter tells the core where a send tool keeps destination, recipients, body, thread and format, to append the sign-off, check `maxChars` and match destinations; the claude.ai tools' paths are unconfirmed. A write tool without one only produces a raw Draft for the owner: no standing approval, no Auto.
+
+### 4.1 Connector-aware accounts (task #23)
+
+People connect each connector on only one of their Claude accounts, or one set per company. So the unit is **(account, connector, status)**, not whether a connector exists, and two accounts can sign the same connector in to different workspaces.
+
+- **The map.** `Engine::accounts` mirrors `rlx accounts connectors [--refresh] --json`: per account, its id (`slot-1`), a label (`slot 1 (work)`, never an email), its weekly headroom and any usage limit, and each connector it lists with its status (`connected`, `needs-auth`, `failed`), its kind (claude.ai or local) and, where the connector can say, the workspace it signs in to. It lives in the rlx home, so every device shares it; the pickers show when it was checked, with a Refresh.
+- **Connect.** `Engine::connect_connector` signs a connector in on one account (rlxd's `connectors.login`, `claude mcp login` in that account's home). The FakeEngine flips the status after a mock sign-in.
+- **The rule** (`src/core/accounts.ts`, pure, unit-tested). Auto takes an account where ALL the run's connectors are connected, then the most headroom, ties in slot order. A pin wins: the run goes there or waits, never elsewhere.
+  - **Identity:** when the qualifying accounts sign a connector in to different workspaces, Auto asks once, and the answer is a routing preference.
+  - **Limits:** when every qualifying account is usage-limited, nothing moves silently. The run waits, and the owner sees, e.g., "Slack is only connected on slot 1, limited until 17:00. Connect Slack on another account to avoid waiting.", with Wait and "Connect Slack on slot 2".
+- **Who decides.** Requests carry the owner's choice (`account: auto | pinned`) and their connectors (`needs_connectors`); the host routes Auto by the same rule. The core checks the route first, and holds a widget refresh or a wake that can't go where it should: the widget shows why in place of its data, and the agent's channel says why it didn't wake.
+- **Where it's stored.** Pins on widgets and agents, and the routing preferences (`connectorAccounts`), are host settings, so every device routes the same way.
+- **On screen.** Every widget that runs anything (not the clock, timer or pomodoro) and every agent has a "Using account" picker: Auto, or a pinned account, with each account's line for that widget's connectors ("slot 1 · Slack ✓", "slot 2 · Slack needs sign-in", "slot 4 · no Slack"). A broken one offers Connect.
 
 ## 5. Widget runtime
 

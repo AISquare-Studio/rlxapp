@@ -1,8 +1,14 @@
 import { useEffect, useState } from "react";
-import { useAgents } from "../agents/useAgents.ts";
+import { AgentHold } from "../accounts/AgentAccount.tsx";
+import { agentSurface, type HoldSurface } from "../accounts/noticePlan.ts";
+import { NoticeScope } from "../accounts/noticeScope.tsx";
+import { WidgetAccount } from "../accounts/WidgetAccount.tsx";
+import { useAgents, useRunningAgents } from "../agents/useAgents.ts";
 import { PriorityCard } from "../chat/Cards.tsx";
 import { LINEAR } from "../core/connectors.ts";
+import { dataJob, jobConnectors, usesAccount } from "../core/widgets.ts";
 import { useNow } from "../engine/hooks.ts";
+import { AUTO_ACCOUNT, type AccountChoice } from "../engine/types.ts";
 import { MANAGER_ID, agentStatus, scheduleLabel, wakeLabel } from "../state/agents.ts";
 import { useApp } from "../state/context.ts";
 import { NeedsYou } from "../shell/NeedsYou.tsx";
@@ -105,6 +111,7 @@ function StartOfDay() {
           />
         </div>
       </div>
+      <AgentHold agent={agent} />
       {briefing ? <PriorityCard card={briefing.card} /> : <p className="muted empty-quiet">Nothing yet. It fills in after its next run.</p>}
     </section>
   );
@@ -120,13 +127,25 @@ export function Home() {
     platform.setWidgetsCovered(covered);
   }, [platform, covered]);
   const [picker, setPicker] = useState(false);
-  const [asking, setAsking] = useState(false);
+  /** The Ask flow is open, making a widget on this account. */
+  const [asking, setAsking] = useState<AccountChoice | null>(null);
   const [settingsFor, setSettingsFor] = useState<string | null>(null);
+  const running = useRunningAgents();
+  // What may be held on Home, in reading order: Start of day, then the widgets. One cause, one
+  // full notice; the rest show a quiet line.
+  const briefing = state.agents.find((a) => a.role === "briefing");
+  const surfaces: HoldSurface[] = [
+    ...(briefing ? agentSurface(briefing, running.has(briefing.id)) : []),
+    ...widgets.flatMap((w) => {
+      const job = dataJob(w, state.settings);
+      return job ? [{ key: `widget:${w.id}`, connectors: jobConnectors(job), choice: w.account ?? AUTO_ACCOUNT }] : [];
+    }),
+  ];
 
   const add = (type: WidgetType, connector?: string) => {
     if (type === "ask") {
       setPicker(false);
-      setAsking(true);
+      setAsking(AUTO_ACCOUNT);
       return;
     }
     widgetCounter += 1;
@@ -136,6 +155,7 @@ export function Home() {
   };
 
   return (
+    <NoticeScope surfaces={surfaces}>
     <div className="home">
       <CenterNav
         title="Home"
@@ -161,7 +181,8 @@ export function Home() {
         {widgets.map((widget, index) => {
           const title = titleOf(widget, agentName);
           const settingsOpen = settingsFor === widget.id;
-          const hasSettings = widget.type === "slack" || widget.type === "gmail";
+          // Every widget that runs anything has settings: at least its "Using account".
+          const hasSettings = usesAccount(widget);
           const move = (to: number) => void core.moveWidget(widget.id, to);
           return (
             <WidgetCard
@@ -188,6 +209,7 @@ export function Home() {
                 ) : null
               }
             >
+              <WidgetAccount widget={widget} title={title} settingsOpen={settingsOpen}>
               {widget.type === "slack" ? <SlackDigestWidget widget={widget} settingsOpen={settingsOpen} /> : null}
               {widget.type === "gmail" ? <GmailWidget widget={widget} settingsOpen={settingsOpen} /> : null}
               {widget.type === "clock" ? <ClockWidget /> : null}
@@ -198,11 +220,12 @@ export function Home() {
               {widget.type === "ask" ? (
                 <div className="ask-card">
                   <p>Describe a widget and {agentName} builds it, previews it, and adds it when you say so.</p>
-                  <button type="button" className="button button--primary" onClick={() => setAsking(true)}>
+                  <button type="button" className="button button--primary" onClick={() => setAsking(widget.account ?? AUTO_ACCOUNT)}>
                     <Icon name="sparkle" size={16} /> Ask {agentName} to make a widget
                   </button>
                 </div>
               ) : null}
+              </WidgetAccount>
             </WidgetCard>
           );
         })}
@@ -225,15 +248,17 @@ export function Home() {
 
       {asking ? (
         <AskAgentFlow
-          onClose={() => setAsking(false)}
+          account={asking}
+          onClose={() => setAsking(null)}
           onAdd={(title, html) => {
             widgetCounter += 1;
             void core.addWidget({ id: `w-agent-${Date.now().toString(36)}-${widgetCounter}`, type: "agent", title, html });
-            setAsking(false);
+            setAsking(null);
             toast(`${agentName} added “${title}”`, "success");
           }}
         />
       ) : null}
     </div>
+    </NoticeScope>
   );
 }

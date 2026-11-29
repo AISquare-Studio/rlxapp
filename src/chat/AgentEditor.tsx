@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { AccountFold } from "../accounts/AgentAccount.tsx";
 import { connectorLabel } from "../core/connectors.ts";
 import { USER_CONNECTORS, scheduleLabel, type AgentOutput, type Schedule } from "../state/agents.ts";
 import type { Proposal } from "../state/model.ts";
@@ -22,8 +23,9 @@ function Fold({ fold, summary, children }: { fold: boolean; summary: string; chi
 }
 
 /**
- * Edits an agent's setup: name, connectors (chips, never a fixed list), schedule, silent/loud and
- * output. With `fold`, the schedule, mode and outputs sit behind a summary line.
+ * Edits an agent's setup: name, connectors (chips, never a fixed list), its "Using account"
+ * (behind a summary line), schedule, silent/loud and output. With `fold`, the schedule, mode and
+ * outputs sit behind a summary line too.
  */
 export function AgentEditor({ value, onChange, idPrefix, fold = false }: { value: Proposal; onChange: (next: Proposal) => void; idPrefix: string; fold?: boolean }) {
   const set = (patch: Partial<Proposal>) => onChange({ ...value, ...patch });
@@ -70,6 +72,7 @@ export function AgentEditor({ value, onChange, idPrefix, fold = false }: { value
           </label>
         ) : null}
       </fieldset>
+      <AccountFold connectors={value.connectors} value={value.account} onChange={(account) => set({ account })} name={`${idPrefix}-account`} />
       <Fold
         fold={fold}
         summary={`${scheduleLabel(value.schedule)} · ${value.mode === "loud" ? "Loud" : "Silent"} · ${value.outputs.map((o) => OUTPUTS.find((x) => x.id === o)?.label ?? o).join(", ") || "No output"}`}

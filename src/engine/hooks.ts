@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import type { WidgetData } from "../core/types.ts";
 import { useApp } from "../state/context.ts";
 import type { WidgetInstance } from "../state/model.ts";
 import type { HostSettings, RunEvent, RunSummary, Seq } from "./types.ts";
@@ -57,7 +58,7 @@ export function useNow(ms = 1000): number {
 
 export interface WidgetDataView<T> {
   data: T | null;
-  status: "refreshing" | "ok" | "error";
+  status: WidgetData["status"];
   fetchedAt: number | null;
   refresh: () => void;
 }

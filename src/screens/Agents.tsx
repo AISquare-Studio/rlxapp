@@ -1,3 +1,6 @@
+import { AgentAccountLine, AgentHold } from "../accounts/AgentAccount.tsx";
+import { agentSurface } from "../accounts/noticePlan.ts";
+import { NoticeScope } from "../accounts/noticeScope.tsx";
 import { AgentActions, LastRun, ModeChip, StatusChip } from "../agents/AgentDetails.tsx";
 import { useAgents } from "../agents/useAgents.ts";
 import { connectorLabel } from "../core/connectors.ts";
@@ -15,7 +18,10 @@ export function Agents() {
   const { agents, running, simulateNine } = useAgents();
   const now = useNow(30_000);
   const hasBriefing = agents.some((a) => a.role === "briefing");
+  // One cause, one full notice on this screen: the rows in order; the rest show a quiet line.
+  const surfaces = agents.flatMap((a) => agentSurface(a, running.has(a.id)));
   return (
+    <NoticeScope surfaces={surfaces}>
     <div className="agents-screen">
       <CenterNav
         title="Agents"
@@ -46,6 +52,9 @@ export function Agents() {
                 <StatusChip status={status} />
               </div>
               <AgentActions agent={agent} extra={[{ label: "Open channel", onSelect: () => navigate({ name: "channel", id: agent.id }) }]} />
+              <div className="agent-row__hold">
+                <AgentHold agent={agent} />
+              </div>
               <details className="fold agent-row__details">
                 <summary>Details</summary>
                 <dl className="facts">
@@ -69,6 +78,10 @@ export function Agents() {
                       ))}
                     </ul>
                   </dd>
+                  <dt>Using account</dt>
+                  <dd>
+                    <AgentAccountLine agent={agent} />
+                  </dd>
                 </dl>
               </details>
             </li>
@@ -86,5 +99,6 @@ export function Agents() {
         </div>
       ) : null}
     </div>
+    </NoticeScope>
   );
 }

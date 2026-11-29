@@ -13,7 +13,7 @@
  * handoff addendum §4), so every device on that host sees them; device-local settings stay in
  * this device's `DeviceStore`. `FakeCore` (./fake/) implements this over any `Engine`.
  */
-import type { HostSettings, Unsubscribe } from "../engine/types.ts";
+import type { AccountChoice, ClaudeAccount, HostSettings, Unsubscribe } from "../engine/types.ts";
 import type { Agent } from "../state/agents.ts";
 import type { ActivityItem, Card, Draft, Message, Notice, Proposal, SendMode, Settings, StandingApproval, WidgetInstance } from "../state/model.ts";
 import type { ConnectorId } from "./connectors.ts";
@@ -29,8 +29,21 @@ export type PriorityCard = Extract<Card, { type: "priority" }>;
 export interface WidgetData {
   /** null until the first good refresh. */
   data: unknown;
-  status: "refreshing" | "ok" | "error";
+  /** `held`: its account route isn't ready (src/core/accounts.ts), so the refresh waits; nothing moves silently. */
+  status: "refreshing" | "ok" | "error" | "held";
   fetchedAt: number | null;
+}
+
+/** The Claude accounts rlx can run on, with their connectors and usage (task #23). */
+export interface AccountsView {
+  /** null until the engine's first answer. */
+  list: ClaudeAccount[] | null;
+  /** A Refresh is checking them again. */
+  refreshing: boolean;
+  /** A connector sign-in in progress. */
+  connecting: { account: string; connector: ConnectorId } | null;
+  /** Limited accounts the owner chose to wait for: their held work waits quietly until they reset. */
+  waitingFor: string[];
 }
 
 /** Everything the core knows, as one immutable value; a new object after every change. */
@@ -62,6 +75,8 @@ export interface CoreSnapshot {
   pendingMarker: PendingMarker;
   /** The rlx service's settings (start at login, its tray icon), from the engine; null until read. */
   service: HostSettings | null;
+  /** Every Claude account's connectors and usage, for the "Using account" pickers. */
+  accounts: AccountsView;
 }
 
 /** A draft as an agent or widget proposes it; the core gives it an id, a time and its status. */
@@ -103,10 +118,13 @@ export interface Core {
   refreshWidget(id: string): Promise<void>;
 
   // ---- agents and their schedule -------------------------------------------------------------
-  /** Starts one run of the agent's job now, unless one is live. */
+  /**
+   * Starts one run of the agent's job now, unless one is live, or its account route isn't ready:
+   * then nothing runs, and its channel says why (nothing moves silently).
+   */
   wake(agentId: string): Promise<void>;
   setPaused(agentId: string, paused: boolean): Promise<void>;
-  /** Saves an edited definition (name, connectors, schedule, mode, outputs). */
+  /** Saves an edited definition (name, connectors, account, schedule, mode, outputs). */
   editAgent(agentId: string, next: Proposal): Promise<void>;
 
   // ---- conversations -------------------------------------------------------------------------
@@ -132,6 +150,26 @@ export interface Core {
   /** Stops Auto's hold; the draft waits again. */
   undoSend(id: string): Promise<void>;
   revokeApproval(id: string): Promise<void>;
+
+  /**
+   * Makes a widget from what the owner asked for (the Ask flow's widget_author run), on
+   * `account`; resolves with its title and HTML, for the preview.
+   */
+  authorWidget(prompt: string, account: AccountChoice): Promise<{ title: string; html: string }>;
+
+  // ---- accounts and their connectors (task #23) ------------------------------------------------
+  /** Checks every account's connectors again. */
+  refreshAccounts(): Promise<void>;
+  /** Signs `connector` in on `account`; resolves whether it's connected now. Held work retries. */
+  connectConnector(account: string, connector: ConnectorId): Promise<boolean>;
+  /** Which account a widget's refreshes use. An agent's goes with its definition (`editAgent`). */
+  setWidgetAccount(widgetId: string, choice: AccountChoice): Promise<void>;
+  /** Answers Auto's one question: for `connector`, use `account` (and its workspace). A host setting. */
+  preferAccount(connector: ConnectorId, account: string): Promise<void>;
+  /** Forgets that answer: Auto asks again. */
+  forgetPreference(connector: ConnectorId): Promise<void>;
+  /** The owner chose to wait for a limited account: its held work runs when the limit resets. */
+  waitFor(account: string): Promise<void>;
 
   // ---- notifications ---------------------------------------------------------------------------
   dismissNotice(id: string): Promise<void>;

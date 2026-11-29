@@ -20,6 +20,16 @@ export interface DataJob {
   account: AccountChoice;
 }
 
+/** The connectors a data job's runs mount: what Auto routes on. */
+export function jobConnectors(job: DataJob | null): ConnectorId[] {
+  return job?.mount.kind === "connectors" ? job.mount.connectors : [];
+}
+
+/** Whether a widget runs anything, so it uses an account: data jobs, and the Ask widget's authoring run. */
+export function usesAccount(widget: WidgetInstance): boolean {
+  return widget.type !== "clock" && widget.type !== "timer" && widget.type !== "pomodoro";
+}
+
 /** The connector a widget reads, if it reads one. */
 export function widgetConnector(widget: WidgetInstance): ConnectorId | undefined {
   if (widget.type === "slack") return SLACK;

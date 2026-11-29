@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { AgentAccountLine, AgentHold } from "../accounts/AgentAccount.tsx";
 import { AgentEditor } from "../chat/AgentEditor.tsx";
 import { useNow } from "../engine/hooks.ts";
 import { connectorLabel } from "../core/connectors.ts";
@@ -10,6 +11,7 @@ import type { MenuItem } from "../ui/MoreMenu.tsx";
 import { Modal } from "../ui/Modal.tsx";
 import { MoreMenu } from "../ui/MoreMenu.tsx";
 import { ago } from "../widgets/time.ts";
+import { proposalOf } from "./proposal.ts";
 import { useAgents } from "./useAgents.ts";
 
 const OUTPUT_LABEL = { channel: "Channel message", widget: "Widget", dashboard: "Home dashboard" } as const;
@@ -75,15 +77,7 @@ export function AgentActions({ agent, compact, extra = [] }: { agent: Agent; com
 }
 
 function EditAgentDialog({ agent, onClose, onSave }: { agent: Agent; onClose: () => void; onSave: (next: Proposal) => void }) {
-  const [value, setValue] = useState<Proposal>({
-    role: agent.role,
-    purpose: agent.purpose,
-    name: agent.name,
-    connectors: agent.connectors,
-    schedule: agent.schedule,
-    mode: agent.mode,
-    outputs: agent.outputs,
-  });
+  const [value, setValue] = useState<Proposal>(() => proposalOf(agent));
   return (
     <Modal
       title={`Edit ${agent.name}`}
@@ -134,9 +128,14 @@ export function AgentDetails({ agent }: { agent: Agent }) {
             ))}
           </ul>
         </dd>
+        <dt>Using account</dt>
+        <dd>
+          <AgentAccountLine agent={agent} />
+        </dd>
         <dt>Output</dt>
         <dd>{agent.outputs.map((o) => OUTPUT_LABEL[o]).join(", ")}</dd>
       </dl>
+      <AgentHold agent={agent} />
     </div>
   );
 }

@@ -2809,3 +2809,160 @@ input[type="color"] {
   grid-column: 2;
   grid-row: 1;
 }
+
+/* ---- "Using account" (task #23): the picker, and why a run waits ------------------------- */
+.account-picker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-1);
+  margin: 0 0 var(--rlx-space-4);
+  padding: 0;
+  border: 0;
+}
+
+.account-picker > legend {
+  margin-bottom: var(--rlx-space-2);
+  padding: 0;
+  font-weight: 600;
+}
+
+.account-option {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: var(--rlx-row);
+  padding: var(--rlx-space-1) var(--rlx-space-2);
+  border: var(--rlx-border-width) solid transparent;
+  border-radius: var(--rlx-radius-sm);
+  font-size: var(--rlx-text-sm);
+}
+
+.account-option__line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--rlx-space-2);
+}
+
+label.account-option,
+.account-option__line > label {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--rlx-space-2);
+  cursor: pointer;
+}
+
+/* Connect: a quiet text action in the brand blue, so a status line keeps its width. */
+.account-option__connect {
+  flex: none;
+  padding: var(--rlx-space-1);
+  border: 0;
+  border-radius: var(--rlx-radius-xs);
+  background: transparent;
+  color: var(--rlx-primary);
+  font-size: var(--rlx-text-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.account-option__connect:hover:not(:disabled) {
+  background: var(--rlx-hover-bg);
+}
+
+.account-option__connect:disabled {
+  color: var(--rlx-muted);
+  cursor: default;
+}
+
+.account-option__more {
+  margin: 0;
+  padding-left: calc(var(--rlx-space-6) - var(--rlx-space-1));
+}
+
+.account-option__more p {
+  margin: 0;
+}
+
+/* A status segment ("Slack needs sign-in") never breaks inside itself. */
+.account-option__segment {
+  white-space: nowrap;
+}
+
+.account-option:hover {
+  background: var(--rlx-hover-bg);
+}
+
+.account-option.is-active {
+  background: var(--rlx-selection-bg);
+  border-color: var(--rlx-selection-border);
+}
+
+.account-option:has(input:disabled) label {
+  color: var(--rlx-muted);
+  cursor: default;
+}
+
+.account-picker__saved {
+  margin: var(--rlx-space-2) 0 0;
+  font-size: var(--rlx-text-sm);
+}
+
+.account-picker__foot {
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-2);
+  margin-top: var(--rlx-space-2);
+  font-size: var(--rlx-text-sm);
+}
+
+.account-notice {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-2);
+  padding: var(--rlx-space-3) var(--rlx-space-4);
+  border-radius: var(--rlx-radius-sm);
+  background: var(--rlx-chip-bg);
+}
+
+.account-notice p {
+  margin: 0;
+}
+
+.account-notice__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--rlx-space-2);
+}
+
+/* The same cause's full notice is elsewhere on the screen: one quiet line here. */
+.account-hold {
+  margin: 0;
+  font-size: var(--rlx-text-sm);
+}
+
+.briefing .account-hold {
+  margin-bottom: var(--rlx-space-4);
+}
+
+.account-notice .button-row {
+  margin-top: 0;
+}
+
+.account-fold {
+  margin: 0 0 var(--rlx-space-4);
+}
+
+.briefing .account-notice {
+  margin-bottom: var(--rlx-space-4);
+}
+
+.agent-row__hold {
+  grid-column: 1 / -1;
+}
+
+.agent-row__hold:empty {
+  display: none;
+}

@@ -30,12 +30,56 @@ export interface Connector {
 export type Mount = { kind: "no_tools" } | { kind: "connectors"; connectors: string[] };
 
 /**
- * Which Claude account a run uses: Auto (the core picks one where all the run's connectors are
- * connected, then the one with the most headroom), or one the owner pinned (task #23).
+ * Which Claude account a run uses: Auto (an account where all the run's connectors are
+ * connected, then the one with the most headroom: src/core/accounts.ts), or one the owner
+ * pinned, by its account id (task #23). Requests carry the choice; the host routes Auto by the
+ * same rule, with the same routing preferences (host settings).
  */
 export type AccountChoice = { kind: "auto" } | { kind: "pinned"; account: string };
 
 export const AUTO_ACCOUNT: AccountChoice = { kind: "auto" };
+
+/** A connector's sign-in on one account: the unit is (account, connector, status). */
+export type AccountConnectorStatus = "connected" | "needs-auth" | "failed";
+
+/** One connector on one Claude account, as `rlx accounts connectors --json` lists it. */
+export interface AccountConnector {
+  /** The connector id ("claude.ai Slack"; a local MCP keeps its own name). */
+  id: string;
+  status: AccountConnectorStatus;
+  /** A claude.ai connector, or a local MCP server (only that account's home has it). */
+  kind: "claude.ai" | "local";
+  /**
+   * Who it signs in as, for connectors that can say (a Slack workspace), read once with a no-turn
+   * call; for one that needs sign-in again, who it last signed in as. It tells two accounts'
+   * Slacks apart; it never sends anything.
+   */
+  identity?: string;
+}
+
+/**
+ * One Claude account rlx can run on: its connectors and its usage (connector-aware accounts,
+ * brief §1 and §3). Labels only: never an email or a real workspace name.
+ */
+export interface ClaudeAccount {
+  /** rlx's account id ("slot-1"). Pins and routing preferences store this. */
+  id: string;
+  /** What status lines call it: "slot 1". */
+  name: string;
+  /** Its label: "slot 1 (work)". */
+  label: string;
+  /** The share of its weekly limit left, 0 to 1 (`rlx --json accounts list --usage`). */
+  headroom: number;
+  /** Usage-limited until then (epoch ms); absent when it isn't. */
+  limitedUntil?: number;
+  /** Every connector this account lists, with its status there. */
+  connectors: AccountConnector[];
+  /** When its connectors were last checked (epoch ms). */
+  checkedAt: number;
+}
+
+/** A connector sign-in's steps on one account (`connectors.login`: `claude mcp login` in that account's home). */
+export type ConnectorSignInStep = { kind: "waiting" } | { kind: "connected" } | { kind: "error"; message: string };
 
 export interface RunRequest {
   /** Chosen by the core; also Claude Code's `--session-id`. */
@@ -43,7 +87,11 @@ export interface RunRequest {
   kind: RunKind;
   prompt: string;
   mount: Mount;
-  /** Connector ids ("claude.ai Slack") that must be "connected" in system/init before the first turn. */
+  /**
+   * The run's connectors (the brief's run request `connectors: [...]`, rlxd's `needs_connectors`):
+   * the connector ids ("claude.ai Slack") Auto routes on, which must be "connected" in system/init
+   * before the first turn.
+   */
   needsConnectors: string[];
   outputSchema?: unknown;
   /** false = `--no-session-persistence`; only Tasks persist. */
@@ -215,6 +263,15 @@ export interface Engine {
   /** Streams open-url, waiting, then signed-in or error. */
   signIn(onStep: (step: SignInStep) => void): Promise<void>;
   connectors(): Promise<Connector[]>;
+  /**
+   * Every Claude account's connectors and usage (`rlx accounts connectors [--refresh] --json`,
+   * stored in the rlx home so every device shares it). `refresh` checks them again first.
+   */
+  accounts(options?: { refresh?: boolean }): Promise<ClaudeAccount[]>;
+  /** Signs a connector in on one account, streaming its steps; resolves whether it's connected now. */
+  connectConnector(account: string, connector: string, onStep: (step: ConnectorSignInStep) => void): Promise<boolean>;
+  /** Fires when any account's connectors or usage change. */
+  onAccountsChanged(listener: () => void): Unsubscribe;
   run(req: RunRequest): Promise<RunId>;
   /** Everything the engine knows, live or ended, newest first; or one job's runs. */
   runs(filter?: RunFilter): Promise<RunSummary[]>;

@@ -4,7 +4,7 @@ import { seedPending } from "../../engine/fake/pending.ts";
 import { BRIEFING_SCHEMA } from "../../engine/runs.ts";
 import { seedAgents, type Agent } from "../../state/agents.ts";
 import { DEFAULT_WIDGETS, DEVICE_SETTING_KEYS, type Settings } from "../../state/model.ts";
-import { GMAIL, SLACK } from "../connectors.ts";
+import { GMAIL, LINEAR, SLACK } from "../connectors.ts";
 import { DEVICE_STORAGE_KEY, DeviceStore, LEGACY_SETTINGS_KEY, migrateLegacySettings, type DeviceStorage } from "../device.ts";
 import { HOLD_MS } from "../gate.ts";
 import { MemoryHostStore, type HostStore } from "../host.ts";
@@ -327,10 +327,10 @@ describe("FakeCore widget data jobs", () => {
 
   it("runs a watched widget's refresh with its account and agent, and records the agent's outcome", async () => {
     const { core, engine } = make();
-    const pinned = { ...slack, account: { kind: "pinned" as const, account: "slot 1" } };
+    const pinned = { ...slack, account: { kind: "pinned" as const, account: "slot-1" } };
     const off = core.watchWidget(pinned);
     const run = (await engine.runs()).find((r) => r.kind === "widget_refresh");
-    expect(run).toMatchObject({ agentId: "slack-agent", account: { kind: "pinned", account: "slot 1" } });
+    expect(run).toMatchObject({ agentId: "slack-agent", account: { kind: "pinned", account: "slot-1" } });
     await vi.waitFor(() => expect(core.snapshot().widgetData[slack.id]).toMatchObject({ status: "ok", data: expect.objectContaining({ reviewed: 3 }) }));
     expect(core.snapshot().agents.find((a) => a.id === "slack-agent")?.lastRun).toMatchObject({ outcome: "Claude reviewed 3 new", modelTurn: true, runId: run?.id });
     off();
@@ -385,11 +385,11 @@ describe("FakeCore widget data jobs", () => {
 
 describe("FakeCore agents (the scheduler's follow-up)", () => {
   it("wakes an agent's job with its job, agent, loud flag and account, and records the outcome when it ends", async () => {
-    const agents: Agent[] = seedAgents(Date.now()).map((a) => (a.id === "slack-agent" ? { ...a, account: { kind: "pinned", account: "slot 1" } } : a));
+    const agents: Agent[] = seedAgents(Date.now()).map((a) => (a.id === "slack-agent" ? { ...a, account: { kind: "pinned", account: "slot-1" } } : a));
     const { core, engine } = make({ agents });
     await core.wake("slack-agent");
     const run = (await engine.runs()).find((r) => r.agentId === "slack-agent");
-    expect(run).toMatchObject({ jobId: "job-slack-agent", agentId: "slack-agent", loud: false, account: { kind: "pinned", account: "slot 1" } });
+    expect(run).toMatchObject({ jobId: "job-slack-agent", agentId: "slack-agent", loud: false, account: { kind: "pinned", account: "slot-1" } });
     await vi.waitFor(() => expect(core.snapshot().runningAgents).toEqual([]));
     await vi.waitFor(() => expect(core.snapshot().agents.find((a) => a.id === "slack-agent")?.lastRun?.outcome).toBe("Claude reviewed 3 new"));
     expect(core.snapshot().messages.at(-1)).toMatchObject({ channel: "slack-agent", from: "system", text: "Woke · Claude reviewed 3 new · asleep again" });
@@ -449,6 +449,173 @@ describe("FakeCore agents (the scheduler's follow-up)", () => {
     await core.wake("slack-agent");
     await new Promise((r) => setTimeout(r, 40));
     expect(core.snapshot()).toBe(before);
+  });
+});
+
+describe("FakeCore accounts and their connectors (task #23)", () => {
+  const slack = DEFAULT_WIDGETS.find((w) => w.type === "slack")!;
+  const gmail = DEFAULT_WIDGETS.find((w) => w.type === "gmail")!;
+  const linear = DEFAULT_WIDGETS.find((w) => w.id === "w-linear")!;
+  const accountsRead = (core: FakeCore) => vi.waitFor(() => expect(core.snapshot().accounts.list).not.toBeNull());
+  const refreshes = async (engine: FakeEngine) => (await engine.runs()).filter((r) => r.kind === "widget_refresh");
+
+  it("reads every account's connectors from the engine: the measured map, with labels only", async () => {
+    const { core } = make();
+    await accountsRead(core);
+    const list = core.snapshot().accounts.list ?? [];
+    expect(list.map((a) => a.label)).toEqual(["slot 1 (work)", "slot 2 (work)", "slot 3 (work)", "slot 4 (personal)"]);
+    const status = (id: string) => list.map((a) => a.connectors.find((c) => c.id === id)?.status ?? "absent");
+    expect(status(SLACK)).toEqual(["connected", "needs-auth", "needs-auth", "absent"]);
+    expect(status(GMAIL)).toEqual(["connected", "connected", "connected", "absent"]);
+    expect(status(LINEAR)).toEqual(["needs-auth", "needs-auth", "needs-auth", "absent"]);
+    expect(list[0]?.connectors.find((c) => c.id === "chrome-devtools")).toMatchObject({ status: "connected", kind: "local" });
+    expect(list[3]?.connectors.map((c) => c.id)).toEqual(["claude.ai Claude Docs", "claude.ai TickTick"]);
+  });
+
+  it("holds a widget no account can run (Linear): no run, until Connect signs it in; then it runs on Auto", async () => {
+    const { core, engine } = make();
+    await accountsRead(core);
+    const off = core.watchWidget(linear);
+    expect(core.snapshot().widgetData[linear.id]?.status).toBe("held");
+    expect(await refreshes(engine)).toHaveLength(0);
+    const connecting = core.connectConnector("slot-2", LINEAR);
+    expect(core.snapshot().accounts.connecting).toEqual({ account: "slot-2", connector: LINEAR });
+    expect(await connecting).toBe(true);
+    expect(core.snapshot().accounts.connecting).toBeNull();
+    expect(core.snapshot().accounts.list?.[1]?.connectors.find((c) => c.id === LINEAR)?.status).toBe("connected");
+    await vi.waitFor(() => expect(core.snapshot().widgetData[linear.id]?.status).toBe("ok"));
+    expect((await refreshes(engine)).map((r) => r.account)).toEqual([{ kind: "auto" }]);
+    off();
+  });
+
+  it("sends a widget's pinned account in its RunRequest, and holds it when that account lacks the connector", async () => {
+    const { core, engine } = make();
+    await accountsRead(core);
+    await core.setWidgetAccount(gmail.id, { kind: "pinned", account: "slot-3" });
+    const pinned = core.snapshot().settings.widgets.find((w) => w.id === gmail.id)!;
+    expect(pinned.account).toEqual({ kind: "pinned", account: "slot-3" });
+    const off = core.watchWidget(pinned);
+    await vi.waitFor(() => expect(core.snapshot().widgetData[gmail.id]?.status).toBe("ok"));
+    expect((await refreshes(engine)).map((r) => r.account)).toEqual([{ kind: "pinned", account: "slot-3" }]);
+    off();
+    // Pinned to an account with no Slack: it waits for the owner, never for another account.
+    const lost = { ...slack, account: { kind: "pinned" as const, account: "slot-4" } };
+    const offSlack = core.watchWidget(lost);
+    expect(core.snapshot().widgetData[slack.id]?.status).toBe("held");
+    expect((await refreshes(engine)).filter((r) => r.agentId === "slack-agent")).toHaveLength(0);
+    offSlack();
+  });
+
+  it("never moves Slack silently when its only account is limited: the widget and the wake hold, Wait waits, Connect on slot 2 runs it", async () => {
+    const { core, engine } = make();
+    engine.setAccountScenario("limited");
+    await vi.waitFor(() => expect(core.snapshot().accounts.list?.[0]?.limitedUntil).toBeDefined());
+    const off = core.watchWidget(slack);
+    expect(core.snapshot().widgetData[slack.id]?.status).toBe("held");
+    await core.wake("slack-agent");
+    expect((await engine.runs()).filter((r) => r.agentId === "slack-agent")).toHaveLength(0);
+    expect(core.snapshot().messages.at(-1)).toMatchObject({ channel: "slack-agent", from: "system" });
+    // The next 17:00 is tomorrow's after 17:00.
+    expect(core.snapshot().messages.at(-1)?.text).toMatch(/^Didn't wake: Slack is only connected on slot 1, limited until (tomorrow )?17:00\. Nothing ran\.$/);
+    // Gmail isn't stuck: other accounts have it.
+    await core.wake("gmail-agent");
+    expect((await engine.runs()).filter((r) => r.agentId === "gmail-agent")).toHaveLength(1);
+
+    await core.waitFor("slot-1");
+    expect(core.snapshot().accounts.waitingFor).toEqual(["slot-1"]);
+    expect((await refreshes(engine)).filter((r) => r.agentId === "slack-agent")).toHaveLength(0);
+    await core.connectConnector("slot-2", SLACK);
+    await vi.waitFor(() => expect(core.snapshot().widgetData[slack.id]?.status).toBe("ok"));
+    off();
+  });
+
+  it("runs the held work once the limit resets, and the wait ends", async () => {
+    let t = new Date(2026, 10, 29, 10, 0).getTime();
+    const now = () => t;
+    const engine = new FakeEngine({ stepMs: 5, seed: false, now });
+    const { core } = make({ engine, now });
+    engine.setAccountScenario("limited");
+    await vi.waitFor(() => expect(core.snapshot().accounts.list?.[0]?.limitedUntil).toBe(new Date(2026, 10, 29, 17, 0).getTime()));
+    const off = core.watchWidget(slack);
+    await core.waitFor("slot-1");
+    expect(core.snapshot().widgetData[slack.id]?.status).toBe("held");
+    t = new Date(2026, 10, 29, 17, 1).getTime();
+    await core.refreshAccounts();
+    expect(core.snapshot().accounts.waitingFor).toEqual([]);
+    await vi.waitFor(() => expect(core.snapshot().widgetData[slack.id]?.status).toBe("ok"));
+    off();
+  });
+
+  it("asks once when Slack is on two workspaces, saves the answer as a host setting, and every Slack run follows it", async () => {
+    const host = new MemoryHostStore();
+    const { core, engine } = make({ host });
+    engine.setAccountScenario("two-workspaces");
+    await vi.waitFor(() => expect(core.snapshot().accounts.list?.[2]?.connectors.find((c) => c.id === SLACK)?.status).toBe("connected"));
+    const off = core.watchWidget(slack);
+    expect(core.snapshot().widgetData[slack.id]?.status).toBe("held");
+    await core.wake("slack-agent");
+    expect((await engine.runs()).filter((r) => r.agentId === "slack-agent")).toHaveLength(0);
+
+    await core.preferAccount(SLACK, "slot-3");
+    const saved = { [SLACK]: { account: "slot-3", identity: "Other workspace" } };
+    expect(core.snapshot().settings.connectorAccounts).toEqual(saved);
+    expect(host.load()?.settings.connectorAccounts).toEqual(saved);
+    await vi.waitFor(() => expect(core.snapshot().widgetData[slack.id]?.status).toBe("ok"));
+    await core.wake("slack-agent");
+    expect((await engine.runs()).filter((r) => r.agentId === "slack-agent" && r.kind === "task")).toHaveLength(1);
+
+    await core.forgetPreference(SLACK);
+    expect(core.snapshot().settings.connectorAccounts).toEqual({});
+    off();
+  });
+
+  it("sends an agent's connectors with its wake (F-b), and its account with its chat turns", async () => {
+    const engine = new FakeEngine({ stepMs: 5, seed: false });
+    const run = vi.spyOn(engine, "run");
+    const agents: Agent[] = seedAgents(Date.now()).map((a) => (a.id === "gtm-agent" ? { ...a, account: { kind: "pinned", account: "slot-1" } } : a));
+    const { core } = make({ engine, agents });
+    await accountsRead(core);
+    await core.wake("gtm-agent");
+    expect(run.mock.calls.at(-1)?.[0]).toMatchObject({ agentId: "gtm-agent", needsConnectors: [SLACK, GMAIL], account: { kind: "pinned", account: "slot-1" } });
+    await core.sendMessage("gtm-agent", "Anything new?");
+    expect(run.mock.calls.at(-1)?.[0]).toMatchObject({ agentId: "gtm-agent", kind: "task", account: { kind: "pinned", account: "slot-1" } });
+  });
+
+  it("holds authoring and chat turns on a limited account the same way, with the reason", async () => {
+    const agents: Agent[] = seedAgents(Date.now()).map((a) => (a.id === "gmail-agent" ? { ...a, account: { kind: "pinned", account: "slot-1" } } : a));
+    const { core, engine } = make({ agents });
+    engine.setAccountScenario("limited");
+    await vi.waitFor(() => expect(core.snapshot().accounts.list?.[0]?.limitedUntil).toBeDefined());
+    await expect(core.authorWidget("My open pull requests", { kind: "pinned", account: "slot-1" })).rejects.toThrow(/^slot 1 is usage-limited until (tomorrow )?17:00$/);
+    await core.sendMessage("gmail-agent", "Anything new?");
+    expect(core.snapshot().messages.at(-1)?.text).toMatch(/^Can't reply now: slot 1 is usage-limited until (tomorrow )?17:00\. Nothing ran\.$/);
+    expect((await engine.runs()).filter((r) => r.kind === "widget_author" || r.agentId === "gmail-agent")).toHaveLength(0);
+    // On Auto, other accounts are open: both go ahead.
+    await core.authorWidget("My open pull requests", { kind: "auto" });
+    expect((await engine.runs()).filter((r) => r.kind === "widget_author")).toHaveLength(1);
+  });
+
+  it("makes the Ask flow's widget through the core, on the account it was asked from (F-b)", async () => {
+    const { core, engine } = make();
+    const made = await core.authorWidget("My open pull requests", { kind: "pinned", account: "slot-2" });
+    expect(made.title).toBe("My open pull requests");
+    expect(made.html).toMatch(/<html|<div|<table/i);
+    expect((await engine.runs()).find((r) => r.kind === "widget_author")?.account).toEqual({ kind: "pinned", account: "slot-2" });
+  });
+
+  it("checks every account again on Refresh, and saves an agent's account with its definition", async () => {
+    const { core } = make();
+    await accountsRead(core);
+    const before = Math.min(...(core.snapshot().accounts.list ?? []).map((a) => a.checkedAt));
+    const refreshing = core.refreshAccounts();
+    expect(core.snapshot().accounts.refreshing).toBe(true);
+    await refreshing;
+    expect(core.snapshot().accounts.refreshing).toBe(false);
+    expect(Math.min(...(core.snapshot().accounts.list ?? []).map((a) => a.checkedAt))).toBeGreaterThan(before);
+
+    const gtm = core.snapshot().agents.find((a) => a.id === "gtm-agent")!;
+    await core.editAgent("gtm-agent", { ...gtm, account: { kind: "pinned", account: "slot-1" } });
+    expect(core.snapshot().agents.find((a) => a.id === "gtm-agent")?.account).toEqual({ kind: "pinned", account: "slot-1" });
   });
 });
 

@@ -221,13 +221,17 @@ describe("Home", () => {
     expect(screen.queryByRole("region", { name: "Gmail" })).toBeNull();
   });
 
-  it("renders the generic per-connector widget from its manifest and gives every control a name", async () => {
+  it("renders the generic per-connector widget from its manifest once an account has Linear, and gives every control a name", async () => {
     render(<App platform={browserPlatform} {...fakeServices({ settings, stepMs: 20, seed: false })} />);
     const linear = await screen.findByRole("region", { name: "Linear" });
-    expect(await within(linear).findByTestId("generic-widget")).toBeTruthy();
+    // The measured map: Linear needs sign-in on every account, so the widget says so and offers Connect.
+    expect((await within(linear).findByTestId("account-notice")).textContent).toContain("No account has Linear connected.");
+    expect(within(linear).queryByTestId("generic-widget")).toBeNull();
     for (const button of screen.getAllByRole("button")) {
       expect(button.getAttribute("aria-label") ?? button.textContent?.trim()).toBeTruthy();
     }
+    fireEvent.click(within(linear).getByRole("button", { name: "Connect Linear on slot 2" }));
+    expect(await within(linear).findByTestId("generic-widget")).toBeTruthy();
   });
 });
 

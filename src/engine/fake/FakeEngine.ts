@@ -4,10 +4,12 @@
  * rlx or a connector.
  */
 import { GMAIL as GMAIL_ID, GOOGLE_CALENDAR, GOOGLE_DRIVE, LINEAR, SLACK, connectorLabel, type ConnectorId } from "../../core/connectors.ts";
-import type { ClaudeMock, DemoControls } from "../demo.ts";
+import type { AccountScenario, ClaudeMock, DemoControls } from "../demo.ts";
 import type {
   BoardTask,
+  ClaudeAccount,
   Connector,
+  ConnectorSignInStep,
   DeveloperEngine,
   Engine,
   EngineInfo,
@@ -39,12 +41,14 @@ import {
   TASK_SCRIPTS,
   AGENT_WIDGET_HTML,
   BRIEFING,
+  mockAccounts,
+  signedInIdentity,
 } from "./data.ts";
 import { wantsBriefing } from "../runs.ts";
 import type { PendingItem } from "../../core/pending.ts";
 import { FakePending, seedPending } from "./pending.ts";
 
-export type { ClaudeMock } from "../demo.ts";
+export type { AccountScenario, ClaudeMock } from "../demo.ts";
 
 interface RunRecord {
   req: RunRequest;
@@ -79,6 +83,14 @@ export interface FakeEngineOptions {
 
 const MAX_RUNNING_TASKS = 2;
 
+/** The next 17:00 after `now`: when the limited scenario's account resets. */
+export function nextFivePm(now: number): number {
+  const at = new Date(now);
+  at.setHours(17, 0, 0, 0);
+  if (at.getTime() <= now) at.setDate(at.getDate() + 1);
+  return at.getTime();
+}
+
 /** rlx's defaults: the service starts at login, and its tray icon is the colour '\'. */
 export const DEFAULT_HOST_SETTINGS: HostSettings = { startAtLogin: true, serviceTrayIcon: "color", pendingOn: true, pendingMuted: false };
 
@@ -99,6 +111,10 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
   private readonly hostListeners = new Set<(settings: HostSettings) => void>();
   /** The host's "Pending on you" list (rlxd's `pending.*`). */
   readonly pending: FakePending;
+  private scenario: AccountScenario = "measured";
+  /** Every Claude account rlx has, with its connectors: the brief's measured map at first. */
+  private claudeAccounts: ClaudeAccount[];
+  private readonly accountListeners = new Set<() => void>();
 
   constructor(options: FakeEngineOptions = {}) {
     this.stepMs = options.stepMs ?? 1400;
@@ -114,6 +130,9 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
       },
       options.pending ?? (seed ? seedPending(this.now()) : []),
     );
+    const now = this.now();
+    // Checked a little while ago, as a stored map would be.
+    this.claudeAccounts = mockAccounts("measured", now - 12 * 60_000, nextFivePm(now));
     if (seed) this.seed();
   }
 
@@ -147,6 +166,17 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
 
   openPendingElsewhere(): void {
     this.pending.openElsewhere();
+  }
+
+  accountScenario(): AccountScenario {
+    return this.scenario;
+  }
+
+  setAccountScenario(scenario: AccountScenario): void {
+    const now = this.now();
+    this.scenario = scenario;
+    this.claudeAccounts = mockAccounts(scenario, now, nextFivePm(now));
+    this.accountsChanged();
   }
 
   // ---- Engine --------------------------------------------------------------------------
@@ -195,6 +225,57 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
 
   connectors(): Promise<Connector[]> {
     return Promise.resolve(structuredClone(CONNECTORS));
+  }
+
+  /** The stored map; with `refresh`, every account is checked again, which takes a moment. */
+  accounts(options: { refresh?: boolean } = {}): Promise<ClaudeAccount[]> {
+    if (!options.refresh) return Promise.resolve(structuredClone(this.claudeAccounts));
+    return new Promise((resolve) => {
+      setTimeout(() => {
+        const now = this.now();
+        this.claudeAccounts = this.claudeAccounts.map((a) => ({ ...a, checkedAt: now }));
+        this.accountsChanged();
+        resolve(structuredClone(this.claudeAccounts));
+      }, this.stepMs / 2);
+    });
+  }
+
+  /** A mock sign-in: a moment's wait, then the connector is connected on that account. */
+  connectConnector(account: string, connector: string, onStep: (step: ConnectorSignInStep) => void): Promise<boolean> {
+    const target = this.claudeAccounts.find((a) => a.id === account);
+    if (!target?.connectors.some((c) => c.id === connector)) {
+      onStep({ kind: "error", message: `${target?.name ?? account} doesn't list ${connectorLabel(connector)}` });
+      return Promise.resolve(false);
+    }
+    onStep({ kind: "waiting" });
+    return new Promise((resolve) => {
+      setTimeout(() => {
+        const now = this.now();
+        const identity = signedInIdentity(connector);
+        this.claudeAccounts = this.claudeAccounts.map((a) =>
+          a.id !== account
+            ? a
+            : {
+                ...a,
+                checkedAt: now,
+                // The account signs in to the workspace it remembers, else the mock's default.
+                connectors: a.connectors.map((c) => (c.id === connector ? { ...c, status: "connected" as const, ...((c.identity ?? identity) ? { identity: c.identity ?? identity } : {}) } : c)),
+              },
+        );
+        onStep({ kind: "connected" });
+        this.accountsChanged();
+        resolve(true);
+      }, this.stepMs);
+    });
+  }
+
+  onAccountsChanged(listener: () => void): Unsubscribe {
+    this.accountListeners.add(listener);
+    return () => this.accountListeners.delete(listener);
+  }
+
+  private accountsChanged(): void {
+    for (const listener of this.accountListeners) listener();
   }
 
   run(req: RunRequest): Promise<RunId> {
