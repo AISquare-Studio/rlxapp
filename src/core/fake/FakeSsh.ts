@@ -13,7 +13,7 @@
  * - any other host: a new host key, then a password, then outcome 1.
  */
 import type { Settings } from "../../state/model.ts";
-import { DEFAULT_SSH_PORT, SUPPORTED_PROTOCOLS, type AuthResult, type Detect, type HostKeyCheck, type SshTarget, type SshTransport } from "../sessions.ts";
+import { SUPPORTED_PROTOCOLS, knownHostsId, type AuthResult, type Detect, type HostKeyCheck, type SshTarget, type SshTransport } from "../sessions.ts";
 
 export interface FakeSshHost {
   fingerprint: string;
@@ -34,11 +34,6 @@ export const FAKE_SSH_HOSTS: Record<string, FakeSshHost> = {
   bare: { fingerprint: "SHA256:Mf6tA1oP8xC3zV5nB9kL2qW7rD4sY0gH6jE1uT3iR8N", keyless: "agent", rlx: null },
   rekeyed: { fingerprint: "SHA256:Pz9sK3dL7vN1xQ5mB2tR8wF4cH6yJ0gA3eU7oI1kT5M", rlx: CURRENT },
 };
-
-/** A host as known_hosts keys it: `host` on port 22, `[host]:port` on any other port. */
-export function knownHostsId(host: string, port: number): string {
-  return port === DEFAULT_SSH_PORT ? host : `[${host}]:${port}`;
-}
 
 /** Keys this device already trusts (the fake's known_hosts), on port 22. rekeyed's differs from its key. */
 export const FAKE_KNOWN_HOSTS: Record<string, string> = {
@@ -98,20 +93,20 @@ export class FakeSsh implements SshTransport {
   async hostKey(target: SshTarget): Promise<HostKeyCheck> {
     await this.wait();
     const { fingerprint } = this.host(target.host);
-    const previous = this.known.get(knownHostsId(target.host, target.port));
+    const previous = this.known.get(knownHostsId(target));
     if (previous === fingerprint) return { kind: "known" };
     return previous ? { kind: "changed", fingerprint, previous } : { kind: "new", fingerprint };
   }
 
   async trustHostKey(target: SshTarget, fingerprint: string): Promise<void> {
     await this.wait(0);
-    this.known.set(knownHostsId(target.host, target.port), fingerprint);
+    this.known.set(knownHostsId(target), fingerprint);
   }
 
   async authenticate(target: SshTarget, password?: string): Promise<AuthResult> {
     await this.wait();
     const host = this.host(target.host);
-    if (this.known.get(knownHostsId(target.host, target.port)) !== host.fingerprint) throw new Error(`The host key for ${target.host} isn't trusted.`);
+    if (this.known.get(knownHostsId(target)) !== host.fingerprint) throw new Error(`The host key for ${target.host} isn't trusted.`);
     let result: AuthResult;
     if (host.keyless) result = { kind: "ok", method: host.keyless };
     else if (password === undefined) result = { kind: "needs-password" };

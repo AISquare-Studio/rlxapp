@@ -69,6 +69,11 @@ export function targetKey(target: SessionTarget): string {
   return target.kind === "local" ? "local" : `ssh:${target.username}@${target.host}:${target.port}`;
 }
 
+/** A host as known_hosts names it (and the host-key dialog shows it): `host` on port 22, `[host]:port` otherwise. */
+export function knownHostsId(target: Pick<SshTarget, "host" | "port">): string {
+  return target.port === DEFAULT_SSH_PORT ? target.host : `[${target.host}]:${target.port}`;
+}
+
 export function sshAddress(target: SshTarget): string {
   const at = `${target.username}@${target.host}`;
   return target.port === DEFAULT_SSH_PORT ? at : `${at}:${target.port}`;

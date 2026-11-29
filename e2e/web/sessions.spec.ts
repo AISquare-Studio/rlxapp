@@ -114,6 +114,16 @@ test.describe("sessions", () => {
     expect(kept).not.toContain(PASSWORD);
   });
 
+  test("the host-key dialog names the host as known_hosts does: [host]:port off port 22", async ({ page }) => {
+    await openShell(page);
+    const dialog = await openSsh(page);
+    await dialog.getByLabel("Host").fill("newbox");
+    await dialog.getByLabel("Port").fill("2222");
+    await dialog.getByLabel("Username").fill("sam");
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await expect(page.getByRole("dialog", { name: "New host" }).locator("strong")).toHaveText("[newbox]:2222");
+  });
+
   test("a changed host key gets a clear warning", async ({ page }) => {
     await openShell(page);
     await connectNew(page, "rekeyed", { save: false });
@@ -235,6 +245,81 @@ test.describe("the SSH dialog in the default 960x640 window", () => {
     await openShell(page);
     const dialog = await openSsh(page);
     await expect(dialog.getByRole("region", { name: "Recent" }).getByRole("listitem")).toHaveText([/^sam@devbox:2222/, /^root@devbox/, /^sam@alpha/]);
+  });
+});
+
+// Every dialog (the shared Modal) scrolls its body and keeps its header and footer on screen,
+// below the title bar, down to the window's minimum size.
+async function bodyScrolls(dialog: ReturnType<Page["getByRole"]>) {
+  const body = dialog.locator(".modal__body");
+  const [scrollHeight, clientHeight] = await body.evaluate((el) => [el.scrollHeight, el.clientHeight]);
+  expect(scrollHeight, "the body overflows").toBeGreaterThan(clientHeight);
+  return body;
+}
+
+async function belowTheBar(page: Page, dialog: ReturnType<Page["getByRole"]>) {
+  const bar = (await page.locator("header.titlebar").boundingBox())!;
+  const box = (await dialog.boundingBox())!;
+  expect(box.y, "the dialog starts below the title bar").toBeGreaterThanOrEqual(bar.y + bar.height);
+}
+
+test.describe("dialogs at the minimum window, 480x360", () => {
+  test.use({ viewport: { width: 480, height: 360 } });
+
+  test("the SSH form: Connect stays on screen, and the body scrolls to the rest", async ({ page }) => {
+    await openShell(page, { chrome: "linux" });
+    const dialog = await openSsh(page);
+    await belowTheBar(page, dialog);
+    await expect(page.getByRole("button", { name: "Connect", exact: true })).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole("button", { name: "Cancel" })).toBeInViewport({ ratio: 1 });
+    const body = await bodyScrolls(dialog);
+    const name = dialog.getByLabel(/Profile name/);
+    await name.scrollIntoViewIfNeeded();
+    await expect(name).toBeInViewport({ ratio: 1 });
+    expect(await body.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    await expect(page.getByRole("button", { name: "Connect", exact: true })).toBeInViewport({ ratio: 1 });
+  });
+
+  test("any dialog: the Auto warning's actions stay on screen and its text scrolls", async ({ page }) => {
+    await openShell(page, { chrome: "windows" });
+    await page.getByRole("navigation", { name: "Navigation" }).getByRole("button", { name: "Settings" }).click();
+    await page.getByRole("group", { name: "Slack" }).getByText("Auto", { exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Turn on Auto for Slack?" });
+    await belowTheBar(page, dialog);
+    await expect(dialog.getByRole("button", { name: "Keep drafts" })).toBeInViewport({ ratio: 1 });
+    await expect(dialog.getByRole("button", { name: "Turn on Auto" })).toBeInViewport({ ratio: 1 });
+    await bodyScrolls(dialog);
+    const field = dialog.getByRole("textbox");
+    await field.scrollIntoViewIfNeeded();
+    await expect(field).toBeInViewport({ ratio: 1 });
+  });
+});
+
+test.describe("a long SSH dialog at 960x640: 9 saved + 5 recent", () => {
+  test.use({ viewport: { width: 960, height: 640 } });
+
+  test("Cancel stays on screen; the last rows and New connection… are reachable by scrolling", async ({ page }) => {
+    const at = Date.UTC(2026, 10, 29, 9, 0);
+    const names = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india"];
+    await page.addInitScript((sessions) => {
+      if (window !== window.parent) return;
+      localStorage.setItem("rlx.device.sessions.v1", JSON.stringify(sessions));
+    }, {
+      profiles: names.map((name, i) => ({ id: `p-${i}`, name: `Saved ${name}`, host: name, port: 22, username: "sam" })),
+      recent: ["juliett", "kilo", "lima", "mike", "november"].map((name, i) => ({ host: name, port: 22, username: "sam", label: `sam@${name}`, at: at - i * 60_000 })),
+    });
+    await openShell(page, { chrome: "windows" });
+    const dialog = await openSsh(page);
+    await belowTheBar(page, dialog);
+    await expect(page.getByRole("button", { name: "Cancel" })).toBeInViewport({ ratio: 1 });
+    await bodyScrolls(dialog);
+    for (const target of [dialog.getByRole("region", { name: "Recent" }).getByRole("button", { name: /^sam@november/ }), dialog.getByRole("button", { name: "New connection…" })]) {
+      await target.scrollIntoViewIfNeeded();
+      await expect(target).toBeInViewport({ ratio: 1 });
+    }
+    await expect(page.getByRole("button", { name: "Cancel" })).toBeInViewport({ ratio: 1 });
+    await dialog.getByRole("button", { name: "New connection…" }).click();
+    await expect(page.getByRole("button", { name: "Connect", exact: true })).toBeInViewport({ ratio: 1 });
   });
 });
 

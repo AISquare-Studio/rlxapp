@@ -4,7 +4,7 @@
  * password (asked every time, never stored, Enter connects) and the four outcomes.
  */
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { DEFAULT_SSH_PORT, sshAddress, type ConnectState, type RecentSession, type SshProfile, type SshTarget } from "../core/sessions.ts";
+import { DEFAULT_SSH_PORT, knownHostsId, sshAddress, type ConnectState, type RecentSession, type SshProfile, type SshTarget } from "../core/sessions.ts";
 import { MoreMenu } from "../ui/MoreMenu.tsx";
 import { Modal } from "../ui/Modal.tsx";
 import { useSessions } from "./useSessions.ts";
@@ -284,7 +284,7 @@ function HostKey({ step, onCancel, onTrust }: { step: Step<"host-key">; onCancel
         {step.check.kind === "changed" ? (
           <>
             <p role="alert">
-              The key for <strong>{step.target.host}</strong> has changed since you last connected. Someone may be intercepting the connection. Continue only if
+              The key for <strong>{knownHostsId(step.target)}</strong> has changed since you last connected. Someone may be intercepting the connection. Continue only if
               you know the key changed.
             </p>
             <p className="muted">New key</p>
@@ -297,7 +297,7 @@ function HostKey({ step, onCancel, onTrust }: { step: Step<"host-key">; onCancel
         ) : (
           <>
             <p>
-              This is your first connection to <strong>{step.target.host}</strong>. Check that its key matches:
+              This is your first connection to <strong>{knownHostsId(step.target)}</strong>. Check that its key matches:
             </p>
             <code className="fingerprint">{step.check.fingerprint}</code>
           </>

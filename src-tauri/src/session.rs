@@ -147,10 +147,11 @@ pub enum SshError {
     Protocol(String),
 }
 
-/// A command's end: its exit status and its stdout (stderr goes to `on_line`'s caller's log).
+/// A command's end: its exit status (None when a signal ended it and SSH reported no status)
+/// and its stdout.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecOutput {
-    pub status: i32,
+    pub status: Option<u32>,
     pub stdout: String,
 }
 
@@ -262,7 +263,7 @@ pub fn classify(found: Option<&Found>) -> Detect {
 }
 
 /// The shell's "command not found".
-const NOT_FOUND: i32 = 127;
+const NOT_FOUND: u32 = 127;
 
 /// rlx on a host, over an authenticated connection.
 pub struct RemoteRlx<C: Connection> {
@@ -276,15 +277,15 @@ impl<C: Connection> RemoteRlx<C> {
 
     pub async fn detect(&mut self) -> Result<Detect, SshError> {
         let out = self.connection.exec(commands::DETECT, &mut |_| {}).await?;
-        if out.status == NOT_FOUND {
-            return Ok(Detect::NotFound);
-        }
-        if out.status != 0 {
-            return Err(SshError::Protocol(format!(
-                "`{}` exited {}",
-                commands::DETECT,
-                out.status
-            )));
+        match out.status {
+            Some(NOT_FOUND) => return Ok(Detect::NotFound),
+            Some(0) => {}
+            other => {
+                return Err(SshError::Protocol(format!(
+                    "`{}` ended with status {other:?}",
+                    commands::DETECT
+                )));
+            }
         }
         let found: Found = serde_json::from_str(out.stdout.trim())
             .map_err(|error| SshError::Protocol(format!("`{}`: {error}", commands::DETECT)))?;
@@ -325,13 +326,11 @@ impl<C: Connection> RemoteRlx<C> {
             }
         };
         let out = self.connection.exec(command, &mut on_line).await?;
-        if out.status == 0 {
-            Ok(())
-        } else {
-            Err(SshError::Protocol(format!(
-                "`{command}` exited {}",
-                out.status
-            )))
+        match out.status {
+            Some(0) => Ok(()),
+            other => Err(SshError::Protocol(format!(
+                "`{command}` ended with status {other:?}"
+            ))),
         }
     }
 }
@@ -495,10 +494,13 @@ impl Connection for FakeConnection {
         on_line: &mut (dyn FnMut(&str) + Send),
     ) -> Result<ExecOutput, SshError> {
         let host = self.signed_in()?;
-        let ok = |stdout: String| ExecOutput { status: 0, stdout };
+        let ok = |stdout: String| ExecOutput {
+            status: Some(0),
+            stdout,
+        };
         match (command, host.found) {
             (_, None) => Ok(ExecOutput {
-                status: NOT_FOUND,
+                status: Some(NOT_FOUND),
                 stdout: String::new(),
             }),
             (commands::DETECT, Some(found)) => Ok(ok(fake_where(&found))),

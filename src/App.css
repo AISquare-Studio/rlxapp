@@ -1558,12 +1558,14 @@ input[type="color"] {
 }
 
 /* ---- overlays -------------------------------------------------------------------------- */
+/* The scrim spans the window, but dialogs center below the title bar, which stays above it. */
 .modal-backdrop {
   position: fixed;
   inset: 0;
   z-index: 20;
   display: grid;
   place-items: center;
+  padding-top: var(--titlebar);
   background: var(--rlx-scrim);
   animation: fade-in var(--rlx-motion);
 }
@@ -1601,10 +1603,14 @@ input[type="color"] {
 }
 
 .modal__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
   padding: var(--rlx-space-4);
 }
 
 .modal__footer {
+  flex: none;
   display: flex;
   justify-content: flex-end;
   gap: var(--rlx-space-2);
