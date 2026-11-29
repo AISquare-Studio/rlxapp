@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
-import { AccountNotice } from "../accounts/AccountNotice.tsx";
-import { useRoute } from "../accounts/useRoute.ts";
+import { AgentHold } from "../accounts/AgentAccount.tsx";
+import { agentSurface, type HoldSurface } from "../accounts/noticePlan.ts";
+import { NoticeScope } from "../accounts/noticeScope.tsx";
 import { WidgetAccount } from "../accounts/WidgetAccount.tsx";
-import { useAgents } from "../agents/useAgents.ts";
+import { useAgents, useRunningAgents } from "../agents/useAgents.ts";
 import { PriorityCard } from "../chat/Cards.tsx";
-import { canRun } from "../core/accounts.ts";
 import { LINEAR } from "../core/connectors.ts";
-import { usesAccount } from "../core/widgets.ts";
+import { dataJob, jobConnectors, usesAccount } from "../core/widgets.ts";
 import { useNow } from "../engine/hooks.ts";
 import { AUTO_ACCOUNT, type AccountChoice } from "../engine/types.ts";
 import { MANAGER_ID, agentStatus, scheduleLabel, wakeLabel } from "../state/agents.ts";
@@ -64,7 +64,6 @@ function StartOfDay() {
   const now = useNow(30_000);
   const agent = agents.find((a) => a.role === "briefing");
   const briefing = state.briefing;
-  const r = useRoute(agent?.connectors ?? [], agent?.account ?? AUTO_ACCOUNT);
   if (!agent) {
     return (
       <section className="briefing briefing--empty" aria-label="Start of day">
@@ -112,7 +111,7 @@ function StartOfDay() {
           />
         </div>
       </div>
-      {agent.state !== "paused" && !canRun(r) ? <AccountNotice r={r} subject={agent.name} /> : null}
+      <AgentHold agent={agent} />
       {briefing ? <PriorityCard card={briefing.card} /> : <p className="muted empty-quiet">Nothing yet. It fills in after its next run.</p>}
     </section>
   );
@@ -131,6 +130,17 @@ export function Home() {
   /** The Ask flow is open, making a widget on this account. */
   const [asking, setAsking] = useState<AccountChoice | null>(null);
   const [settingsFor, setSettingsFor] = useState<string | null>(null);
+  const running = useRunningAgents();
+  // What may be held on Home, in reading order: Start of day, then the widgets. One cause, one
+  // full notice; the rest show a quiet line.
+  const briefing = state.agents.find((a) => a.role === "briefing");
+  const surfaces: HoldSurface[] = [
+    ...(briefing ? agentSurface(briefing, running.has(briefing.id)) : []),
+    ...widgets.flatMap((w) => {
+      const job = dataJob(w, state.settings);
+      return job ? [{ key: `widget:${w.id}`, connectors: jobConnectors(job), choice: w.account ?? AUTO_ACCOUNT }] : [];
+    }),
+  ];
 
   const add = (type: WidgetType, connector?: string) => {
     if (type === "ask") {
@@ -145,6 +155,7 @@ export function Home() {
   };
 
   return (
+    <NoticeScope surfaces={surfaces}>
     <div className="home">
       <CenterNav
         title="Home"
@@ -248,5 +259,6 @@ export function Home() {
         />
       ) : null}
     </div>
+    </NoticeScope>
   );
 }

@@ -2921,6 +2921,23 @@ label.account-option,
   margin: 0;
 }
 
+.account-notice__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--rlx-space-2);
+}
+
+/* The same cause's full notice is elsewhere on the screen: one quiet line here. */
+.account-hold {
+  margin: 0;
+  font-size: var(--rlx-text-sm);
+}
+
+.briefing .account-hold {
+  margin-bottom: var(--rlx-space-4);
+}
+
 .account-notice .button-row {
   margin-top: 0;
 }

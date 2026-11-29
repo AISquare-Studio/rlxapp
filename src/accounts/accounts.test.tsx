@@ -106,10 +106,10 @@ describe("Using account on widgets", () => {
     const before = (await engine.runs()).filter((r) => r.kind === "widget_refresh" && r.agentId === "slack-agent").length;
     pick("Account demos", "Slot 1 reaches its limit (demo)", picker);
     const notice = await within(tile).findByTestId("account-notice");
-    expect(notice.textContent).toContain("Slack is only connected on slot 1, limited until 17:00. Connect Slack on another account to avoid waiting.");
+    expect(notice.textContent).toMatch(/Slack is only connected on slot 1, limited until (tomorrow )?17:00\. Connect Slack on another account to avoid waiting\./);
     expect(radio(picker, /^Auto · waits for slot 1$/)).toBeTruthy();
     fireEvent.click(within(notice).getByRole("button", { name: "Wait" }));
-    expect((await within(tile).findByTestId("account-notice")).textContent).toBe("Waiting for slot 1 · back at 17:00.");
+    expect((await within(tile).findByTestId("account-notice")).textContent).toMatch(/^Waiting for slot 1 · back at (tomorrow )?17:00\.$/);
     // No Slack refresh ran on another account.
     expect((await engine.runs()).filter((r) => r.kind === "widget_refresh" && r.agentId === "slack-agent")).toHaveLength(before);
 
@@ -149,6 +149,53 @@ describe("Using account on widgets", () => {
     fireEvent.click(within(picker).getByRole("button", { name: "Refresh" }));
     expect(within(picker).getByTestId("accounts-checked").textContent).toBe("Checking accounts…");
     await within(picker).findByText("Checked just now");
+  });
+});
+
+/** Start of day, made with the manager, as the owner would. */
+async function createStartOfDay() {
+  fireEvent.click(await screen.findByRole("button", { name: "Manager, setup assistant" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Message Manager" }), { target: { value: "Every weekday at 9 give me a start of day briefing" } });
+  fireEvent.click(screen.getByRole("button", { name: /Send/ }));
+  fireEvent.click(within(await screen.findByTestId("proposal-card")).getByRole("button", { name: "Confirm" }));
+  await within(screen.getByTestId("messages")).findByText(/Start of day is scheduled/);
+}
+
+describe("one cause, one notice per screen", () => {
+  it("Home, slot 1 limited: Start of day has the full notice; the Slack digest a quiet line with no actions", async () => {
+    const { engine } = renderApp();
+    await createStartOfDay();
+    fireEvent.click(screen.getByRole("button", { name: "Dashboard" }));
+    act(() => engine.setAccountScenario("limited"));
+    const briefing = await screen.findByRole("region", { name: "Start of day" });
+    const notice = await within(briefing).findByTestId("account-notice");
+    expect(notice.textContent).toMatch(/Slack is only connected on slot 1/);
+    // One notice per cause: one for slot 1's limit, one for Linear.
+    expect(screen.getAllByTestId("account-notice").map((n) => (/slot 1/.test(n.textContent ?? "") ? "limit" : /Linear/.test(n.textContent ?? "") ? "linear" : "other"))).toEqual(["limit", "linear"]);
+    expect(screen.getAllByRole("button", { name: "Wait" })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "Connect Slack on slot 2" })).toHaveLength(1);
+    const tile = screen.getByRole("region", { name: "Slack digest" });
+    expect(within(tile).getByTestId("account-hold").textContent).toMatch(/^Waiting for slot 1 · back at (tomorrow )?17:00$/);
+    expect(within(tile).queryAllByRole("button", { name: /Wait|Connect/ })).toHaveLength(0);
+    // Linear is another cause: its own one notice.
+    expect(within(screen.getByRole("region", { name: "Linear" })).getByTestId("account-notice").textContent).toContain("No account has Linear connected.");
+  });
+
+  it("Agents, two workspaces: the question is asked once; the other Slack agents wait quietly", async () => {
+    const { engine } = renderApp();
+    await createStartOfDay();
+    fireEvent.click(screen.getByRole("button", { name: "Agents" }));
+    act(() => engine.setAccountScenario("two-workspaces"));
+    const slack = await screen.findByRole("listitem", { name: "Slack agent" });
+    expect((await within(slack).findByTestId("account-notice")).textContent).toContain("Which should Auto use for Slack agent?");
+    expect(screen.getAllByText(/Which should Auto use/)).toHaveLength(1);
+    for (const name of ["GTM agent", "Start of day"]) {
+      const row = screen.getByRole("listitem", { name });
+      expect(within(row).getByTestId("account-hold").textContent).toBe("Waiting for your Slack choice");
+    }
+    fireEvent.click(within(slack).getByRole("button", { name: "Team workspace (slot 1)" }));
+    expect(screen.queryByTestId("account-notice")).toBeNull();
+    expect(screen.queryByTestId("account-hold")).toBeNull();
   });
 });
 
@@ -203,7 +250,7 @@ describe("Using account on agents", () => {
     act(() => engine.setAccountScenario("limited"));
     const row = await screen.findByRole("listitem", { name: "Slack agent" });
     const notice = await within(row).findByTestId("account-notice");
-    expect(notice.textContent).toContain("Slack is only connected on slot 1, limited until 17:00.");
+    expect(notice.textContent).toMatch(/Slack is only connected on slot 1, limited until (tomorrow )?17:00\./);
     expect(within(screen.getByRole("listitem", { name: "Gmail agent" })).queryByTestId("account-notice")).toBeNull();
   });
 });

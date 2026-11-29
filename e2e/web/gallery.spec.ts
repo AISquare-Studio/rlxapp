@@ -222,6 +222,34 @@ for (const theme of ["dark", "light"] as const) {
     await shot(page, `${label}-38-agent-edit-using-account`);
   });
 
+  test(`one notice per cause across a screen in ${label}`, async ({ page }) => {
+    await openShell(page, { theme });
+    await page.getByRole("button", { name: "Manager, setup assistant" }).click();
+    await page.getByLabel("Message Manager").fill("Every weekday at 9 give me a start of day briefing");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await page.getByTestId("proposal-card").getByRole("button", { name: "Confirm" }).click();
+    const nav = page.getByRole("navigation", { name: "Navigation" });
+    const slack = page.getByRole("region", { name: "Slack digest" });
+    const demo = async (item: string) => {
+      await nav.getByRole("button", { name: "Dashboard" }).click();
+      await slack.getByRole("button", { name: "Slack digest settings" }).click();
+      await slack.getByRole("button", { name: "Account demos" }).click();
+      await page.getByRole("menuitem", { name: item }).click();
+      await slack.getByRole("button", { name: "Slack digest settings" }).click();
+    };
+    await demo("Slot 1 reaches its limit (demo)");
+    await page.getByRole("region", { name: "Start of day" }).getByTestId("account-notice").waitFor();
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(400);
+    await shot(page, `${label}-39-home-limited`);
+    await demo("Slack on a second workspace (demo)");
+    await nav.getByRole("button", { name: "Agents", exact: true }).click();
+    await page.getByTestId("agent-row-slack-agent").getByTestId("account-notice").waitFor();
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(400);
+    await shot(page, `${label}-40-agents-two-workspaces`);
+  });
+
   test(`settings with Developer mode off in ${label}`, async ({ page }) => {
     await openShell(page, { theme, devMode: false });
     await page.getByRole("navigation", { name: "Navigation" }).getByRole("button", { name: "Settings" }).click();

@@ -6,6 +6,7 @@ import { useApp } from "../state/context.ts";
 import type { WidgetInstance } from "../state/model.ts";
 import { AccountNotice } from "./AccountNotice.tsx";
 import { AccountPicker } from "./AccountPicker.tsx";
+import { useNoticeVariant } from "./noticePlan.ts";
 import { useRoute } from "./useRoute.ts";
 
 /**
@@ -18,11 +19,12 @@ export function WidgetAccount({ widget, title, settingsOpen, children }: { widge
   const connectors = jobConnectors(job);
   const choice = widget.account ?? AUTO_ACCOUNT;
   const r = useRoute(connectors, choice);
+  const variant = useNoticeVariant(`widget:${widget.id}`);
   const choose = (next: AccountChoice) => void core.setWidgetAccount(widget.id, next);
   return (
     <>
       {settingsOpen && usesAccount(widget) ? <AccountPicker connectors={connectors} value={choice} onChange={choose} name={`account-${widget.id}`} /> : null}
-      {job && !canRun(r) ? <AccountNotice r={r} subject={title} onUseAuto={choice.kind === "pinned" ? () => choose(AUTO_ACCOUNT) : undefined} /> : children}
+      {job && !canRun(r) ? <AccountNotice r={r} subject={title} variant={variant} onUseAuto={choice.kind === "pinned" ? () => choose(AUTO_ACCOUNT) : undefined} /> : children}
     </>
   );
 }

@@ -15,7 +15,8 @@ export const GOOGLE_CALENDAR: ConnectorId = "claude.ai Google Calendar";
 export const GOOGLE_DRIVE: ConnectorId = "claude.ai Google Drive";
 // Connectors the accounts list (connector-aware accounts, task #23) that no agent uses yet.
 export const MEETINGS: ConnectorId = "claude.ai Meetings";
-export const MONDAY: ConnectorId = "claude.ai monday";
+/** The server name Claude Code reports: its tools are `mcp__claude_ai_monday_com__*`. */
+export const MONDAY: ConnectorId = "claude.ai monday.com";
 export const NOTION: ConnectorId = "claude.ai Notion";
 export const CLAUDE_DOCS: ConnectorId = "claude.ai Claude Docs";
 export const TICKTICK: ConnectorId = "claude.ai TickTick";

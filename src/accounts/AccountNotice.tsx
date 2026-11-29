@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
-import { clock, listOf, type ConnectFix, type Route } from "../core/accounts.ts";
+import { blockingNames, causeOf, listOf, quietLine, untilLabel, type ConnectFix, type NoticeVariant, type Route } from "../core/accounts.ts";
 import { connectorLabel, type ConnectorId } from "../core/connectors.ts";
+import { useNow } from "../engine/hooks.ts";
 import { useApp } from "../state/context.ts";
 import type { MenuItem } from "../ui/MoreMenu.tsx";
 import { MoreMenu } from "../ui/MoreMenu.tsx";
@@ -12,16 +13,28 @@ const fixLabel = (fix: ConnectFix) => `Connect ${connectorLabel(fix.connector)} 
  * Why a widget's or an agent's runs wait, and how to stop waiting: in place of the widget's data,
  * or under the agent. Nothing ever moves to another account silently (brief §3): the owner
  * connects one, waits, or picks one. One primary action; the rest in the ⋯ menu.
+ *
+ * One cause, one notice per screen: where the screen already shows this cause's full notice,
+ * `variant: "quiet"` shows one muted line with no actions (./noticeScope.tsx).
  */
-export function AccountNotice({ r, subject, onUseAuto }: { r: Route; subject: string; onUseAuto?: () => void }) {
+export function AccountNotice({ r, subject, onUseAuto, variant = "full" }: { r: Route; subject: string; onUseAuto?: () => void; variant?: NoticeVariant }) {
   const { core, state } = useApp();
+  const now = useNow(60_000);
+  if (r.kind === "unknown" || r.kind === "ready") return null;
+  if (variant === "quiet") {
+    return (
+      <p className="muted account-hold" role="status" data-testid="account-hold" data-cause={causeOf(r) ?? undefined}>
+        {quietLine(r, now)}
+      </p>
+    );
+  }
   const connecting = state.accounts.connecting;
   const busy = connecting !== null;
   const connect = (fix: ConnectFix) => void core.connectConnector(fix.account.id, fix.connector);
   const fixItems = (fixes: ConnectFix[]): MenuItem[] => fixes.map((fix) => ({ label: fixLabel(fix), disabled: busy, onSelect: () => connect(fix) }));
-  const connectButton = (fix: ConnectFix | undefined, primary = true) =>
+  const connectButton = (fix: ConnectFix | undefined) =>
     fix ? (
-      <button type="button" className={`button button--sm${primary ? " button--primary" : ""}`} disabled={busy} onClick={() => connect(fix)}>
+      <button type="button" className="button button--sm button--primary" disabled={busy} onClick={() => connect(fix)}>
         {connecting?.account === fix.account.id && connecting.connector === fix.connector ? "Signing in…" : fixLabel(fix)}
       </button>
     ) : null;
@@ -30,29 +43,22 @@ export function AccountNotice({ r, subject, onUseAuto }: { r: Route; subject: st
       Use Auto
     </button>
   ) : null;
-  const more = (items: MenuItem[]) => (items.length ? <MoreMenu label={`More ways to run ${subject}`} items={items} /> : null);
 
   let text: string;
   let actions: ReactNode = null;
+  // Other sign-ins sit in the ⋯ menu, beside the text, so the actions never wrap onto a third line.
+  let more: MenuItem[] = [];
   switch (r.kind) {
-    case "unknown":
-    case "ready":
-      return null;
     case "none":
       text = r.missing.length ? `No account has ${names(r.missing)} connected.` : "No one account has all of its connectors connected.";
-      actions = (
-        <>
-          {connectButton(r.fixes[0])}
-          {more(fixItems(r.fixes.slice(1)))}
-        </>
-      );
+      actions = connectButton(r.fixes[0]);
+      more = fixItems(r.fixes.slice(1));
       break;
     case "limited": {
-      const until = clock(r.until);
-      const waiting = state.accounts.waitingFor.includes(r.account.id);
-      if (waiting) {
+      const until = untilLabel(r.until, now);
+      if (state.accounts.waitingFor.includes(r.account.id)) {
         text = `Waiting for ${r.account.name} · back at ${until}.`;
-        actions = more(fixItems(r.fixes));
+        more = fixItems(r.fixes);
         break;
       }
       const wait = (
@@ -71,15 +77,15 @@ export function AccountNotice({ r, subject, onUseAuto }: { r: Route; subject: st
         break;
       }
       text = r.blocking.length
-        ? `${names(r.blocking)} is only connected on ${r.only ? r.account.name : "limited accounts"}, limited until ${until}. Connect ${names(r.blocking)} on another account to avoid waiting.`
+        ? `${blockingNames(r)} is only connected on ${r.only ? r.account.name : "limited accounts"}, limited until ${until}. Connect ${blockingNames(r)} on another account to avoid waiting.`
         : `${r.account.name} is the only account with all of its connectors connected, and it's limited until ${until}.`;
       actions = (
         <>
           {wait}
           {connectButton(r.fixes[0])}
-          {more(fixItems(r.fixes.slice(1)))}
         </>
       );
+      more = fixItems(r.fixes.slice(1));
       break;
     }
     case "ask":
@@ -106,8 +112,11 @@ export function AccountNotice({ r, subject, onUseAuto }: { r: Route; subject: st
       break;
   }
   return (
-    <div className="account-notice" role="status" data-testid="account-notice">
-      <p>{text}</p>
+    <div className="account-notice" role="status" data-testid="account-notice" data-cause={causeOf(r) ?? undefined}>
+      <div className="account-notice__head">
+        <p>{text}</p>
+        {more.length ? <MoreMenu label={`More ways to run ${subject}`} items={more} /> : null}
+      </div>
       {actions ? <div className="button-row">{actions}</div> : null}
       {r.kind === "ask" ? <p className="muted">Auto asks once and remembers your answer.</p> : null}
     </div>

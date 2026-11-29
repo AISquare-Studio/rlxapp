@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { mockAccounts } from "../engine/fake/data.ts";
 import { AUTO_ACCOUNT, type ClaudeAccount } from "../engine/types.ts";
-import { connectorStatus, holdReason, route, type ConnectorPreferences, type Route } from "./accounts.ts";
-import { CHROME_DEVTOOLS, GMAIL, GOOGLE_CALENDAR, GOOGLE_DRIVE, LINEAR, SLACK, TICKTICK } from "./connectors.ts";
+import { causeOf, connectorStatus, holdReason, planNotices, quietLine, route, untilLabel, type ConnectorPreferences, type Route } from "./accounts.ts";
+import { CHROME_DEVTOOLS, GMAIL, GOOGLE_CALENDAR, GOOGLE_DRIVE, LINEAR, MONDAY, SLACK, TICKTICK, connectorLabel } from "./connectors.ts";
 
 const NOW = new Date(2026, 10, 29, 10, 0).getTime();
 const FIVE_PM = new Date(2026, 10, 29, 17, 0).getTime();
@@ -141,5 +141,65 @@ describe("identity: two workspaces, asked once", () => {
   it("doesn't ask about a connector on one workspace only", () => {
     expect(picked(route(measured, [TICKTICK], AUTO_ACCOUNT, none, NOW))).toBe("slot-4");
     expect(picked(route(two, [GMAIL], AUTO_ACCOUNT, none, NOW))).toBe("slot-2");
+  });
+});
+
+describe("a limit on the workspace the owner chose", () => {
+  const two = mockAccounts("two-workspaces", NOW, FIVE_PM);
+  const teamLimited = two.map((a) => (a.id === "slot-1" ? { ...a, limitedUntil: FIVE_PM } : a));
+  const team: ConnectorPreferences = { [SLACK]: { account: "slot-1", identity: "Team workspace" } };
+
+  it("names the workspace, and never counts the other workspace's account as a way around it", () => {
+    const r = route(teamLimited, [SLACK], AUTO_ACCOUNT, team, NOW);
+    expect(r).toMatchObject({ kind: "limited", only: true, blocking: [SLACK], workspaces: { [SLACK]: "Team workspace" } });
+    // Slot 3 has Slack connected, on the other workspace: not a fix. Slot 2 can sign in.
+    expect(r.kind === "limited" && r.fixes.map((f) => f.account.id)).toEqual(["slot-2"]);
+    expect(holdReason(r, NOW)).toBe("Slack (Team workspace) is only connected on slot 1, limited until 17:00");
+  });
+});
+
+describe("one cause, one notice per screen", () => {
+  const limited = mockAccounts("limited", NOW, FIVE_PM);
+  const two = mockAccounts("two-workspaces", NOW, FIVE_PM);
+
+  it("gives the first surface held by a cause the full notice, and later ones a quiet line", () => {
+    const at = (accounts: ClaudeAccount[], connectors: string[]) => route(accounts, connectors, AUTO_ACCOUNT, none, NOW);
+    const plan = planNotices([
+      { key: "agent:start-of-day", route: at(limited, [GOOGLE_CALENDAR, GOOGLE_DRIVE, GMAIL, SLACK]) },
+      { key: "widget:w-slack", route: at(limited, [SLACK]) },
+      { key: "widget:w-gmail", route: at(limited, [GMAIL]) },
+      { key: "widget:w-linear", route: at(limited, [LINEAR]) },
+      { key: "widget:w-linear-2", route: at(limited, [LINEAR]) },
+    ]);
+    expect([...plan]).toEqual([
+      ["agent:start-of-day", "full"],
+      ["widget:w-slack", "quiet"],
+      ["widget:w-linear", "full"],
+      ["widget:w-linear-2", "quiet"],
+    ]);
+  });
+
+  it("asks about one connector once, whichever surfaces need it", () => {
+    const plan = planNotices(["slack-agent", "gtm-agent", "start-of-day"].map((id) => ({ key: `agent:${id}`, route: route(two, id === "gtm-agent" ? [SLACK, GMAIL] : [SLACK], AUTO_ACCOUNT, none, NOW) })));
+    expect([...plan.values()]).toEqual(["full", "quiet", "quiet"]);
+    expect(causeOf(route(two, [SLACK], AUTO_ACCOUNT, none, NOW))).toBe(`ask:${SLACK}`);
+  });
+
+  it("says the quiet line in a few words, with no actions", () => {
+    expect(quietLine(route(limited, [SLACK], AUTO_ACCOUNT, none, NOW), NOW)).toBe("Waiting for slot 1 · back at 17:00");
+    expect(quietLine(route(two, [SLACK], AUTO_ACCOUNT, none, NOW), NOW)).toBe("Waiting for your Slack choice");
+    expect(quietLine(route(measured, [LINEAR], AUTO_ACCOUNT, none, NOW), NOW)).toBe("Waiting for Linear to be connected");
+  });
+});
+
+describe("labels", () => {
+  it("says when a limit resets: today's time, or tomorrow's", () => {
+    expect(untilLabel(FIVE_PM, NOW)).toBe("17:00");
+    expect(untilLabel(FIVE_PM + 24 * 3_600_000, NOW)).toBe("tomorrow 17:00");
+  });
+
+  it("spells monday.com as Claude Code names its server (tools mcp__claude_ai_monday_com__*)", () => {
+    expect(MONDAY).toBe("claude.ai monday.com");
+    expect(connectorLabel(MONDAY)).toBe("monday.com");
   });
 });

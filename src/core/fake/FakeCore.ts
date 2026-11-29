@@ -378,6 +378,9 @@ export class FakeCore implements Core {
   }
 
   async authorWidget(prompt: string, account: AccountChoice): Promise<{ title: string; html: string }> {
+    // The same route check as every run: a held account fails it with the reason, not generically.
+    const r = this.routeOf([], account);
+    if (!canRun(r)) throw new Error(holdReason(r, this.now()));
     const id = await this.engine.run({ id: newRunId(), kind: "widget_author", prompt, mount: { kind: "no_tools" }, needsConnectors: [], persist: false, account });
     const finished = await this.untilFinished(id);
     const html = (finished.output as { html?: unknown } | undefined)?.html;
@@ -494,7 +497,7 @@ export class FakeCore implements Core {
     const r = this.routeOf(agent.connectors, account);
     if (!canRun(r)) {
       // Nothing moves silently: the wake waits, and the agent's channel says why.
-      this.post(agent.id, "system", { text: `Didn't wake: ${holdReason(r)}. Nothing ran.` });
+      this.post(agent.id, "system", { text: `Didn't wake: ${holdReason(r, this.now())}. Nothing ran.` });
       return;
     }
     await this.engine.run({
@@ -709,10 +712,16 @@ export class FakeCore implements Core {
       this.post(channel, "agent", { card: { type: "proposal", id: nextId("p"), proposal, status: "proposed" } });
       return;
     }
-    // An agent's channel: a chat turn with that agent; its reply streams in.
+    // An agent's channel: a chat turn with that agent, on its account; its reply streams in. A
+    // turn mounts no tools, so only the account matters: a held one says why, and nothing runs.
+    const account = this.state.agents.find((a) => a.id === channel)?.account ?? AUTO_ACCOUNT;
+    const r = this.routeOf([], account);
+    if (!canRun(r)) {
+      this.post(channel, "system", { text: `Can't reply now: ${holdReason(r, this.now())}. Nothing ran.` });
+      return;
+    }
     const replyId = this.post(channel, "agent", { text: "", streaming: true });
     try {
-      const account = this.state.agents.find((a) => a.id === channel)?.account ?? AUTO_ACCOUNT;
       const run = await this.engine.run({ id: newRunId(), kind: "task", prompt: body, agentId: channel, account, mount: { kind: "no_tools" }, needsConnectors: [], persist: true });
       await this.untilFinished(run, (event) => {
         if (event.type === "text") this.patchMessage(replyId, (m) => ({ text: (m.text ?? "") + event.delta }));

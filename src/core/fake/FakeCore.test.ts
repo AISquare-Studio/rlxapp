@@ -514,7 +514,9 @@ describe("FakeCore accounts and their connectors (task #23)", () => {
     expect(core.snapshot().widgetData[slack.id]?.status).toBe("held");
     await core.wake("slack-agent");
     expect((await engine.runs()).filter((r) => r.agentId === "slack-agent")).toHaveLength(0);
-    expect(core.snapshot().messages.at(-1)).toMatchObject({ channel: "slack-agent", from: "system", text: "Didn't wake: Slack is only connected on slot 1, limited until 17:00. Nothing ran." });
+    expect(core.snapshot().messages.at(-1)).toMatchObject({ channel: "slack-agent", from: "system" });
+    // The next 17:00 is tomorrow's after 17:00.
+    expect(core.snapshot().messages.at(-1)?.text).toMatch(/^Didn't wake: Slack is only connected on slot 1, limited until (tomorrow )?17:00\. Nothing ran\.$/);
     // Gmail isn't stuck: other accounts have it.
     await core.wake("gmail-agent");
     expect((await engine.runs()).filter((r) => r.agentId === "gmail-agent")).toHaveLength(1);
@@ -577,6 +579,20 @@ describe("FakeCore accounts and their connectors (task #23)", () => {
     expect(run.mock.calls.at(-1)?.[0]).toMatchObject({ agentId: "gtm-agent", needsConnectors: [SLACK, GMAIL], account: { kind: "pinned", account: "slot-1" } });
     await core.sendMessage("gtm-agent", "Anything new?");
     expect(run.mock.calls.at(-1)?.[0]).toMatchObject({ agentId: "gtm-agent", kind: "task", account: { kind: "pinned", account: "slot-1" } });
+  });
+
+  it("holds authoring and chat turns on a limited account the same way, with the reason", async () => {
+    const agents: Agent[] = seedAgents(Date.now()).map((a) => (a.id === "gmail-agent" ? { ...a, account: { kind: "pinned", account: "slot-1" } } : a));
+    const { core, engine } = make({ agents });
+    engine.setAccountScenario("limited");
+    await vi.waitFor(() => expect(core.snapshot().accounts.list?.[0]?.limitedUntil).toBeDefined());
+    await expect(core.authorWidget("My open pull requests", { kind: "pinned", account: "slot-1" })).rejects.toThrow(/^slot 1 is usage-limited until (tomorrow )?17:00$/);
+    await core.sendMessage("gmail-agent", "Anything new?");
+    expect(core.snapshot().messages.at(-1)?.text).toMatch(/^Can't reply now: slot 1 is usage-limited until (tomorrow )?17:00\. Nothing ran\.$/);
+    expect((await engine.runs()).filter((r) => r.kind === "widget_author" || r.agentId === "gmail-agent")).toHaveLength(0);
+    // On Auto, other accounts are open: both go ahead.
+    await core.authorWidget("My open pull requests", { kind: "auto" });
+    expect((await engine.runs()).filter((r) => r.kind === "widget_author")).toHaveLength(1);
   });
 
   it("makes the Ask flow's widget through the core, on the account it was asked from (F-b)", async () => {

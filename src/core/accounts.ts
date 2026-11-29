@@ -39,9 +39,20 @@ export type Route =
   | { kind: "none"; missing: ConnectorId[]; fixes: ConnectFix[] }
   /**
    * Every account that qualifies is usage-limited (or the pinned one is). `account` is the one
-   * back first; `blocking`, the connectors only limited accounts have connected.
+   * back first; `blocking`, the connectors only limited accounts have connected (on the
+   * workspace the owner chose, where `workspaces` names one).
    */
-  | { kind: "limited"; account: ClaudeAccount; until: number; pinned: boolean; only: boolean; blocking: ConnectorId[]; fixes: ConnectFix[] }
+  | {
+      kind: "limited";
+      account: ClaudeAccount;
+      until: number;
+      pinned: boolean;
+      only: boolean;
+      blocking: ConnectorId[];
+      fixes: ConnectFix[];
+      /** The workspace a routing preference chose, by connector. */
+      workspaces: Record<ConnectorId, string>;
+    }
   /** Connected on more than one workspace: Auto asks which, once. */
   | { kind: "ask"; connector: ConnectorId; options: { account: ClaudeAccount; identity: string }[] }
   /** The pinned account can't run it. `account` is null when rlx no longer has that account. */
@@ -94,7 +105,7 @@ export function route(accounts: ClaudeAccount[] | null, connectors: ConnectorId[
       return { kind: "pinned-missing", account, missing, fixes: missing.filter((c) => findConnector(account, c)).map((connector) => ({ account, connector })) };
     }
     if (isLimited(account, now)) {
-      return { kind: "limited", account, until: account.limitedUntil ?? now, pinned: true, only: false, blocking: [], fixes: [] };
+      return { kind: "limited", account, until: account.limitedUntil ?? now, pinned: true, only: false, blocking: [], fixes: [], workspaces: {} };
     }
     return { kind: "ready", account, why: "pinned" };
   }
@@ -108,6 +119,7 @@ export function route(accounts: ClaudeAccount[] | null, connectors: ConnectorId[
   // Identity: the same connector on different workspaces. A saved preference picks one;
   // without one (or with one that no longer matches), Auto asks.
   let preferred = false;
+  const workspaces: Record<ConnectorId, string> = {};
   for (const connector of connectors) {
     const identities = new Set(candidates.map((a) => findConnector(a, connector)?.identity).filter((x): x is string => x !== undefined));
     if (identities.size < 2) continue;
@@ -124,13 +136,17 @@ export function route(accounts: ClaudeAccount[] | null, connectors: ConnectorId[
     }
     candidates = matching;
     preferred = true;
+    const chosen = preference?.identity ?? (matching[0] ? findConnector(matching[0], connector)?.identity : undefined);
+    if (chosen !== undefined) workspaces[connector] = chosen;
   }
 
   const usable = candidates.filter((a) => !isLimited(a, now));
   if (!usable.length) {
     const first = [...candidates].sort((x, y) => (x.limitedUntil ?? 0) - (y.limitedUntil ?? 0))[0] as ClaudeAccount;
     const open = accounts.filter((a) => !isLimited(a, now));
-    const blocking = connectors.filter((c) => !open.some((a) => isConnected(a, c)));
+    // Connected on an open account counts only on the workspace the owner chose.
+    const usableOn = (a: ClaudeAccount, c: ConnectorId) => isConnected(a, c) && (workspaces[c] === undefined || findConnector(a, c)?.identity === workspaces[c]);
+    const blocking = connectors.filter((c) => !open.some((a) => usableOn(a, c)));
     const limitedIds = candidates.map((a) => a.id);
     return {
       kind: "limited",
@@ -139,7 +155,8 @@ export function route(accounts: ClaudeAccount[] | null, connectors: ConnectorId[
       pinned: false,
       only: candidates.length === 1,
       blocking,
-      fixes: connectFixes(open, connectors, now, limitedIds),
+      fixes: connectFixes(open, connectors, now, limitedIds).filter((f) => !isConnected(f.account, f.connector)),
+      workspaces,
     };
   }
   const best = byHeadroom(usable)[0] as ClaudeAccount;
@@ -175,6 +192,21 @@ export function connectorStatus(account: ClaudeAccount, connector: ConnectorId, 
 /** "17:00": a limit's reset, on the 24-hour clock the limit messages use. */
 export function clock(at: number): string {
   return new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+}
+
+/** "17:00" today, "tomorrow 17:00", or "Mon 17:00": when a limit resets, seen from `now`. */
+export function untilLabel(at: number, now: number): string {
+  const day = (t: number) => new Date(t).toDateString();
+  if (day(at) === day(now)) return clock(at);
+  const tomorrow = new Date(now);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  if (day(at) === tomorrow.toDateString()) return `tomorrow ${clock(at)}`;
+  return `${new Date(at).toLocaleDateString([], { weekday: "short" })} ${clock(at)}`;
+}
+
+/** A limited route's stuck connectors as people read them: "Slack (Team workspace)" when a workspace was chosen. */
+export function blockingNames(r: Extract<Route, { kind: "limited" }>): string {
+  return listOf(r.blocking.map((c) => (r.workspaces[c] ? `${connectorLabel(c)} (${r.workspaces[c]})` : connectorLabel(c))));
 }
 
 /** "A", "A and B", "A, B and C". */
@@ -213,19 +245,74 @@ export function canRun(r: Route): boolean {
 }
 
 /** Why a run can't go now, in one clause: what an agent's channel says when it holds a wake. */
-export function holdReason(r: Route): string {
+export function holdReason(r: Route, now: number = Date.now()): string {
   const names = (ids: ConnectorId[]) => listOf(ids.map(connectorLabel));
   switch (r.kind) {
     case "none":
       return r.missing.length ? `no account has ${names(r.missing)} connected` : "no one account has all its connectors connected";
     case "limited":
       return r.pinned || !r.blocking.length
-        ? `${r.account.name} is usage-limited until ${clock(r.until)}`
-        : `${names(r.blocking)} is only connected on ${r.only ? r.account.name : "limited accounts"}, limited until ${clock(r.until)}`;
+        ? `${r.account.name} is usage-limited until ${untilLabel(r.until, now)}`
+        : `${blockingNames(r)} is only connected on ${r.only ? r.account.name : "limited accounts"}, limited until ${untilLabel(r.until, now)}`;
     case "ask":
       return `${connectorLabel(r.connector)} is connected on more than one workspace, and Auto needs to know which to use`;
     case "pinned-missing":
       return r.account ? `${names(r.missing)} isn't connected on ${r.account.name}` : "its pinned account is gone";
+    default:
+      return "";
+  }
+}
+
+/**
+ * What holds a run, as a key: holds with the same cause share one notice per screen. A limit is
+ * its account; a question, its connector; a missing connector, the connectors; a pin, the pin.
+ */
+export function causeOf(r: Route): string | null {
+  switch (r.kind) {
+    case "limited":
+      return `limited:${r.account.id}`;
+    case "ask":
+      return `ask:${r.connector}`;
+    case "none":
+      return `none:${[...r.missing].sort().join(",")}:${r.fixes.map((f) => `${f.account.id}/${f.connector}`).join(",")}`;
+    case "pinned-missing":
+      return `pinned:${r.account?.id ?? "gone"}:${[...r.missing].sort().join(",")}`;
+    default:
+      return null;
+  }
+}
+
+/** How a surface shows its hold: the full notice with its actions, or one quiet line. */
+export type NoticeVariant = "full" | "quiet";
+
+/**
+ * One cause, one notice per screen (calm): the first surface in reading order held by a cause
+ * shows the full notice and its actions; every later one held by the same cause shows a quiet
+ * line. `surfaces` are in reading order.
+ */
+export function planNotices(surfaces: { key: string; route: Route }[]): Map<string, NoticeVariant> {
+  const seen = new Set<string>();
+  const plan = new Map<string, NoticeVariant>();
+  for (const { key, route: r } of surfaces) {
+    const cause = causeOf(r);
+    if (cause === null) continue;
+    plan.set(key, seen.has(cause) ? "quiet" : "full");
+    seen.add(cause);
+  }
+  return plan;
+}
+
+/** The quiet line a later surface shows for a cause whose full notice is elsewhere on the screen. */
+export function quietLine(r: Route, now: number): string {
+  switch (r.kind) {
+    case "limited":
+      return `Waiting for ${r.account.name} · back at ${untilLabel(r.until, now)}`;
+    case "ask":
+      return `Waiting for your ${connectorLabel(r.connector)} choice`;
+    case "none":
+      return r.missing.length ? `Waiting for ${listOf(r.missing.map(connectorLabel))} to be connected` : "Waiting for its connectors";
+    case "pinned-missing":
+      return r.account ? `Waiting: ${listOf(r.missing.map(connectorLabel))} isn't connected on ${r.account.name}` : "Waiting: its pinned account is gone";
     default:
       return "";
   }
