@@ -149,6 +149,14 @@ describe("sessions: SSH auth", () => {
     expect(sessions.snapshot().current.key).toBe("ssh:sam@rekeyed:22");
   });
 
+  it("keys trust by host and port: trusting devbox on 22 doesn't trust it on 2222", async () => {
+    const { sessions, ssh } = setup();
+    await sessions.connect(target("devbox"));
+    expect(sessions.snapshot().current.key).toBe("ssh:sam@devbox:22");
+    expect(await ssh.hostKey(target("devbox", "sam", 2222))).toMatchObject({ kind: "new" });
+    expect(await ssh.hostKey(target("devbox", "sam", 22))).toEqual({ kind: "known" });
+  });
+
   it("uses ssh-agent, keys and config entries without asking for a password", async () => {
     const { sessions } = setup();
     const steps = new Set<string>();

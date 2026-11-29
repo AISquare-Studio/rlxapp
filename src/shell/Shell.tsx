@@ -12,6 +12,7 @@ import { screenTitle, type Screen, type ScreenName } from "../state/model.ts";
 import { Avatar } from "../ui/Avatar.tsx";
 import { Icon, type IconName } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
+import { useModalOpen } from "../ui/overlays.ts";
 import { SessionControls } from "../sessions/NewSession.tsx";
 import { useChrome } from "./useChrome.ts";
 import { WindowButtons } from "./WindowChrome.tsx";
@@ -103,12 +104,14 @@ export function Shell({ children }: { children: ReactNode }) {
 function TitleBar() {
   const { state, dispatch } = useApp();
   const chrome = useChrome();
+  // The bar stays above a dialog's scrim; its app controls wait until the dialog closes.
+  const modal = useModalOpen();
   return (
     <header className={`titlebar titlebar--${chrome.kind}`} data-tauri-drag-region>
       <div className="titlebar__brand" data-tauri-drag-region>
         <RlxMark className="titlebar__mark" />
       </div>
-      <div className="titlebar__nav">
+      <div className="titlebar__nav" inert={modal}>
         <button type="button" className="icon-button" aria-label="Back" disabled={state.index === 0} onClick={() => dispatch({ type: "back" })}>
           <Icon name="back" />
         </button>
@@ -116,9 +119,9 @@ function TitleBar() {
           <Icon name="forward" />
         </button>
       </div>
-      <SessionControls />
+      <SessionControls inert={modal} />
       <div className="titlebar__spacer" data-tauri-drag-region />
-      <div className="titlebar__tools">
+      <div className="titlebar__tools" inert={modal}>
         <button type="button" className="icon-button" aria-label="About rlx" onClick={() => dispatch({ type: "about", open: true })}>
           <Icon name="info" />
         </button>

@@ -2,7 +2,8 @@
 // no system title bar (decorations off, src-tauri/src/chrome.rs) and the app draws minimize,
 // maximize and close at the right end of its own bar. Maximize works from that button where a
 // window manager handles it (Windows; Linux CI's xvfb has none, so there it's logged, not
-// asserted). macOS's traffic lights over the bar are scripts/mac-native-check.sh's.
+// asserted). macOS's traffic lights over the bar: CI's window-only capture
+// (scripts/mac-window-shot.sh) and scripts/mac-native-check.sh.
 
 export const name = "window-chrome";
 
@@ -44,7 +45,8 @@ export async function run({ session, shot, assert, os }) {
     console.log(`screens: window-chrome: is_maximized after Maximize = ${maximized} (no window manager under xvfb)`);
   }
 
-  // Linux draws its own resize edges (an undecorated Wayland window has none).
-  const edges = await session.execute('return document.querySelectorAll(".resize-edge").length;');
-  assert.equal(edges, os === "linux" && !maximized ? 8 : 0, "app-side resize edges on Linux only");
+  // Linux draws a 1 px frame (a compositor may give an undecorated window no shadow). The edges
+  // resize through Tauri's own undecorated-window resizing, so the app draws no handles.
+  const framed = await session.execute('return document.querySelector(".window").classList.contains("window--framed");');
+  assert.equal(framed, os === "linux" && !maximized, "Linux draws its frame (not while maximized)");
 }

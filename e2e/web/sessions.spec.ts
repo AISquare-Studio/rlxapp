@@ -15,6 +15,9 @@ async function openSsh(page: Page) {
 
 async function connectNew(page: Page, host: string, options: { name?: string; save?: boolean; open?: boolean } = {}) {
   const dialog = options.open ? page.getByRole("dialog", { name: "SSH session" }) : await openSsh(page);
+  // With saved or recent sessions, the form waits behind "New connection…".
+  const more = dialog.getByRole("button", { name: "New connection…" });
+  if (await more.isVisible()) await more.click();
   await dialog.getByLabel("Host").fill(host);
   await dialog.getByLabel("Username").fill("sam");
   if (options.save === false) await dialog.getByLabel("Save as profile").uncheck();
@@ -50,13 +53,23 @@ test.describe("sessions", () => {
     await connectNew(page, "devbox", { name: "Dev box", open: true });
     await expect(sessionLabel(page)).toHaveText("Dev box");
 
-    // Back to Local, then pick it from Saved; Recent lists it too.
+    // An unsaved one, so Recent has something of its own.
+    await connectNew(page, "sleepy", { save: false });
+    await expect(sessionLabel(page)).toHaveText("sam@sleepy");
+
+    // Back to Local. With sessions to pick from, the form waits behind "New connection…", and
+    // Recent lists only what isn't saved (Dev box is saved, so only sam@sleepy).
     await page.getByRole("group", { name: "New session" }).getByRole("button", { name: "New session" }).click();
     await expect(sessionLabel(page)).toHaveText("Local");
     const again = await openSsh(page);
     const saved = again.getByRole("region", { name: "Saved" });
-    await expect(saved.getByRole("button", { name: /^Dev box/ })).toBeVisible();
-    await expect(again.getByRole("region", { name: "Recent" }).getByRole("button", { name: /^Dev box/ })).toBeVisible();
+    await expect(saved.getByRole("button", { name: /^Dev box/ })).toBeFocused();
+    await expect(again.getByRole("region", { name: "Recent" }).getByRole("button")).toHaveText([/^sam@sleepy/]);
+    await expect(again.getByLabel("Host")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Connect", exact: true })).toHaveCount(0);
+    await again.getByRole("button", { name: "New connection…" }).click();
+    await expect(again.getByLabel("Host")).toBeFocused();
+    await expect(again.getByLabel("Port")).toHaveValue("22");
     await saved.getByRole("button", { name: /^Dev box/ }).click();
     await expect(sessionLabel(page)).toHaveText("Dev box");
 
@@ -117,11 +130,17 @@ test.describe("sessions", () => {
     await page.getByRole("dialog", { name: "SSH session" }).getByRole("button", { name: "Cancel" }).click();
     await expect(sessionLabel(page)).toHaveText("Local");
 
-    // 3. Installed but stopped: started, with progress and no error.
+    // 3. Installed but stopped: started, with progress and no error. Focus stays put while it
+    // ticks (the dialog doesn't re-run its focus setup on each progress update).
     await connectNew(page, "sleepy", { save: false });
     const starting = page.getByRole("dialog", { name: "Starting rlx" });
     await expect(starting.getByRole("progressbar")).toBeVisible();
     await expect(starting.getByRole("alert")).toHaveCount(0);
+    const cancel = starting.getByRole("button", { name: "Cancel" });
+    await cancel.focus();
+    await expect(starting.getByRole("progressbar")).not.toHaveAttribute("aria-valuenow", "0");
+    await page.waitForTimeout(700);
+    await expect(cancel).toBeFocused();
     await expect(sessionLabel(page)).toHaveText("sam@sleepy");
 
     // 2. Unsupported: the message, then Upgrade on host behind a confirm.
@@ -176,10 +195,10 @@ test.describe("window chrome", () => {
       expect(barBox.x + barBox.width - (closeBox.x + closeBox.width)).toBeLessThan(16);
       await buttons.nth(1).click();
       await expect(buttons.nth(1)).toHaveAccessibleName("Restore");
-      await expect(page.getByTestId("resize-north")).toHaveCount(0);
       await buttons.nth(1).click();
       await expect(buttons.nth(1)).toHaveAccessibleName("Maximize");
-      await expect(page.getByTestId("resize-north")).toHaveCount(os === "linux" ? 1 : 0);
+      // Linux draws a 1 px frame; the edges resize through Tauri's own undecorated resizing.
+      await expect(page.locator(".window")).toHaveClass(os === "linux" ? /window--framed/ : /^(?!.*window--framed)/);
     });
   }
 
@@ -190,6 +209,38 @@ test.describe("window chrome", () => {
     await expect(bar.getByRole("group", { name: "Window" })).toHaveCount(0);
     const mark = (await bar.locator("svg").first().boundingBox())!;
     expect(mark.x).toBeGreaterThanOrEqual(72);
+  });
+
+  test("a dialog's scrim stays under the bar: the window's buttons and drag work, and a press on the bar doesn't cancel", async ({ page }) => {
+    await openShell(page, { chrome: "windows" });
+    await connectNew(page, "newbox", { save: false });
+    const hostKey = page.getByRole("dialog", { name: "New host" });
+    await expect(hostKey).toBeVisible();
+
+    // What's under the bar's empty middle is the bar (a drag region), not the scrim.
+    const spacer = page.locator("header.titlebar .titlebar__spacer");
+    const box = (await spacer.boundingBox())!;
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+    expect(await page.evaluate(([px, py]) => document.elementFromPoint(px!, py!)?.closest("[data-tauri-drag-region]") !== null, [x, y])).toBe(true);
+    await page.mouse.click(x, y);
+    await page.mouse.dblclick(x, y);
+    await expect(hostKey).toBeVisible();
+
+    // The window's own buttons work; the bar's app controls wait for the dialog.
+    const windowButtons = page.getByRole("group", { name: "Window" });
+    await windowButtons.getByRole("button", { name: "Maximize" }).click();
+    await expect(windowButtons.getByRole("button", { name: "Restore" })).toBeVisible();
+    await expect(page.locator("header.titlebar .titlebar__tools")).toHaveAttribute("inert", "");
+    await expect(page.locator("header.titlebar .titlebar__nav")).toHaveAttribute("inert", "");
+    await expect(page.locator("header.titlebar .session-controls__actions")).toHaveAttribute("inert", "");
+    await expect(hostKey).toBeVisible();
+
+    // The connect carries on.
+    await hostKey.getByRole("button", { name: "Trust and connect" }).click();
+    await page.getByRole("dialog", { name: "Password" }).getByLabel(/Password for/).fill(PASSWORD);
+    await page.keyboard.press("Enter");
+    await expect(sessionLabel(page)).toHaveText("sam@newbox");
+    await expect(page.locator("header.titlebar .titlebar__tools")).not.toHaveAttribute("inert");
   });
 
   test("setup has the window's controls too", async ({ page }) => {

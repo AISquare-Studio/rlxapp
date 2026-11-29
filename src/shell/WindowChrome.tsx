@@ -1,14 +1,13 @@
 /**
  * The window's own chrome (owner brief §2), drawn the same on every desktop:
- * - Windows and Linux: minimize, maximize and close on the RIGHT of the app's bar;
- * - Linux: app-side resize edges (an undecorated Wayland window has none) and a 1 px frame
- *   (a compositor may draw it no shadow);
+ * - Windows and Linux: minimize, maximize and close on the RIGHT of the app's bar. The edges
+ *   resize through Tauri's own undecorated-window resizing (tauri-runtime-wry);
+ * - Linux: a 1 px frame (a compositor may draw an undecorated window no shadow);
  * - macOS: the native traffic lights over the bar's left; the bar keeps their space clear.
  * The bar itself is a drag region (`data-tauri-drag-region`): dragging moves the window, a
  * double-click maximizes it, and dragging to a screen edge snaps it where the OS does.
  */
 import type { ReactNode } from "react";
-import type { ResizeEdge, WindowControls } from "../platform/chrome.ts";
 import { useApp } from "../state/context.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { useChrome, useMaximized } from "./useChrome.ts";
@@ -34,31 +33,9 @@ export function WindowButtons() {
   );
 }
 
-const EDGES: ResizeEdge[] = ["North", "South", "East", "West", "NorthEast", "NorthWest", "SouthEast", "SouthWest"];
-
-/** App-side resize edges: thin handles on every edge and corner that start a native resize. */
-function ResizeEdges({ controls }: { controls: WindowControls }) {
-  return (
-    <div className="resize-edges" aria-hidden="true">
-      {EDGES.map((edge) => (
-        <div
-          key={edge}
-          className={`resize-edge resize-edge--${edge.toLowerCase()}`}
-          data-testid={`resize-${edge.toLowerCase()}`}
-          onPointerDown={(event) => {
-            if (event.button !== 0) return;
-            event.preventDefault();
-            void controls.startResize(edge);
-          }}
-        />
-      ))}
-    </div>
-  );
-}
-
 /**
- * The window's frame around any content: Linux's frame and resize edges (not while maximized),
- * and the chrome kind as a class, so the bar keeps the traffic lights' space on macOS.
+ * The window's frame around any content: Linux's frame (not while maximized), and the chrome
+ * kind as a class, so the bar keeps the traffic lights' space on macOS.
  */
 export function WindowFrame({ children }: { children: ReactNode }) {
   const { platform } = useApp();
@@ -68,7 +45,6 @@ export function WindowFrame({ children }: { children: ReactNode }) {
   return (
     <div className={`window window--${chrome.kind}${framed ? " window--framed" : ""}`} data-chrome={chrome.kind}>
       {children}
-      {chrome.resizeEdges && !maximized && platform.window ? <ResizeEdges controls={platform.window} /> : null}
     </div>
   );
 }

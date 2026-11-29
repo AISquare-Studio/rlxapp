@@ -3,10 +3,10 @@ import { chromeFor, previewWindow } from "./chrome.ts";
 
 describe("window chrome per OS", () => {
   it("overlays the traffic lights on macOS, draws its own bar on Windows and Linux, and none in a browser", () => {
-    expect(chromeFor("macos")).toEqual({ kind: "overlay", resizeEdges: false, frame: false });
-    expect(chromeFor("windows")).toEqual({ kind: "custom", resizeEdges: false, frame: false });
-    // Wayland gives an undecorated window no resize edges and maybe no shadow: the app draws both.
-    expect(chromeFor("linux")).toEqual({ kind: "custom", resizeEdges: true, frame: true });
+    expect(chromeFor("macos")).toEqual({ kind: "overlay", frame: false });
+    expect(chromeFor("windows")).toEqual({ kind: "custom", frame: false });
+    // A compositor may draw an undecorated window no shadow: Linux draws its own 1 px frame.
+    expect(chromeFor("linux")).toEqual({ kind: "custom", frame: true });
     expect(chromeFor("browser").kind).toBe("none");
   });
 

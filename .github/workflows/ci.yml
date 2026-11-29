@@ -284,6 +284,21 @@ jobs:
           RLX_PROBE_STRICT: "1"
         run: npm run e2e
 
+      # The window chrome on macOS: one window-only capture of the release app (traffic lights
+      # over the app's own bar), with `screencapture -l`, never the full screen. If the runner
+      # refuses it (no Screen Recording grant), the job summary says so and the job goes on.
+      - name: macOS window-only capture
+        if: runner.os == 'macOS' && hashFiles('src-tauri/Cargo.toml') != ''
+        run: |
+          shot=e2e/screenshots/macos-window-chrome--overlay.png
+          if scripts/mac-window-shot.sh src-tauri/target/release/bundle/macos/rlx.app "$shot"; then
+            echo "### macOS window-only capture: \`$shot\` (artifact e2e-screenshots-macos)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            code=$?
+            echo "::warning::macOS window-only capture didn't run (exit $code; 3 = the runner refused screencapture -l)"
+            echo "### macOS window-only capture: not taken (exit $code; 3 = the runner refused screencapture -l)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       # With frames.js's WebRTC removal skipped: records what WebView2's network setup alone
       # does with WebRTC (its UDP gets past the proxy, so frames.js is the barrier), and still
       # gates every other channel strictly (src-tauri/src/widget_host/proxy.rs).

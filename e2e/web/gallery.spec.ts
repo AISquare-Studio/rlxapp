@@ -333,6 +333,8 @@ for (const theme of ["dark", "light"] as const) {
     };
     const connect = async (host: string) => {
       const dialog = await ssh();
+      const more = dialog.getByRole("button", { name: "New connection…" });
+      if (await more.isVisible()) await more.click();
       await dialog.getByLabel("Host").fill(host);
       await dialog.getByLabel("Username").fill("sam");
       await dialog.getByLabel("Save as profile").uncheck();

@@ -1,32 +1,27 @@
 /**
  * The window's chrome (owner brief §2), as the UI draws it:
  * - `overlay` (macOS): the native traffic lights sit over the left of the app's bar;
- * - `custom` (Windows, Linux): the app draws minimize, maximize and close on the right, and
- *   on Linux its own resize edges (undecorated Wayland windows have none);
+ * - `custom` (Windows, Linux): the app draws minimize, maximize and close on the right. The
+ *   edges resize through Tauri's own undecorated-window resizing (tauri-runtime-wry), on Linux
+ *   and Windows alike, so the app draws no resize handles of its own;
  * - `none`: the browser preview, which has no window of its own.
  * The Rust core picks the same per OS (src-tauri/src/chrome.rs).
  */
-import type { ResizeEdge } from "../engine/adapter/native.ts";
-
-export type { ResizeEdge } from "../engine/adapter/native.ts";
-
 export type ChromeKind = "overlay" | "custom" | "none";
 
 export interface Chrome {
   kind: ChromeKind;
-  /** Draw app-side resize edges (Linux: Wayland gives an undecorated window none). */
-  resizeEdges: boolean;
   /** Draw a 1 px frame: Linux compositors may give an undecorated window no shadow. */
   frame: boolean;
 }
 
-export const NO_CHROME: Chrome = { kind: "none", resizeEdges: false, frame: false };
+export const NO_CHROME: Chrome = { kind: "none", frame: false };
 
 /** The chrome for an OS, as app_info names it ("macos", "windows", "linux"). */
 export function chromeFor(os: string): Chrome {
-  if (os === "macos") return { kind: "overlay", resizeEdges: false, frame: false };
-  if (os === "windows") return { kind: "custom", resizeEdges: false, frame: false };
-  if (os === "linux") return { kind: "custom", resizeEdges: true, frame: true };
+  if (os === "macos") return { kind: "overlay", frame: false };
+  if (os === "windows") return { kind: "custom", frame: false };
+  if (os === "linux") return { kind: "custom", frame: true };
   return NO_CHROME;
 }
 
@@ -40,7 +35,6 @@ export interface WindowControls {
   isMaximized(): Promise<boolean>;
   /** Fires when the window is maximized or restored. */
   onMaximizedChange(listener: (maximized: boolean) => void): () => void;
-  startResize(edge: ResizeEdge): Promise<void>;
 }
 
 /**
@@ -65,6 +59,5 @@ export function previewWindow(os = (globalThis as { rlxPreviewChrome?: string })
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    startResize: () => Promise.resolve(),
   };
 }

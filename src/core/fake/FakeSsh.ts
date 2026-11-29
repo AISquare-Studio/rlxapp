@@ -1,7 +1,8 @@
 /**
  * FakeSsh: the SshTransport on scripted hosts, for the preview and the tests. No network, no
- * SSH, no rlx: it mirrors src-tauri/src/session.rs's FakeSshTransport. It accepts any
- * non-empty password except "wrong", and keeps none.
+ * SSH, no rlx: it mirrors src-tauri/src/session.rs's FakeSshTransport. Known host keys are
+ * keyed by host AND port (two ports on one host are two hosts). It accepts any non-empty
+ * password except "wrong", and keeps none.
  *
  * The preview's hosts, one per path through the connect flow:
  * - devbox: ssh-agent signs in, rlx 0.10.3 runs (outcome 1), and its own theme (Catppuccin).
@@ -12,7 +13,7 @@
  * - any other host: a new host key, then a password, then outcome 1.
  */
 import type { Settings } from "../../state/model.ts";
-import { SUPPORTED_PROTOCOLS, type AuthResult, type Detect, type HostKeyCheck, type SshTarget, type SshTransport } from "../sessions.ts";
+import { DEFAULT_SSH_PORT, SUPPORTED_PROTOCOLS, type AuthResult, type Detect, type HostKeyCheck, type SshTarget, type SshTransport } from "../sessions.ts";
 
 export interface FakeSshHost {
   fingerprint: string;
@@ -34,7 +35,12 @@ export const FAKE_SSH_HOSTS: Record<string, FakeSshHost> = {
   rekeyed: { fingerprint: "SHA256:Pz9sK3dL7vN1xQ5mB2tR8wF4cH6yJ0gA3eU7oI1kT5M", rlx: CURRENT },
 };
 
-/** Keys this device already trusts (the fake's known_hosts). rekeyed's differs from its key. */
+/** A host as known_hosts keys it: `host` on port 22, `[host]:port` on any other port. */
+export function knownHostsId(host: string, port: number): string {
+  return port === DEFAULT_SSH_PORT ? host : `[${host}]:${port}`;
+}
+
+/** Keys this device already trusts (the fake's known_hosts), on port 22. rekeyed's differs from its key. */
 export const FAKE_KNOWN_HOSTS: Record<string, string> = {
   devbox: FAKE_SSH_HOSTS.devbox!.fingerprint,
   legacy: FAKE_SSH_HOSTS.legacy!.fingerprint,
@@ -92,20 +98,20 @@ export class FakeSsh implements SshTransport {
   async hostKey(target: SshTarget): Promise<HostKeyCheck> {
     await this.wait();
     const { fingerprint } = this.host(target.host);
-    const previous = this.known.get(target.host);
+    const previous = this.known.get(knownHostsId(target.host, target.port));
     if (previous === fingerprint) return { kind: "known" };
     return previous ? { kind: "changed", fingerprint, previous } : { kind: "new", fingerprint };
   }
 
   async trustHostKey(target: SshTarget, fingerprint: string): Promise<void> {
     await this.wait(0);
-    this.known.set(target.host, fingerprint);
+    this.known.set(knownHostsId(target.host, target.port), fingerprint);
   }
 
   async authenticate(target: SshTarget, password?: string): Promise<AuthResult> {
     await this.wait();
     const host = this.host(target.host);
-    if (this.known.get(target.host) !== host.fingerprint) throw new Error(`The host key for ${target.host} isn't trusted.`);
+    if (this.known.get(knownHostsId(target.host, target.port)) !== host.fingerprint) throw new Error(`The host key for ${target.host} isn't trusted.`);
     let result: AuthResult;
     if (host.keyless) result = { kind: "ok", method: host.keyless };
     else if (password === undefined) result = { kind: "needs-password" };

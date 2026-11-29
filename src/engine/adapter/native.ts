@@ -103,9 +103,6 @@ export function nativeOnWidgetAction(onAction: (action: WidgetAction) => void): 
 
 // ---- the main window's own title bar (src-tauri/src/chrome.rs; main webview only) ---------
 
-/** Where a resize drag starts: an edge or a corner. */
-export type ResizeEdge = "North" | "South" | "East" | "West" | "NorthEast" | "NorthWest" | "SouthEast" | "SouthWest";
-
 export function nativeMinimize(): Promise<void> {
   return getCurrentWindow().minimize();
 }
@@ -129,8 +126,4 @@ export async function nativeOnMaximizedChange(listener: (maximized: boolean) => 
   return window.onResized(() => {
     void window.isMaximized().then(listener);
   });
-}
-
-export function nativeStartResize(edge: ResizeEdge): Promise<void> {
-  return getCurrentWindow().startResizeDragging(edge);
 }

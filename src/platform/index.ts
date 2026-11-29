@@ -13,7 +13,6 @@ import {
   nativeIsMaximized,
   nativeMinimize,
   nativeOnMaximizedChange,
-  nativeStartResize,
   nativeToggleMaximize,
   nativeOnWidgetAction,
   nativeReportFirstPaint,
@@ -127,7 +126,6 @@ export const nativePlatform: Platform = {
       const off = nativeOnMaximizedChange(listener);
       return () => void off.then((stop) => stop());
     },
-    startResize: nativeStartResize,
   },
   setOsBadge(badge) {
     // macOS only: Windows' taskbar overlay needs an icon image, and Linux offers only a count.

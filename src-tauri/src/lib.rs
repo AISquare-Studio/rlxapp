@@ -244,7 +244,6 @@ mod tests {
                 "core:window:allow-toggle-maximize",
                 "core:window:allow-close",
                 "core:window:allow-start-dragging",
-                "core:window:allow-start-resize-dragging",
                 // "Pending on you": the Dock badge, a dot label only (never setBadgeCount).
                 "core:window:allow-set-badge-label",
                 "allow-app-info",

@@ -10,7 +10,7 @@ import { openOverlay } from "../ui/overlays.ts";
 import { SshDialog } from "./SshDialog.tsx";
 import { useSessions } from "./useSessions.ts";
 
-export function SessionControls() {
+export function SessionControls({ inert = false }: { inert?: boolean }) {
   const found = useSessions();
   const { toast } = useApp();
   const [sshOpen, setSshOpen] = useState(false);
@@ -27,7 +27,9 @@ export function SessionControls() {
         <Icon name={current.target.kind === "local" ? "laptop" : "server"} size={14} />
         <span data-tauri-drag-region>{current.label}</span>
       </span>
-      <SplitButton onLocal={openLocal} onSsh={() => setSshOpen(true)} />
+      <div className="session-controls__actions" inert={inert}>
+        <SplitButton onLocal={openLocal} onSsh={() => setSshOpen(true)} />
+      </div>
       {sshOpen || connect.step !== "idle" ? <SshDialog onClose={() => setSshOpen(false)} /> : null}
     </div>
   );

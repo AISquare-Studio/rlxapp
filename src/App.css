@@ -15,8 +15,6 @@
   --titlebar: 44px;
   /* macOS: the native traffic lights' space at the bar's left (src-tauri/src/chrome.rs). */
   --traffic-lights: 80px;
-  /* Linux: the app-side resize edges' thickness. */
-  --resize-edge: 6px;
 }
 
 html,
@@ -119,6 +117,9 @@ a {
 }
 
 .titlebar {
+  position: relative;
+  /* Above a dialog's scrim (.modal-backdrop): the window's own buttons and drag region stay live. */
+  z-index: 25;
   height: var(--titlebar);
   flex: none;
   display: flex;
@@ -2700,81 +2701,17 @@ input[type="color"] {
   color: var(--rlx-foreground);
 }
 
-.resize-edge {
-  position: absolute;
-  z-index: 200;
-}
-
-.resize-edge--north,
-.resize-edge--south {
-  left: var(--resize-edge);
-  right: var(--resize-edge);
-  height: var(--resize-edge);
-  cursor: ns-resize;
-}
-
-.resize-edge--north {
-  top: 0;
-}
-
-.resize-edge--south {
-  bottom: 0;
-}
-
-.resize-edge--east,
-.resize-edge--west {
-  top: var(--resize-edge);
-  bottom: var(--resize-edge);
-  width: var(--resize-edge);
-  cursor: ew-resize;
-}
-
-.resize-edge--east {
-  right: 0;
-}
-
-.resize-edge--west {
-  left: 0;
-}
-
-.resize-edge--northeast,
-.resize-edge--northwest,
-.resize-edge--southeast,
-.resize-edge--southwest {
-  width: calc(var(--resize-edge) * 2);
-  height: calc(var(--resize-edge) * 2);
-}
-
-.resize-edge--northwest {
-  top: 0;
-  left: 0;
-  cursor: nwse-resize;
-}
-
-.resize-edge--southeast {
-  bottom: 0;
-  right: 0;
-  cursor: nwse-resize;
-}
-
-.resize-edge--northeast {
-  top: 0;
-  right: 0;
-  cursor: nesw-resize;
-}
-
-.resize-edge--southwest {
-  bottom: 0;
-  left: 0;
-  cursor: nesw-resize;
-}
-
 /* ---- sessions: where this window is, and "+ New session" (src/sessions/) ------------------- */
 .session-controls {
   display: flex;
   align-items: center;
   gap: var(--rlx-space-3);
   margin-left: var(--rlx-space-2);
+}
+
+/* While a dialog is open, the bar's app controls wait (inert), and look it. */
+.titlebar [inert] {
+  opacity: 0.45;
 }
 
 .titlebar__session {
@@ -2902,6 +2839,10 @@ input[type="color"] {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: var(--rlx-text-sm);
+}
+
+.ssh__new {
+  align-self: flex-start;
 }
 
 .ssh__form .field {

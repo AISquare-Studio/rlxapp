@@ -4,7 +4,7 @@
  * password (asked every time, never stored, Enter connects) and the four outcomes.
  */
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { DEFAULT_SSH_PORT, sshAddress, type ConnectState, type RecentSession, type SshProfile } from "../core/sessions.ts";
+import { DEFAULT_SSH_PORT, sshAddress, type ConnectState, type RecentSession, type SshProfile, type SshTarget } from "../core/sessions.ts";
 import { MoreMenu } from "../ui/MoreMenu.tsx";
 import { Modal } from "../ui/Modal.tsx";
 import { useSessions } from "./useSessions.ts";
@@ -58,23 +58,32 @@ export function SshDialog({ onClose }: { onClose: () => void }) {
   }
 }
 
-/** Saved profiles, recent sessions, and the form for a new one. */
+const sameTarget = (a: SshTarget, b: SshTarget) => a.host === b.host && a.port === b.port && a.username === b.username;
+
+/**
+ * Saved profiles, recent sessions, and the form for a new one. With anything to pick from, the
+ * form waits behind "New connection…" (calm: one thing at a time), and Recent lists only what
+ * isn't saved, so no host shows twice.
+ */
 function SshHome({ onClose }: { onClose: () => void }) {
   const found = useSessions();
   const formId = useId();
+  const profiles = found?.snapshot.profiles ?? [];
+  const recent = (found?.snapshot.recent ?? []).filter((r) => !profiles.some((p) => sameTarget(p, r)));
+  const [formOpen, setFormOpen] = useState(profiles.length === 0 && recent.length === 0);
   const [host, setHost] = useState("");
   const [port, setPort] = useState(String(DEFAULT_SSH_PORT));
   const [username, setUsername] = useState("");
   const [save, setSave] = useState(true);
   const [name, setName] = useState("");
   const body = useRef<HTMLDivElement>(null);
-  // After the dialog's own focus (its first control): the first saved or recent session, else Host.
+  // After the dialog's own focus (its first control): Host when the form shows, else the first
+  // saved or recent session.
   useEffect(() => {
-    body.current?.querySelector<HTMLElement>(".ssh__pick, .ssh__host input")?.focus();
-  }, []);
+    body.current?.querySelector<HTMLElement>(formOpen ? ".ssh__host input" : ".ssh__pick")?.focus();
+  }, [formOpen]);
   if (!found) return null;
-  const { sessions, snapshot } = found;
-  const { profiles, recent } = snapshot;
+  const { sessions } = found;
   const portNumber = Number(port);
   const valid = host.trim() !== "" && username.trim() !== "" && Number.isInteger(portNumber) && portNumber > 0 && portNumber < 65536;
 
@@ -93,9 +102,11 @@ function SshHome({ onClose }: { onClose: () => void }) {
           <button type="button" className="button" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" form={formId} className="button button--primary" disabled={!valid}>
-            Connect
-          </button>
+          {formOpen ? (
+            <button type="submit" form={formId} className="button button--primary" disabled={!valid}>
+              Connect
+            </button>
+          ) : null}
         </>
       }
     >
@@ -103,7 +114,12 @@ function SshHome({ onClose }: { onClose: () => void }) {
         {profiles.length ? (
           <SessionList title="Saved">
             {profiles.map((p) => (
-              <ProfileRow key={p.id} profile={p} onPick={() => void sessions.connect(p, { label: p.name })} onForget={() => void sessions.forgetProfile(p.id)} />
+              <ProfileRow
+                key={p.id}
+                profile={p}
+                onPick={() => void sessions.connect(p, { label: p.name })}
+                onForget={() => void sessions.forgetProfile(p.id)}
+              />
             ))}
           </SessionList>
         ) : null}
@@ -114,35 +130,47 @@ function SshHome({ onClose }: { onClose: () => void }) {
             ))}
           </SessionList>
         ) : null}
-        <form id={formId} className="ssh__form" aria-label="New SSH session" onSubmit={submit}>
-          {profiles.length || recent.length ? <h3 className="ssh__heading">New connection</h3> : null}
-          <div className="ssh__row">
-            <label className="field ssh__host">
-              <span>Host</span>
-              <input value={host} onChange={(e) => setHost(e.target.value)} autoComplete="off" spellCheck={false} placeholder="devbox" />
-            </label>
-            <label className="field ssh__port">
-              <span>Port</span>
-              <input value={port} onChange={(e) => setPort(e.target.value)} inputMode="numeric" autoComplete="off" />
-            </label>
-          </div>
-          <label className="field">
-            <span>Username</span>
-            <input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="off" spellCheck={false} />
-          </label>
-          <label className="check">
-            <input type="checkbox" checked={save} onChange={(e) => setSave(e.target.checked)} />
-            Save as profile
-          </label>
-          {save ? (
+        {formOpen ? null : (
+          <button type="button" className="button ssh__new" onClick={() => setFormOpen(true)}>
+            New connection…
+          </button>
+        )}
+        {formOpen ? (
+          <form id={formId} className="ssh__form" aria-label="New SSH session" onSubmit={submit}>
+            {profiles.length || recent.length ? <h3 className="ssh__heading">New connection</h3> : null}
+            <div className="ssh__row">
+              <label className="field ssh__host">
+                <span>Host</span>
+                <input value={host} onChange={(e) => setHost(e.target.value)} autoComplete="off" spellCheck={false} placeholder="hostname" />
+              </label>
+              <label className="field ssh__port">
+                <span>Port</span>
+                <input value={port} onChange={(e) => setPort(e.target.value)} inputMode="numeric" autoComplete="off" />
+              </label>
+            </div>
             <label className="field">
-              <span>
-                Profile name <span className="muted">(optional)</span>
-              </span>
-              <input value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" placeholder={host && username ? sshAddress({ host, port: portNumber, username }) : ""} />
+              <span>Username</span>
+              <input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="off" spellCheck={false} />
             </label>
-          ) : null}
-        </form>
+            <label className="check">
+              <input type="checkbox" checked={save} onChange={(e) => setSave(e.target.checked)} />
+              Save as profile
+            </label>
+            {save ? (
+              <label className="field">
+                <span>
+                  Profile name <span className="muted">(optional)</span>
+                </span>
+                <input
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  autoComplete="off"
+                  placeholder={host && username ? sshAddress({ host, port: portNumber, username }) : ""}
+                />
+              </label>
+            ) : null}
+          </form>
+        ) : null}
       </div>
     </Modal>
   );
@@ -202,6 +230,7 @@ function Working({ title, label, pct, onCancel }: { title: string; label: string
     <Modal
       title={title}
       onClose={onCancel}
+      dismissOnBackdrop={false}
       footer={
         <button type="button" className="button" onClick={onCancel}>
           Cancel
@@ -247,8 +276,8 @@ function HostKey({ step, onCancel, onTrust }: { step: Step<"host-key">; onCancel
         {step.check.kind === "changed" ? (
           <>
             <p role="alert">
-              The key for <strong>{step.target.host}</strong> has changed since you last connected. Someone may be intercepting the connection. Continue only
-              if you know the key changed.
+              The key for <strong>{step.target.host}</strong> has changed since you last connected. Someone may be intercepting the connection. Continue only if
+              you know the key changed.
             </p>
             <p className="muted">New key</p>
             <code className="fingerprint">{step.check.fingerprint}</code>
@@ -304,7 +333,14 @@ function Password({ step, onCancel, onSubmit }: { step: Step<"password">; onCanc
           <span>
             Password for <strong>{sshAddress(step.target)}</strong>
           </span>
-          <input ref={input} type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="off" aria-describedby={`${formId}-note`} />
+          <input
+            ref={input}
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            autoComplete="off"
+            aria-describedby={`${formId}-note`}
+          />
         </label>
         {step.retry ? (
           <p className="error-text" role="alert">

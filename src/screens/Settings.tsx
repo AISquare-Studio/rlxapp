@@ -215,7 +215,7 @@ export function Settings({ osDark }: { osDark: boolean }) {
 
       <section className="settings__section" id="device" aria-labelledby="device-title">
         <h2 id="device-title">This device</h2>
-        <p className="muted">Only here, whichever rlx this window shows: notifications, saved SSH sessions, and the window's size and place.</p>
+        <p className="muted">Only here, whichever rlx this window shows: notifications and saved SSH sessions.</p>
         <label className="switch">
           <input type="checkbox" role="switch" checked={s.notifications} onChange={(e) => updateSettings({ notifications: e.target.checked })} />
           <span className="switch__track" aria-hidden="true" />
