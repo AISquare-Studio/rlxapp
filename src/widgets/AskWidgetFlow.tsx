@@ -5,10 +5,15 @@
  * the spec's JSON. A Custom HTML alternative shows only while Custom HTML widgets are on and
  * available on this device, labelled as such.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AccountNotice } from "../accounts/AccountNotice.tsx";
+import { useRoute } from "../accounts/useRoute.ts";
+import { canRun } from "../core/accounts.ts";
 import { connectorLabel } from "../core/connectors.ts";
 import { sandboxReach } from "../core/customHtml.ts";
+import { jobConnectors, specJob } from "../core/widgets.ts";
 import type { WidgetProposal, WidgetSource } from "../core/types.ts";
+import { AUTO_ACCOUNT, type AccountChoice } from "../engine/types.ts";
 import {
   LAYOUT_KINDS,
   LAYOUT_LABELS,
@@ -64,8 +69,16 @@ function ErrorList({ errors }: { errors: SpecError[] }) {
 }
 
 /** The preview card: the widget as it will look on Home, with a one-line description. */
+/** Whether a spec's refreshes can run now, on the account it will use: its "Using account" route. */
+function useSpecRoute(spec: WidgetSpec | null) {
+  const job = spec ? specJob(spec) : null;
+  const r = useRoute(jobConnectors(job), job?.account ?? AUTO_ACCOUNT);
+  return { r, held: !!job && !job.fromAgent && !canRun(r) };
+}
+
 function PreviewCard({ spec, sample, html, previewId, agentName }: { spec: WidgetSpec; sample: unknown; html?: string; previewId?: string; agentName: string }) {
   const { state } = useApp();
+  const { r, held } = useSpecRoute(spec);
   const source = spec.source.kind === "connector" ? connectorLabel(spec.source.connector) : `${agentName}'s agent output`;
   return (
     <section className="decl-preview" aria-label={`Preview: ${spec.title}`} data-testid="widget-preview">
@@ -74,7 +87,13 @@ function PreviewCard({ spec, sample, html, previewId, agentName }: { spec: Widge
         {html ? <span className="mode-chip">Custom HTML</span> : null}
       </header>
       <div className="decl-preview__body">
-        {html && previewId ? <CustomHtmlPreview id={previewId} title={spec.title} html={html} sample={sample} /> : <DeclarativeBody spec={spec} data={sample} />}
+        {held ? (
+          <AccountNotice r={r} subject={spec.title} />
+        ) : html && previewId ? (
+          <CustomHtmlPreview id={previewId} title={spec.title} html={html} sample={sample} />
+        ) : (
+          <DeclarativeBody spec={spec} data={sample} />
+        )}
       </div>
       <p className="muted decl-preview__line reveal-host" tabIndex={0}>
         {html ? `Agent-written HTML, in a sandbox: ${sandboxReach(state.widgetPolicy?.residual).short}` : `Drawn by rlx from ${source}`}
@@ -242,9 +261,16 @@ function JsonEditor({ spec, onApply }: { spec: WidgetSpec; onApply: (next: Widge
 
 type Phase = "ask" | "building" | "preview" | "edit" | "failed";
 
-export function AskWidgetFlow({ onClose, onAdded }: { onClose: () => void; onAdded: (title: string) => void }) {
+/**
+ * "Ask <Agent> to make a widget", on the account it was asked from (the Ask widget's "Using
+ * account"): describe, preview, then Add, Edit or Discard.
+ */
+export function AskWidgetFlow({ account, onClose, onAdded }: { account: AccountChoice; onClose: () => void; onAdded: (title: string) => void }) {
   const { core, state } = useApp();
   const agent = state.settings.agentName;
+  // Describing a widget mounts no connectors: only the account it was asked from matters.
+  const r = useRoute([], account);
+  const held = !canRun(r);
   const [request, setRequest] = useState("A widget with my open pull requests");
   const [phase, setPhase] = useState<Phase>("ask");
   const [proposal, setProposal] = useState<WidgetProposal | null>(null);
@@ -256,6 +282,25 @@ export function AskWidgetFlow({ onClose, onAdded }: { onClose: () => void; onAdd
   const [errors, setErrors] = useState<SpecError[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [sources, setSources] = useState<WidgetSource[]>([]);
+
+  // A preview whose account wasn't ready ran nothing; once it is (Connect in its notice), it runs.
+  const { held: specHeld } = useSpecRoute(phase === "preview" ? spec : null);
+  const wasHeld = useRef(false);
+  useEffect(() => {
+    const was = wasHeld.current;
+    wasHeld.current = specHeld;
+    if (!was || specHeld || !spec) return;
+    let active = true;
+    core
+      .previewWidget(spec)
+      .then((data) => {
+        if (active) setSample(data);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [core, spec, specHeld]);
 
   useEffect(() => {
     let active = true;
@@ -272,7 +317,7 @@ export function AskWidgetFlow({ onClose, onAdded }: { onClose: () => void; onAdd
     setPhase("building");
     setErrors(null);
     core
-      .proposeWidget(request)
+      .proposeWidget(request, account)
       .then((next) => {
         setProposal(next);
         setSpec(next.spec);
@@ -382,7 +427,7 @@ export function AskWidgetFlow({ onClose, onAdded }: { onClose: () => void; onAdd
     );
   } else {
     footer = (
-      <button type="button" className="button button--primary" disabled={phase === "building" || !request.trim()} onClick={build}>
+      <button type="button" className="button button--primary" disabled={phase === "building" || !request.trim() || held} onClick={build}>
         {phase === "building" ? `${agent} is describing it…` : phase === "failed" ? "Try again" : "Make it"}
       </button>
     );
@@ -419,6 +464,7 @@ export function AskWidgetFlow({ onClose, onAdded }: { onClose: () => void; onAdd
         </div>
       ) : (
         <div className="decl-flow">
+          {held ? <AccountNotice r={r} subject="the new widget" /> : null}
           <label className="field">
             <span>What should it show?</span>
             <textarea rows={3} value={request} onChange={(e) => setRequest(e.target.value)} disabled={phase === "building"} />

@@ -157,11 +157,16 @@ export interface Core {
   /** Refreshes a watched widget now. */
   refreshWidget(id: string): Promise<void>;
   /**
-   * "Ask <Agent> to make a widget": a tool-less WidgetAuthor run describes one; the core
-   * validates the spec (rejecting an invalid one) and dry-runs one refresh for the preview.
+   * "Ask <Agent> to make a widget": a tool-less WidgetAuthor run on `account` (the Ask widget's
+   * "Using account") describes one; the core validates the spec (rejecting an invalid one) and
+   * dry-runs one refresh for the preview. A held account rejects with the reason, like every run.
    */
-  proposeWidget(request: string): Promise<WidgetProposal>;
-  /** One dry-run refresh of a spec for a preview (after an edit); adds nothing. Rejects an invalid spec. */
+  proposeWidget(request: string, account: AccountChoice): Promise<WidgetProposal>;
+  /**
+   * One dry-run refresh of a spec for a preview (after an edit), on the account the widget will
+   * use; adds nothing. Rejects an invalid spec. Where that account's route is held it runs
+   * nothing and resolves null: the preview says why (the "Using account" notice).
+   */
   previewWidget(spec: WidgetSpec): Promise<unknown>;
   /** The connectors and read tools a declarative widget may read from. */
   widgetSources(): Promise<WidgetSource[]>;
@@ -213,12 +218,6 @@ export interface Core {
   /** Stops Auto's hold; the draft waits again. */
   undoSend(id: string): Promise<void>;
   revokeApproval(id: string): Promise<void>;
-
-  /**
-   * Makes a widget from what the owner asked for (the Ask flow's widget_author run), on
-   * `account`; resolves with its title and HTML, for the preview.
-   */
-  authorWidget(prompt: string, account: AccountChoice): Promise<{ title: string; html: string }>;
 
   // ---- accounts and their connectors (task #23) ------------------------------------------------
   /** Checks every account's connectors again. */

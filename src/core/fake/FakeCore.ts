@@ -297,8 +297,14 @@ export class FakeCore implements Core {
 
   async addWidget(widget: WidgetInstance): Promise<void> {
     let next = widget;
+    // A spec that names an account makes it the widget's "Using account": the picker shows what
+    // its refreshes use, and the owner's choice there wins from then on.
+    const withSpec = (spec: WidgetSpec): WidgetInstance => {
+      const account = widget.account ?? spec.account;
+      return account ? { ...widget, spec, account } : { ...widget, spec };
+    };
     if (widget.type === "declarative") {
-      next = { ...widget, spec: await this.checkSpec(widget.spec) };
+      next = withSpec(await this.checkSpec(widget.spec));
     } else if (widget.type === "agent") {
       // The HTML path exists only while the owner has it on and this device may run it. Its
       // data comes from its spec, through the same gate as a declarative widget's.
@@ -306,7 +312,7 @@ export class FakeCore implements Core {
       if (!customHtmlOn(policy, this.state.service?.customHtml)) throw new Error("Custom HTML widgets are off on this device");
       if (typeof widget.html !== "string" || !widget.html) throw new Error("A Custom HTML widget needs its HTML");
       const spec = await this.checkSpec(widget.spec);
-      next = { ...widget, title: spec.title, spec };
+      next = { ...withSpec(spec), title: spec.title };
     }
     const linked = next.agentId ?? linkedAgent(next, this.state.agents);
     this.setWidgets([...this.state.settings.widgets, linked ? { ...next, agentId: linked } : next]);
@@ -485,17 +491,6 @@ export class FakeCore implements Core {
       });
   }
 
-  async authorWidget(prompt: string, account: AccountChoice): Promise<{ title: string; html: string }> {
-    // The same route check as every run: a held account fails it with the reason, not generically.
-    const r = this.routeOf([], account);
-    if (!canRun(r)) throw new Error(holdReason(r, this.now()));
-    const id = await this.engine.run({ id: newRunId(), kind: "widget_author", prompt, mount: { kind: "no_tools" }, needsConnectors: [], persist: false, account });
-    const finished = await this.untilFinished(id);
-    const html = (finished.output as { html?: unknown } | undefined)?.html;
-    if (finished.status !== "done" || typeof html !== "string") throw new Error(finished.reason ?? "the widget couldn't be made");
-    return { title: prompt, html };
-  }
-
   // ---- accounts and their connectors ---------------------------------------------------------
 
   private routeOf(connectors: ConnectorId[], choice: AccountChoice): Route {
@@ -648,7 +643,10 @@ export class FakeCore implements Core {
     return spec;
   }
 
-  async proposeWidget(request: string): Promise<WidgetProposal> {
+  async proposeWidget(request: string, account: AccountChoice): Promise<WidgetProposal> {
+    // The same route check as every run: a held account fails it with the reason, not generically.
+    const r = this.routeOf([], account);
+    if (!canRun(r)) throw new Error(holdReason(r, this.now()));
     const offerHtml = customHtmlOn(await this.policy, this.state.service?.customHtml);
     const id = newRunId();
     await this.engine.run({
@@ -658,6 +656,7 @@ export class FakeCore implements Core {
       mount: { kind: "no_tools" },
       needsConnectors: [],
       persist: false,
+      account,
       outputSchema: widgetAuthorSchema(offerHtml),
     });
     const finished = await this.untilFinished(id);
@@ -673,9 +672,10 @@ export class FakeCore implements Core {
     const spec = await this.checkSpec(raw);
     const job = specJob(spec);
     if (job.fromAgent) return this.latestOutput(job.fromAgent);
+    // A held route runs nothing, on any account: the preview has no data and says why.
+    if (!canRun(this.routeOf(jobConnectors(job), job.account))) return null;
     const id = newRunId();
-    const connectors = job.mount.kind === "connectors" ? job.mount.connectors : [];
-    await this.engine.run({ id, kind: job.kind, prompt: job.prompt, mount: job.mount, call: job.call, needsConnectors: connectors, persist: false, account: job.account });
+    await this.engine.run({ id, kind: job.kind, prompt: job.prompt, mount: job.mount, call: job.call, needsConnectors: jobConnectors(job), persist: false, account: job.account });
     const finished = await this.untilFinished(id);
     if (finished.status !== "done") throw new Error(finished.reason ?? "The preview refresh failed");
     return finished.output ?? null;

@@ -142,7 +142,7 @@ export function Home() {
     ...(briefing ? agentSurface(briefing, running.has(briefing.id)) : []),
     ...widgets.flatMap((w) => {
       const job = dataJob(w, state.settings);
-      return job ? [{ key: `widget:${w.id}`, connectors: jobConnectors(job), choice: w.account ?? AUTO_ACCOUNT }] : [];
+      return job && !job.fromAgent ? [{ key: `widget:${w.id}`, connectors: jobConnectors(job), choice: w.account ?? AUTO_ACCOUNT }] : [];
     }),
   ];
 
@@ -255,6 +255,7 @@ export function Home() {
 
       {asking ? (
         <AskWidgetFlow
+          account={asking}
           onClose={() => setAsking(null)}
           onAdded={(title) => {
             setAsking(null);

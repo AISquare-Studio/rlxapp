@@ -32,6 +32,8 @@ export function jobConnectors(job: DataJob | null): ConnectorId[] {
 
 /** Whether a widget runs anything, so it uses an account: data jobs, and the Ask widget's authoring run. */
 export function usesAccount(widget: WidgetInstance): boolean {
+  // An agent-output widget shows that agent's latest run: it runs nothing itself.
+  if (widget.spec?.source?.kind === "agent") return false;
   return widget.type !== "clock" && widget.type !== "timer" && widget.type !== "pomodoro";
 }
 
@@ -93,7 +95,8 @@ export function dataJob(widget: WidgetInstance, settings: Pick<Settings, "ownerN
 
 /** A spec's data job: its pinned read, or its agent's latest output, on the spec's interval. */
 export function specJob(spec: WidgetSpec, account?: AccountChoice): DataJob {
-  const common = { kind: "widget_refresh" as const, everyMin: spec.refresh.everyMin, account: spec.account ?? account ?? AUTO_ACCOUNT };
+  // The widget's "Using account" (the owner's choice) wins over the account its spec names.
+  const common = { kind: "widget_refresh" as const, everyMin: spec.refresh.everyMin, account: account ?? spec.account ?? AUTO_ACCOUNT };
   if (spec.source.kind === "agent") return { ...common, prompt: `${spec.title}: the latest output of ${spec.source.agentId}`, mount: { kind: "no_tools" }, fromAgent: spec.source.agentId };
   const { connector, tool, input } = spec.source;
   return {

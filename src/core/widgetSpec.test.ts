@@ -79,7 +79,7 @@ describe("the widget spec validator", () => {
       expect(errorsFor({ ...base(), title: "vbscript:msgbox" })).toContainEqual(error("title", /script URL/));
     });
     it("rejects data:, http:, relative and credentialed links", () => {
-      for (const link of ["data:text/html,<p>x</p>", "http://example.com", "/pulls", "//example.com", "https://user:pw@example.com", "https://", "file:///etc/passwd"]) {
+      for (const link of ["data:text/html,<p>x</p>", "http://example.com", "/pulls", "//example.com", "https://user:pw@localhost", "https://", "file:///etc/passwd"]) {
         expect({ link, ok: validateSpec({ ...base(), link }).ok }).toEqual({ link, ok: false });
       }
     });
@@ -207,7 +207,7 @@ describe("the widget spec validator", () => {
 describe("links and paths", () => {
   it("shows only absolute https links", () => {
     expect(safeLink("https://github.com/x")).toBe("https://github.com/x");
-    for (const bad of ["javascript:alert(1)", "JAVASCRIPT:alert(1)", " https://x.example", "https://x.example/a b", "http://x.example", "https://u:p@x.example", "data:text/html,x", "/x", 42, null]) {
+    for (const bad of ["javascript:alert(1)", "JAVASCRIPT:alert(1)", " https://x.example", "https://x.example/a b", "http://x.example", "https://u:p@localhost", "data:text/html,x", "/x", 42, null]) {
       expect({ bad, link: safeLink(bad) }).toEqual({ bad, link: null });
     }
     expect(hasScriptUrl("java\u0000script:x")).toBe(true);

@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../App.tsx";
+import { LINEAR } from "../../core/connectors.ts";
 import { EXAMPLE_SPECS, OPEN_PRS_SPEC } from "../../core/widgetExamples.ts";
 import { LAYOUT_KINDS, validateSpec, type WidgetSpec } from "../../core/widgetSpec.ts";
 import { pinnedResult } from "../../engine/fake/widgetData.ts";
@@ -10,6 +11,7 @@ import { PREVIEW_POLICIES } from "../../platform/previewPolicy.ts";
 import { WidgetHost } from "../../platform/widgetHost.ts";
 import { AppProvider } from "../../state/AppProvider.tsx";
 import { DEFAULT_SETTINGS, type WidgetInstance } from "../../state/model.ts";
+import { AUTO_ACCOUNT } from "../../engine/types.ts";
 import { fakeServices } from "../../test/fakeServices.ts";
 import { DeclarativeBody } from "./DeclarativeWidget.tsx";
 import { inferLayout, layoutsFor } from "./infer.ts";
@@ -162,7 +164,11 @@ describe("declarative widgets on Home", () => {
   it("creates no iframe and never touches the widgets webview, for any layout (acceptance 5)", async () => {
     const calls: string[] = [];
     const widgets = EXAMPLE_SPECS.map((s) => declarative(s));
-    render(<App platform={recordingPlatform(calls)} {...fakeServices({ settings: { ...settings, widgets }, stepMs: 20, seed: false, widgetPolicy: PREVIEW_POLICIES.windows })} />);
+    const services = fakeServices({ settings: { ...settings, widgets }, stepMs: 20, seed: false, widgetPolicy: PREVIEW_POLICIES.windows });
+    // Linear needs sign-in on every mock account (task #23), so its two examples would be held:
+    // sign it in, so every layout draws.
+    await services.core.connectConnector("slot-2", LINEAR);
+    render(<App platform={recordingPlatform(calls)} {...services} />);
     await vi.waitFor(() => expect(document.querySelectorAll("[data-testid='declarative-body']")).toHaveLength(widgets.length));
     expect(document.querySelectorAll("iframe")).toHaveLength(0);
     expect(document.querySelector("[data-testid='agent-widget-host-slot']")).toBeNull();
@@ -313,6 +319,37 @@ describe("Ask Nova to make a widget", () => {
     expect(author).toBeTruthy();
   });
 
+  it("asks on the Ask widget's Using account: a held one says why, and Make it waits (task #23)", async () => {
+    const widgets = settings.widgets.map((w) => (w.type === "ask" ? { ...w, account: { kind: "pinned" as const, account: "slot-1" } } : w));
+    const services = fakeServices({ settings: { ...settings, widgets }, stepMs: 20, seed: false });
+    services.engine.setAccountScenario("limited");
+    render(<App platform={browserPlatform} {...services} />);
+    await vi.waitFor(() => expect(services.core.snapshot().accounts.list?.[0]?.limitedUntil).toBeDefined());
+    const dialog = await openAsk();
+    expect((await within(dialog).findByTestId("account-notice")).textContent).toMatch(/slot 1 is limited until/);
+    expect(within(dialog).getByRole("button", { name: "Make it" }).hasAttribute("disabled")).toBe(true);
+    expect((await services.engine.runs()).filter((r) => r.kind === "widget_author")).toHaveLength(0);
+  });
+
+  it("previews a widget whose connector needs sign-in with the notice, then draws it once connected", async () => {
+    const services = fakeServices({ settings, stepMs: 20, seed: false });
+    render(<App platform={browserPlatform} {...services} />);
+    await vi.waitFor(() => expect(services.core.snapshot().accounts.list).not.toBeNull());
+    const dialog = await openAsk();
+    fireEvent.change(within(dialog).getByRole("textbox"), { target: { value: "Today's checklist" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Make it" }));
+    const preview = await within(dialog).findByTestId("widget-preview");
+    const notice = within(preview).getByTestId("account-notice");
+    expect(notice.textContent).toMatch(/Linear/);
+    const checklistRuns = async () => (await services.engine.runs()).filter((r) => r.kind === "widget_refresh" && r.title.startsWith("Today's checklist"));
+    expect(await checklistRuns()).toHaveLength(0);
+    fireEvent.click(within(notice).getAllByRole("button", { name: /^Connect Linear on slot/ })[0]!);
+    // Signed in: the preview runs its one dry-run refresh and draws.
+    expect(await within(preview).findByText("Sign off the pricing copy")).toBeTruthy();
+    expect(within(preview).queryByTestId("account-notice")).toBeNull();
+    expect(await checklistRuns()).toHaveLength(1);
+  });
+
   it("edits the simple fields (title, layout, how often, source) and previews the change", async () => {
     render(<App platform={browserPlatform} {...fakeServices({ settings, stepMs: 20, seed: false })} />);
     const dialog = await openAsk();
@@ -376,10 +413,10 @@ describe("the mock agent's Custom HTML offer", () => {
     const services = fakeServices({ settings, stepMs: 20, seed: false, widgetPolicy: PREVIEW_POLICIES.windows, hostSettings: { customHtml: { on: true, acceptedResiduals: [] } } });
     await vi.waitFor(() => expect(services.core.snapshot().service).not.toBeNull());
     await vi.waitFor(() => expect(services.core.snapshot().widgetPolicy).not.toBeNull());
-    expect((await services.core.proposeWidget("open pull requests")).html).toMatch(/rowsOf/);
-    const unread = await services.core.proposeWidget("unread by sender");
+    expect((await services.core.proposeWidget("open pull requests", AUTO_ACCOUNT)).html).toMatch(/rowsOf/);
+    const unread = await services.core.proposeWidget("unread by sender", AUTO_ACCOUNT);
     expect(unread.html).toContain('"points":"senders","x":"name","y":"unread"');
-    expect((await services.core.proposeWidget("today's checklist")).html).toBeUndefined();
+    expect((await services.core.proposeWidget("today's checklist", AUTO_ACCOUNT)).html).toBeUndefined();
   });
 });
 
@@ -443,7 +480,7 @@ describe("Settings › Widgets: Custom HTML widgets (advanced)", () => {
     expect(toggle().checked).toBe(false);
     expect((await services.engine.hostSettings()).customHtml).toEqual({ on: false, acceptedResiduals: [] });
     await expect(services.core.addWidget({ id: "w-x", type: "agent", title: "x", html: "<p>x</p>" })).rejects.toThrow(/Custom HTML widgets are off/);
-    const proposal = await services.core.proposeWidget("open pull requests");
+    const proposal = await services.core.proposeWidget("open pull requests", AUTO_ACCOUNT);
     expect(proposal.html).toBeUndefined();
   });
 
@@ -456,7 +493,7 @@ describe("Settings › Widgets: Custom HTML widgets (advanced)", () => {
     expect(await screen.findByTestId("custom-html-explainer")).toBeTruthy();
     expect(toggle().checked).toBe(true);
     expect((await services.engine.hostSettings()).customHtml.on).toBe(true);
-    expect((await services.core.proposeWidget("open pull requests")).html).toBeTruthy();
+    expect((await services.core.proposeWidget("open pull requests", AUTO_ACCOUNT)).html).toBeTruthy();
   });
 
   it("on macOS today: not eligible (the DNS-prefetch leak), so it can't turn on, with the reason behind a fold", async () => {

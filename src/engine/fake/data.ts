@@ -54,6 +54,9 @@ function orgConnectors(slot: number): AccountConnector[] {
     // Not in the measured list: the demo's Meetings agent reads its transcripts here, so it is
     // connected where Calendar is.
     on(GOOGLE_DRIVE, "connected"),
+    // Not in the measured list either: the example declarative widgets read them.
+    on(GITHUB, "connected"),
+    on(HUBSPOT, "connected"),
     // Linear, monday and Notion: need authentication on all.
     on(LINEAR, "needs-auth"),
     on(MONDAY, "needs-auth"),
