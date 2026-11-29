@@ -458,9 +458,9 @@ function WidgetsSection() {
           }
         >
           <div className="risk" role="alert" data-testid="custom-html-warning">
-            <p>{confirming.warning}</p>
+            {confirming.warning}
           </div>
-          <label className="check">
+          <label className="check confirm-check">
             <input type="checkbox" checked={understood} onChange={(e) => setUnderstood(e.target.checked)} />I understand
           </label>
         </Modal>

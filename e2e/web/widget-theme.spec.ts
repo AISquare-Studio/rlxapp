@@ -1,8 +1,9 @@
 import { expect, test } from "@playwright/test";
-import { openShell } from "./helpers.ts";
+import { AGENT_WIDGET_HTML } from "../../src/engine/fake/data.ts";
+import { customHtmlWidget, openShell } from "./helpers.ts";
 import { readPng } from "./png.ts";
 
-// The agent-made widget's frame must show the theme through it, never an opaque white canvas
+// A Custom HTML widget's frame must show the theme through it, never an opaque white canvas
 // (ui-tester #1752: labels at 1.1:1 in every dark theme). Sampled from real screenshots.
 
 const cases = [
@@ -13,11 +14,11 @@ const cases = [
 ] as const;
 
 for (const c of cases) {
-  test(`the agent-made widget frame is see-through in ${c.name}`, async ({ page }) => {
-    await openShell(page, { theme: c.theme, family: c.family });
-    const frame = page.locator('iframe[title="Open pull requests"]');
+  test(`a Custom HTML widget frame is see-through in ${c.name}`, async ({ page }) => {
+    await openShell(page, { theme: c.theme, family: c.family, os: "windows", customHtml: true, widgets: [customHtmlWidget(AGENT_WIDGET_HTML)] });
+    const frame = page.locator('iframe[title="Repo chart"]');
     await expect(frame).toBeVisible();
-    await expect(page.frameLocator('iframe[title="Open pull requests"]').locator(".row").first()).toBeVisible();
+    await expect(page.frameLocator('iframe[title="Repo chart"]').locator(".row").first()).toBeVisible();
     const shot = readPng(await frame.screenshot());
     // The bottom-right corner is past the chart: it shows whatever is behind the frame.
     const [r, g, b] = shot.at(shot.width - 4, shot.height - 4);

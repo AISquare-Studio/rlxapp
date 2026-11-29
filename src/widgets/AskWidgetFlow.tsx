@@ -68,9 +68,9 @@ function PreviewCard({ spec, sample, html, agentName }: { spec: WidgetSpec; samp
         {html ? <AgentWidget widget={{ id: "preview", type: "agent", title: spec.title, html }} /> : <DeclarativeBody spec={spec} data={sample} />}
       </div>
       <p className="muted decl-preview__line reveal-host" tabIndex={0}>
-        {html ? "Agent-written HTML, in a sandbox with no network." : `Drawn by rlx from ${source}.`}
+        {html ? "Agent-written HTML, in a sandbox with no network" : `Drawn by rlx from ${source}`}
         <span className="reveal">
-          {" "}
+          {" · "}
           {everyLabel(spec.refresh.everyMin).toLowerCase()} · {spec.mode === "loud" ? "notifies you when something changes" : "quiet"}
           {html ? "" : " · no Claude usage per refresh"}
         </span>
@@ -92,13 +92,9 @@ function EditForm({
 }) {
   const { state } = useApp();
   const [note, setNote] = useState<string | null>(null);
-  const [json, setJson] = useState(() => JSON.stringify(spec, null, 2));
-  const [jsonErrors, setJsonErrors] = useState<SpecError[] | null>(null);
   const agentName = state.agents.find((a) => spec.source.kind === "agent" && a.id === spec.source.agentId)?.name;
   const source = spec.source;
   const tools = source.kind === "connector" ? (sources.find((s) => s.connector === source.connector)?.tools ?? []) : [];
-
-  useEffect(() => setJson(JSON.stringify(spec, null, 2)), [spec]);
 
   const setLayout = (kind: LayoutKind) => {
     if (kind === spec.layout.kind) return;
@@ -113,7 +109,7 @@ function EditForm({
 
   return (
     <div className="decl-edit" data-testid="widget-edit">
-      <label className="field">
+      <label className="field decl-edit__wide">
         <span>Title</span>
         <input value={spec.title} maxLength={80} onChange={(e) => onChange({ ...spec, title: e.target.value })} />
       </label>
@@ -126,11 +122,6 @@ function EditForm({
             </option>
           ))}
         </select>
-        {note ? (
-          <span className="muted" role="status">
-            {note}
-          </span>
-        ) : null}
       </label>
       <label className="field">
         <span>How often</span>
@@ -145,7 +136,7 @@ function EditForm({
         </select>
       </label>
       {source.kind === "connector" ? (
-        <div className="decl-edit__source">
+        <>
           <label className="field">
             <span>Source</span>
             <select
@@ -173,14 +164,14 @@ function EditForm({
               ))}
             </select>
           </label>
-        </div>
+        </>
       ) : (
-        <p className="field">
+        <p className="field decl-edit__wide">
           <span>Source</span>
           <span className="muted">The output of {agentName ?? "an agent"}'s latest run</span>
         </p>
       )}
-      <fieldset className="field-group">
+      <fieldset className="field-group decl-edit__wide">
         <legend>When it changes</legend>
         <div className="segmented">
           {(
@@ -196,29 +187,46 @@ function EditForm({
           ))}
         </div>
       </fieldset>
+      {note ? (
+        <p className="muted decl-edit__wide decl-edit__note" role="status">
+          {note}
+        </p>
+      ) : null}
       {state.settings.devMode ? (
-        <details className="fold" data-testid="spec-json">
+        <details className="fold decl-edit__wide" data-testid="spec-json">
           <summary>JSON (Developer mode)</summary>
-          <textarea className="decl-json" aria-label="Widget spec JSON" rows={12} spellCheck={false} value={json} onChange={(e) => setJson(e.target.value)} />
-          {jsonErrors ? <ErrorList errors={jsonErrors} /> : null}
-          <button
-            type="button"
-            className="button button--sm"
-            onClick={() => {
-              const result = parseSpec(json);
-              if (!result.ok) {
-                setJsonErrors(result.errors);
-                return;
-              }
-              setJsonErrors(null);
-              onChange(result.spec);
-            }}
-          >
-            Apply JSON
-          </button>
+          {/* Keyed on the spec, so a change from the fields above starts it afresh. */}
+          <JsonEditor key={JSON.stringify(spec)} spec={spec} onApply={onChange} />
         </details>
       ) : null}
     </div>
+  );
+}
+
+/** Developer mode's JSON view of the spec: edit it, then Apply runs it through the validator. */
+function JsonEditor({ spec, onApply }: { spec: WidgetSpec; onApply: (next: WidgetSpec) => void }) {
+  const [json, setJson] = useState(() => JSON.stringify(spec, null, 2));
+  const [errors, setErrors] = useState<SpecError[] | null>(null);
+  return (
+    <>
+      <textarea className="decl-json" aria-label="Widget spec JSON" rows={12} spellCheck={false} value={json} onChange={(e) => setJson(e.target.value)} />
+      {errors ? <ErrorList errors={errors} /> : null}
+      <button
+        type="button"
+        className="button button--sm"
+        onClick={() => {
+          const result = parseSpec(json);
+          if (!result.ok) {
+            setErrors(result.errors);
+            return;
+          }
+          setErrors(null);
+          onApply(result.spec);
+        }}
+      >
+        Apply JSON
+      </button>
+    </>
   );
 }
 

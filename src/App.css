@@ -612,11 +612,20 @@ input[type="color"] {
   margin-bottom: var(--rlx-space-4);
 }
 
+/* The real control, invisible, over the whole switch: a click anywhere on it toggles it. */
 .switch input {
   position: absolute;
   inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
   margin: 0;
   opacity: 0;
+  cursor: pointer;
+}
+
+.switch input:disabled {
+  cursor: default;
 }
 
 .switch__track {
@@ -3656,6 +3665,10 @@ label.account-option,
   gap: var(--rlx-space-4);
 }
 
+.decl-flow > .field {
+  margin: 0;
+}
+
 .decl-flow__hint {
   display: flex;
   align-items: center;
@@ -3686,15 +3699,19 @@ label.account-option,
 }
 
 .decl-edit {
-  display: flex;
-  flex-direction: column;
-  gap: var(--rlx-space-3);
-}
-
-.decl-edit__source {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: var(--rlx-space-3);
+}
+
+/* The grid spaces the fields; a field's own margin would double it. */
+.decl-edit .field,
+.decl-edit .field-group {
+  margin: 0;
+}
+
+.decl-edit__wide {
+  grid-column: 1 / -1;
 }
 
 .decl-json {
@@ -3711,4 +3728,16 @@ label.account-option,
 .settings__note {
   max-width: 60ch;
   margin: var(--rlx-space-2) 0 0;
+}
+
+.decl-edit__note {
+  margin: 0;
+  font-size: var(--rlx-text-sm);
+}
+
+.confirm-check {
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-2);
+  margin-top: var(--rlx-space-4);
 }
