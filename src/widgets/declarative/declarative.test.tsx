@@ -371,6 +371,18 @@ describe("Ask Nova to make a widget", () => {
   });
 });
 
+describe("the mock agent's Custom HTML offer", () => {
+  it("draws the spec's own data: the repo chart for pull requests, a bar chart for a chart spec, and nothing for others", async () => {
+    const services = fakeServices({ settings, stepMs: 20, seed: false, widgetPolicy: PREVIEW_POLICIES.windows, hostSettings: { customHtml: { on: true, acceptedResiduals: [] } } });
+    await vi.waitFor(() => expect(services.core.snapshot().service).not.toBeNull());
+    await vi.waitFor(() => expect(services.core.snapshot().widgetPolicy).not.toBeNull());
+    expect((await services.core.proposeWidget("open pull requests")).html).toMatch(/rowsOf/);
+    const unread = await services.core.proposeWidget("unread by sender");
+    expect(unread.html).toContain('"points":"senders","x":"name","y":"unread"');
+    expect((await services.core.proposeWidget("today's checklist")).html).toBeUndefined();
+  });
+});
+
 describe("Custom HTML widgets keep their spec (R3)", () => {
   const on = { widgetPolicy: PREVIEW_POLICIES.windows, hostSettings: { customHtml: { on: true, acceptedResiduals: [] } } };
 
@@ -502,6 +514,34 @@ describe("Settings › Widgets: Custom HTML widgets (advanced)", () => {
     await services.core.setCustomHtml(false);
     expect((await services.engine.hostSettings()).customHtml).toEqual({ on: false, acceptedResiduals: [] });
     await expect(services.core.setCustomHtml(true)).resolves.toBe(false);
+  });
+
+  it("says what the sandbox can reach from the policy's residual: 'no network' only where there is none", async () => {
+    const windows = openSettings(PREVIEW_POLICIES.windows);
+    await goToSettings();
+    await vi.waitFor(() => expect(toggle().disabled).toBe(false));
+    fireEvent.click(toggle());
+    const explainer = await screen.findByTestId("custom-html-explainer");
+    expect(explainer.textContent).toMatch(/It has no network access\./);
+    await windows.core.setCustomHtml(false);
+    cleanup();
+
+    const mac = openSettings(PREVIEW_POLICIES["macos-local"]);
+    await goToSettings();
+    await vi.waitFor(() => expect(mac.core.snapshot().widgetPolicy).not.toBeNull());
+    await act(() => mac.core.setCustomHtml(true, "local-network"));
+    const macExplainer = await screen.findByTestId("custom-html-explainer");
+    expect(macExplainer.textContent).toMatch(/can reach devices on your local network.*but can't reach the internet/);
+    expect(macExplainer.textContent).not.toMatch(/no network/);
+    // The Ask flow's Custom HTML caption says the same.
+    fireEvent.click(screen.getByRole("button", { name: "Dashboard" }));
+    const dialog = await openAsk();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Make it" }));
+    await within(dialog).findByTestId("widget-preview");
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Custom HTML" }));
+    const caption = within(dialog).getByText(/Agent-written HTML/);
+    expect(caption.textContent).toMatch(/no internet access; can reach devices on your local network and this Mac/);
+    expect(caption.textContent).not.toMatch(/no network/);
   });
 
   it("fails closed on a residual rlx can't describe", async () => {

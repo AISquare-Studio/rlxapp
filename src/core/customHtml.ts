@@ -29,6 +29,19 @@ export const RESIDUAL_WARNINGS: Record<string, string> = {
     "Custom HTML widgets can reach devices on your local network (link-local addresses) and services on this Mac, but can't reach the internet.",
 };
 
+/**
+ * What a Custom HTML widget's sandbox can reach here, in plain words, from the policy's residual:
+ * "no network" only where nothing measured gets past the proxy; with a residual, what it can
+ * reach. `short` fits a one-line caption; `sentence` stands alone.
+ */
+export function sandboxReach(residual: string | null | undefined): { short: string; sentence: string } {
+  if (!residual) return { short: "no network", sentence: "It has no network access." };
+  if (residual === "local-network") {
+    return { short: "no internet access; can reach devices on your local network and this Mac", sentence: RESIDUAL_WARNINGS[residual] ?? "" };
+  }
+  return { short: "no internet access", sentence: "It can't reach the internet." };
+}
+
 /** Why a device can't run them, in plain words, keyed by the residual that rules it out. */
 const RESIDUAL_REASONS: Record<string, string> = {
   "dns-prefetch-leak": "On a Mac, a custom widget could still send data out through internet name lookups. Until rlx can block that, Macs use rlx's own widgets only.",

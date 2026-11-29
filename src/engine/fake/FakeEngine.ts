@@ -38,7 +38,6 @@ import {
   PANE_LINES,
   SLACK_DIGEST,
   TASK_SCRIPTS,
-  AGENT_WIDGET_HTML,
   BRIEFING,
   mockAccounts,
   signedInIdentity,
@@ -46,7 +45,7 @@ import {
 import { offersHtml, wantsBriefing } from "../runs.ts";
 import type { PendingItem } from "../../core/pending.ts";
 import { FakePending, seedPending } from "./pending.ts";
-import { PIPELINE_NOTES, exampleFor, pinnedResult } from "./widgetData.ts";
+import { PIPELINE_NOTES, exampleFor, htmlFor, pinnedResult } from "./widgetData.ts";
 
 export type { AccountScenario, ClaudeMock } from "../demo.ts";
 
@@ -532,8 +531,10 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
     let output: unknown = null;
     if (record.req.kind === "widget_author") {
       // The agent describes the widget; it offers HTML only where the request leaves room for it.
+      // Its HTML, when it has one that draws this spec's own data.
       const spec = exampleFor(record.req.prompt);
-      output = offersHtml(record.req.outputSchema) ? { spec, html: AGENT_WIDGET_HTML } : { spec };
+      const html = offersHtml(record.req.outputSchema) ? htmlFor(spec) : undefined;
+      output = html ? { spec, html } : { spec };
     } else if (record.req.call) {
       // A declarative widget's pinned read: the call's raw result, and no model turn.
       output = pinnedResult(record.req.call.tool, this.widgetRound);

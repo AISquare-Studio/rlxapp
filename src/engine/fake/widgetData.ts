@@ -6,6 +6,7 @@
  */
 import { EXAMPLE_SPECS, OPEN_PRS_SPEC, TOOLS } from "../../core/widgetExamples.ts";
 import type { WidgetSpec } from "../../core/widgetSpec.ts";
+import { AGENT_WIDGET_HTML } from "./data.ts";
 
 export function pinnedResult(tool: string, round: number): unknown {
   switch (tool) {
@@ -103,4 +104,46 @@ const PICKS: [RegExp, string][] = [
 export function exampleFor(request: string): WidgetSpec {
   const id = PICKS.find(([pattern]) => pattern.test(request))?.[1];
   return structuredClone(EXAMPLE_SPECS.find((s) => s.id === id) ?? OPEN_PRS_SPEC);
+}
+
+/**
+ * A bar chart as agent-written HTML for a chart spec: the spec's own mapping (its points, label
+ * and value fields) baked in as JSON, so it draws that spec's data. Text by textContent only.
+ */
+function chartHtml(mapping: { points: string; x: string; y: string }): string {
+  return `<!doctype html>
+<html><head><meta charset="utf-8"><style>
+:root{font-family:system-ui,sans-serif;color:var(--rlx-foreground);background:transparent}
+body{margin:0;padding:4px 2px;font-size:13px}
+.row{display:grid;grid-template-columns:96px 1fr 28px;gap:8px;align-items:center;margin:6px 0}
+.bar{height:10px;border-radius:5px;background:var(--rlx-panel);overflow:hidden;display:flex}
+.fill{background:var(--rlx-primary)}
+.n{text-align:right;font-variant-numeric:tabular-nums}
+</style></head><body><div id="chart">Waiting for data…</div>
+<script>
+var M=${JSON.stringify(mapping)};
+function get(o,p){return p.split('.').reduce(function(a,k){return a&&typeof a==='object'?a[k]:undefined},o)}
+function applyTheme(t){for(var k in t){document.documentElement.style.setProperty('--rlx-'+k,t[k]);}}
+function render(d){var pts=get(d,M.points);pts=Array.isArray(pts)?pts:[];var max=1;
+pts.forEach(function(p){max=Math.max(max,Number(get(p,M.y))||0)});
+var c=document.getElementById('chart');c.textContent='';
+pts.forEach(function(p){var v=Number(get(p,M.y))||0;var row=document.createElement('div');row.className='row';
+var name=document.createElement('span');name.textContent=String(get(p,M.x)==null?'':get(p,M.x));
+var bar=document.createElement('div');bar.className='bar';var f=document.createElement('div');f.className='fill';f.style.width=(v/max*100)+'%';bar.appendChild(f);
+var n=document.createElement('span');n.className='n';n.textContent=v;row.appendChild(name);row.appendChild(bar);row.appendChild(n);c.appendChild(row);});}
+function onMessage(m){if(!m||m.v!==1)return;if(m.type==='init'||m.type==='theme'){applyTheme(m.theme||{});}if(m.type==='data'){render(m.data);}}
+window.addEventListener('message',function(e){var m=e.data;if(m&&m.type==='init'&&e.ports&&e.ports[0]){var port=e.ports[0];
+port.onmessage=function(ev){onMessage(ev.data)};onMessage(m);port.postMessage({type:'ready',v:1});}});
+</script></body></html>`;
+}
+
+/**
+ * The Custom HTML version the mock agent offers for a spec, when it has one that draws that
+ * spec's data: the repo chart for open pull requests, a bar chart for a chart spec. Others get
+ * no HTML offer (offering one is the agent's choice).
+ */
+export function htmlFor(spec: WidgetSpec): string | undefined {
+  if (spec.id === OPEN_PRS_SPEC.id) return AGENT_WIDGET_HTML;
+  if (spec.layout.kind === "chart") return chartHtml({ points: spec.layout.points, x: spec.layout.x, y: spec.layout.y });
+  return undefined;
 }

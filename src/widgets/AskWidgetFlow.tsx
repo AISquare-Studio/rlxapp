@@ -7,6 +7,7 @@
  */
 import { useEffect, useMemo, useState } from "react";
 import { connectorLabel } from "../core/connectors.ts";
+import { sandboxReach } from "../core/customHtml.ts";
 import type { WidgetProposal, WidgetSource } from "../core/types.ts";
 import {
   LAYOUT_KINDS,
@@ -76,7 +77,7 @@ function PreviewCard({ spec, sample, html, previewId, agentName }: { spec: Widge
         {html && previewId ? <CustomHtmlPreview id={previewId} title={spec.title} html={html} sample={sample} /> : <DeclarativeBody spec={spec} data={sample} />}
       </div>
       <p className="muted decl-preview__line reveal-host" tabIndex={0}>
-        {html ? `Agent-written HTML, in a sandbox with ${state.widgetPolicy?.residual ? "no internet access" : "no network"}` : `Drawn by rlx from ${source}`}
+        {html ? `Agent-written HTML, in a sandbox: ${sandboxReach(state.widgetPolicy?.residual).short}` : `Drawn by rlx from ${source}`}
         <span className="reveal">
           {" · "}
           {everyLabel(spec.refresh.everyMin).toLowerCase()} · {spec.mode === "loud" ? "notifies you when something changes" : "quiet"}

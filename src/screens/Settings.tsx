@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { SignOff } from "../brand/SignOff.tsx";
 import { connectorLabel } from "../core/connectors.ts";
-import { CUSTOM_HTML_DEFAULT, customHtmlStatus } from "../core/customHtml.ts";
+import { CUSTOM_HTML_DEFAULT, customHtmlStatus, sandboxReach } from "../core/customHtml.ts";
 import { SANDBOX_HOME, engineHome, homeProblem } from "../engine/adapter/home.ts";
 import { useHostSettings } from "../engine/hooks.ts";
 import { useApp } from "../state/context.ts";
@@ -422,8 +422,8 @@ function WidgetsSection() {
       ) : null}
       {on && status.kind === "available" ? (
         <p className="settings__note" data-testid="custom-html-explainer">
-          Agents may now offer a widget they wrote themselves, labelled “Custom HTML”. It runs in a sandbox with {status.warning ? "no internet access" : "no network"} and no access to your data or to rlx, and sees only what rlx gives it.
-          {status.warning ? <span className="muted"> You confirmed: {status.warning}</span> : null}
+          Agents may now offer a widget they wrote themselves, labelled “Custom HTML”. It runs in a sandbox with no access to your data or to rlx, and sees only what rlx gives it.{" "}
+          {sandboxReach(state.widgetPolicy?.residual).sentence}
         </p>
       ) : null}
       {on && status.kind === "needs-confirm" ? (
