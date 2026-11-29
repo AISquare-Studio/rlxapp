@@ -134,7 +134,7 @@ for (const theme of ["dark", "light"] as const) {
     }
     await page.getByRole("main").evaluate((el) => el.scrollTo(0, 0));
     await page.waitForTimeout(300);
-    await shot(page, `${label}-32-home-declarative-widgets`);
+    await shot(page, `${label}-38-home-declarative-widgets`);
 
     await page.getByRole("button", { name: "Add widget" }).click();
     await page.getByRole("dialog", { name: "Add a widget" }).getByRole("button", { name: /^Ask Nova/ }).click();
@@ -143,10 +143,10 @@ for (const theme of ["dark", "light"] as const) {
     await dialog.getByRole("button", { name: "Make it" }).click();
     await dialog.getByTestId("widget-preview").waitFor();
     await page.waitForTimeout(300);
-    await shot(page, `${label}-33-ask-widget-preview`);
+    await shot(page, `${label}-39-ask-widget-preview`);
     await dialog.getByRole("button", { name: "Edit" }).click();
     await page.waitForTimeout(300);
-    await shot(page, `${label}-34-ask-widget-edit`);
+    await shot(page, `${label}-40-ask-widget-edit`);
     await dialog.getByRole("button", { name: "Close" }).click();
 
     const nav = page.getByRole("navigation", { name: "Navigation" });
@@ -154,7 +154,7 @@ for (const theme of ["dark", "light"] as const) {
     await page.locator("#widgets").scrollIntoViewIfNeeded();
     await page.getByTestId("custom-html-why").locator("summary").click();
     await page.waitForTimeout(300);
-    await shot(page, `${label}-35-settings-widgets-macos`);
+    await shot(page, `${label}-41-settings-widgets-macos`);
   });
 
   test(`Custom HTML widgets on Windows and the macOS warning in ${label}`, async ({ page }) => {
@@ -165,7 +165,7 @@ for (const theme of ["dark", "light"] as const) {
     await page.getByRole("switch", { name: "Custom HTML widgets (advanced)" }).check();
     await page.getByTestId("custom-html-explainer").waitFor();
     await page.waitForTimeout(300);
-    await shot(page, `${label}-36-settings-widgets-windows-on`);
+    await shot(page, `${label}-42-settings-widgets-windows-on`);
 
     await openShell(page, { theme, os: "macos-local" });
     await nav.getByRole("button", { name: "Settings" }).click();
@@ -173,7 +173,7 @@ for (const theme of ["dark", "light"] as const) {
     await page.getByRole("switch", { name: "Custom HTML widgets (advanced)" }).click();
     await page.getByRole("dialog", { name: "Turn on Custom HTML widgets?" }).waitFor();
     await page.waitForTimeout(300);
-    await shot(page, `${label}-37-settings-widgets-macos-warning`);
+    await shot(page, `${label}-43-settings-widgets-macos-warning`);
   });
 
   test(`Slack digest tile in ${label}`, async ({ page }) => {

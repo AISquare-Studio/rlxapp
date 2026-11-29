@@ -516,6 +516,23 @@ describe("Settings › Widgets: Custom HTML widgets (advanced)", () => {
     await expect(services.core.setCustomHtml(true)).resolves.toBe(false);
   });
 
+  it("shares the host settings with Pending on you: each switch's write keeps the other's", async () => {
+    const services = openSettings(PREVIEW_POLICIES.windows);
+    await vi.waitFor(() => expect(services.core.snapshot().service).not.toBeNull());
+    await vi.waitFor(() => expect(services.core.snapshot().widgetPolicy).not.toBeNull());
+    await services.core.setPendingMuted(true);
+    await services.core.setPendingEnabled(false);
+    // Custom HTML's own writer goes through the same path as every host setting: Pending's
+    // switches stay as the owner left them, in the host and in the core's marker.
+    await expect(services.core.setCustomHtml(true)).resolves.toBe(true);
+    expect(await services.engine.hostSettings()).toMatchObject({ pendingMuted: true, pendingOn: false, customHtml: { on: true } });
+    expect(services.core.snapshot().pendingMarker).toMatchObject({ muted: true, enabled: false });
+    // And a Pending write leaves Custom HTML on.
+    await services.core.setPendingEnabled(true);
+    expect(services.core.snapshot().service?.customHtml.on).toBe(true);
+    expect(services.core.snapshot().pendingMarker.enabled).toBe(true);
+  });
+
   it("says what the sandbox can reach from the policy's residual: 'no network' only where there is none", async () => {
     const windows = openSettings(PREVIEW_POLICIES.windows);
     await goToSettings();
