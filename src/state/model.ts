@@ -19,6 +19,7 @@ export type Screen =
   | { name: "agents" }
   | { name: "channel"; id: string }
   | { name: "approvals"; tab: "drafts" | "standing" | "activity" }
+  | { name: "settings"; section?: "send-safety" | "appearance" | "agent" | "device" | "developer" | "about" }
   /** "Pending on you": everything that waits on the owner, in one list. */
   | { name: "pending" }
   | { name: "settings"; section?: "send-safety" | "appearance" | "agent" | "developer" | "about" }
@@ -81,9 +82,11 @@ export interface DeviceSettings {
   devMode: boolean;
   /** The rlx home the local engine adapter uses; empty means the sandbox (~/.rlx-sandbox). */
   engineHome: string;
+  /** Whether this device shows notifications (owner brief §4: per device, not per host). */
+  notifications: boolean;
 }
 
-export const DEVICE_SETTING_KEYS = ["onboarded", "devMode", "engineHome"] as const satisfies readonly (keyof DeviceSettings)[];
+export const DEVICE_SETTING_KEYS = ["onboarded", "devMode", "engineHome", "notifications"] as const satisfies readonly (keyof DeviceSettings)[];
 
 /** Both, as one view for the screens; the core routes each key to its store. */
 export type Settings = AppSettings & DeviceSettings;
@@ -237,6 +240,7 @@ export const DEFAULT_SETTINGS: Settings = {
   sendModes: { [SLACK]: "draft", [GMAIL]: "draft", [LINEAR]: "draft" },
   slackIntervalMin: 15,
   engineHome: "",
+  notifications: true,
   keySenders: ["Tom Okafor", "Lena Fischer", "Board Office"],
   widgets: DEFAULT_WIDGETS,
   connectorAccounts: {},

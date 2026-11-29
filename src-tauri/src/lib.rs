@@ -7,8 +7,10 @@ mod e2e;
 // Test builds are debug builds (`npm run e2e:build`); a release never carries it.
 #[cfg(all(feature = "e2e", not(debug_assertions)))]
 compile_error!("the e2e feature is for debug test builds only (npm run e2e:build)");
+pub mod chrome;
 pub mod engine_home;
 mod probe;
+pub mod session;
 pub mod widget_host;
 
 use probe::Probe;
@@ -125,6 +127,14 @@ pub fn run() {
         .manage(widget_host::Registry::default())
         .manage(widget_host::state::HostState::default())
         .register_uri_scheme_protocol(widget_host::SCHEME, widget_scheme)
+        // The main window, with this OS's chrome (src/chrome.rs); test builds then start the
+        // isolation probe (src/e2e/).
+        .setup(|app| {
+            chrome::build_main(app)?;
+            #[cfg(feature = "e2e")]
+            e2e::setup(app)?;
+            Ok(())
+        })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event
                 && window.label() == "main"
@@ -146,7 +156,7 @@ pub fn run() {
         widget_host::commands::widgets_register
     ]);
 
-    // Test builds: the isolation probe's state, canary command and hooks (src/e2e/).
+    // Test builds: the isolation probe's state, canary command and page-load hook (src/e2e/).
     #[cfg(feature = "e2e")]
     let builder = builder
         .manage(e2e::Probe::from_env())
@@ -161,11 +171,7 @@ pub fn run() {
             widget_host::commands::widgets_register,
             e2e::e2e_canary
         ])
-        .on_page_load(e2e::page_loaded)
-        .setup(|app| {
-            e2e::setup(app)?;
-            Ok(())
-        });
+        .on_page_load(e2e::page_loaded);
 
     let app = builder
         .build(tauri::generate_context!())
@@ -234,6 +240,11 @@ mod tests {
             capability["permissions"],
             serde_json::json!([
                 "core:default",
+                "core:window:allow-minimize",
+                "core:window:allow-toggle-maximize",
+                "core:window:allow-close",
+                "core:window:allow-start-dragging",
+                "core:window:allow-start-resize-dragging",
                 // "Pending on you": the Dock badge, a dot label only (never setBadgeCount).
                 "core:window:allow-set-badge-label",
                 "allow-app-info",

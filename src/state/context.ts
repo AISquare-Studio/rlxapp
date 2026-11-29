@@ -1,4 +1,5 @@
 import { createContext, useContext } from "react";
+import type { Sessions } from "../core/sessions.ts";
 import type { Core, SettingsPatch } from "../core/types.ts";
 import type { DemoControls } from "../engine/demo.ts";
 import type { DeveloperEngine, Engine } from "../engine/types.ts";
@@ -26,6 +27,8 @@ export interface AppContextValue {
   now: () => number;
   /** A fake engine's preview controls; absent with a real engine. */
   demo?: DemoControls;
+  /** Which host this window shows (Local or SSH); absent when it shows one host only (tests). */
+  sessions?: Sessions;
 }
 
 export const AppContext = createContext<AppContextValue | null>(null);

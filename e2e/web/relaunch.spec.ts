@@ -88,7 +88,7 @@ test("an upgrade from rc migrates rlx.settings.v1 once: an onboarded owner stays
     host: JSON.parse(localStorage.getItem("rlx.fake-host.v1") ?? "null") as { agents: { id: string; connectors: string[] }[] } | null,
   }));
   expect(stored.legacy).toBeNull();
-  expect(stored.device).toEqual({ onboarded: true, devMode: true, engineHome: "" });
+  expect(stored.device).toEqual({ onboarded: true, devMode: true, engineHome: "", notifications: true });
   expect(stored.host?.agents.find((a) => a.id === "start-of-day")?.connectors).toEqual([
     "claude.ai Google Calendar",
     "claude.ai Google Drive",

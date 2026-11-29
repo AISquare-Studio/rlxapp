@@ -1,8 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { Splash } from "./brand/Splash.tsx";
-import type { Core } from "./core/types.ts";
-import type { DemoControls } from "./engine/demo.ts";
-import type { DeveloperEngine, Engine } from "./engine/types.ts";
+import type { HostServices, Sessions, SessionsSnapshot } from "./core/sessions.ts";
 import type { Platform } from "./platform/index.ts";
 import { Agents } from "./screens/Agents.tsx";
 import { Approvals } from "./screens/Approvals.tsx";
@@ -14,6 +12,7 @@ import { Pending } from "./screens/Pending.tsx";
 import { Runs } from "./screens/Runs.tsx";
 import { Settings } from "./screens/Settings.tsx";
 import { Shell } from "./shell/Shell.tsx";
+import { BareBar, WindowFrame } from "./shell/WindowChrome.tsx";
 import { AppProvider } from "./state/AppProvider.tsx";
 import { useApp } from "./state/context.ts";
 import { effectiveAccent, resolveTheme } from "./theme/themes.ts";
@@ -23,20 +22,27 @@ import "./App.css";
 /**
  * The UI's seams, all interfaces: the composition root (main.tsx) chooses what implements them.
  * Until rlxd ships, those are fakes with mock data.
+ *
+ * - `sessions`: which host this window shows (Local or SSH); each host brings its services.
+ * - Or one host's services directly (tests): the core (product state, the scheduler's
+ *   follow-up, the send gate and storage), the engine (agentic work), the developer engine
+ *   (fleet, board, panes) and a fake engine's demo controls.
  */
-export interface AppProps {
-  platform: Platform;
-  /** The app core: product state, the scheduler's follow-up, the send gate and storage. */
-  core: Core;
-  /** Agentic work: runs, Claude Code status, the rlx service's settings. */
-  engine: Engine;
-  /** Developer mode's reads: fleet, board, panes. */
-  developer: DeveloperEngine;
-  /** A fake engine's preview controls; absent with a real engine. */
-  demo?: DemoControls;
+export type AppProps = { platform: Platform } & ({ sessions: Sessions } | (HostServices & { sessions?: undefined }));
+
+const noSessions = (): (() => void) => () => undefined;
+const noSnapshot = (): null => null;
+
+function useSessionsSnapshot(sessions: Sessions | null): SessionsSnapshot | null {
+  return useSyncExternalStore(sessions?.subscribe ?? noSessions, sessions?.snapshot ?? noSnapshot);
 }
 
-export function App({ platform, core, engine, developer, demo }: AppProps) {
+export function App(props: AppProps) {
+  const { platform } = props;
+  const sessions = props.sessions ?? null;
+  const snapshot = useSessionsSnapshot(sessions);
+  const services: HostServices = snapshot ? snapshot.current.services : (props as HostServices);
+  const { core, engine, developer, demo } = services;
   const [boot, setBoot] = useState<{ measuring: boolean } | null>(null);
 
   useEffect(() => {
@@ -50,8 +56,9 @@ export function App({ platform, core, engine, developer, demo }: AppProps) {
   }, [engine, platform]);
 
   if (!boot) return <Splash />;
+  // A session switch is a new host: its own state, so the window starts fresh on its Home.
   return (
-    <AppProvider core={core} engine={engine} developer={developer} platform={platform} demo={demo}>
+    <AppProvider key={snapshot?.current.key ?? "local"} core={core} engine={engine} developer={developer} platform={platform} demo={demo} sessions={sessions ?? undefined}>
       <Root measuring={boot.measuring} />
     </AppProvider>
   );
@@ -82,10 +89,18 @@ function Root({ measuring }: { measuring: boolean }) {
     if (screen.name === "pending" && !pendingOn) navigate({ name: "home" });
   }, [screen.name, pendingOn, navigate]);
 
-  if (!onboarded && !measuring) return <Onboarding />;
+  if (!onboarded && !measuring) {
+    return (
+      <WindowFrame>
+        <BareBar />
+        <Onboarding />
+      </WindowFrame>
+    );
+  }
 
   return (
-    <Shell>
+    <WindowFrame>
+      <Shell>
       {screen.name === "home" ? <Home /> : null}
       {screen.name === "agents" ? <Agents /> : null}
       {screen.name === "channel" ? <Channel key={screen.id} id={screen.id} /> : null}
@@ -96,6 +111,7 @@ function Root({ measuring }: { measuring: boolean }) {
       {devMode && screen.name === "fleet" ? <Fleet /> : null}
       {devMode && screen.name === "board" ? <Board /> : null}
       {devMode && screen.name === "panes" ? <Panes /> : null}
-    </Shell>
+      </Shell>
+    </WindowFrame>
   );
 }

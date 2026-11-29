@@ -63,7 +63,7 @@ describe("engine home", () => {
 describe("the core seam", () => {
   it("builds the fakes only in the composition root: the UI compiles against Engine, DeveloperEngine, DemoControls and Core", () => {
     const tsx = files.filter(([path]) => path.endsWith(".tsx"));
-    expect(tsx.filter(([, text]) => /\bFake(Engine|Core)\b/.test(text)).map(([path]) => path)).toEqual(["/src/main.tsx"]);
+    expect(tsx.filter(([, text]) => /\bFake(Engine|Core|Ssh)\b|\bfakeHosts\b/.test(text)).map(([path]) => path)).toEqual(["/src/main.tsx"]);
   });
 
   it("identifies runs by jobId and agentId, never by parsing a run's title or prompt", () => {
