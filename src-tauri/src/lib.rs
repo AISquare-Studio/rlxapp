@@ -222,7 +222,7 @@ mod tests {
     }
 
     #[test]
-    fn capability_grants_the_main_webview_only_core_and_the_app_commands() {
+    fn capability_grants_the_main_webview_only_core_the_dock_dot_and_the_app_commands() {
         let capability = json(include_str!("../capabilities/default.json"));
         // A webview, never a window: a window grant would leak to child webviews (widgets).
         assert_eq!(capability["webviews"], serde_json::json!(["main"]));
@@ -234,6 +234,8 @@ mod tests {
             capability["permissions"],
             serde_json::json!([
                 "core:default",
+                // "Pending on you": the Dock badge, a dot label only (never setBadgeCount).
+                "core:window:allow-set-badge-label",
                 "allow-app-info",
                 "allow-report-first-paint",
                 "allow-widgets-policy",
