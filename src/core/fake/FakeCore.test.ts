@@ -315,8 +315,9 @@ describe("FakeCore send gate", () => {
     vi.advanceTimersByTime(HOLD_MS);
     expect(core.snapshot().activity.some((a) => a.id === "act-d-seed-1")).toBe(false);
     await expect(core.send("d-seed-1")).resolves.toBe("held");
-    vi.advanceTimersByTime(HOLD_MS);
-    expect(core.snapshot().activity[0]).toMatchObject({ id: "act-d-seed-1", approvedBy: "auto" });
+    // After the hold, the gate withdraws the item at the host, then sends once the host confirms.
+    await vi.advanceTimersByTimeAsync(HOLD_MS);
+    await vi.waitFor(() => expect(core.snapshot().activity[0]).toMatchObject({ id: "act-d-seed-1", approvedBy: "auto" }));
     expect(core.snapshot().drafts).toEqual([]);
   });
 });
@@ -545,7 +546,7 @@ describe("FakeCore Pending on you", () => {
 
     await core.answerPending(item.id, { kind: "choice", label: APPROVE_CHOICE });
     expect(core.snapshot().activity[0]).toMatchObject({ id: "act-d-seed-1", approvedBy: "owner" });
-    expect(byId(core, item.id)).toMatchObject({ status: "answered", answer: APPROVE_CHOICE, delivery: "Sent to #launch" });
+    expect(byId(core, item.id)).toMatchObject({ status: "answered", answer: APPROVE_CHOICE, delivery: "Approved: the app sends it to #launch" });
 
     const other = await core.createDraft(draftFor("Lena"));
     const otherItem = core.snapshot().pending.find((i) => i.draftId === other)!;
@@ -574,6 +575,99 @@ describe("FakeCore Pending on you", () => {
     await vi.waitFor(() => expect(core.snapshot().drafts.map((d) => d.id)).not.toContain(b));
     expect(core.snapshot().activity[0]).toMatchObject({ id: `act-${a}`, destination: "Lena" });
     expect(core.snapshot().activity.some((x) => x.id === `act-${b}`)).toBe(false);
+  });
+
+  it("never sends from a stale window what another surface discarded: the host's record decides", async () => {
+    const { core, engine } = make();
+    const id = await core.createDraft(draftFor("Lena"));
+    const item = core.snapshot().pending.find((i) => i.draftId === id)!;
+    // The TUI discards; this window still shows the item open and approves it.
+    void engine.pending.answer(item.id, { kind: "choice", label: DISCARD_CHOICE });
+    expect(core.snapshot().pending.find((i) => i.id === item.id)?.status).toBe("open");
+    await core.answerPending(item.id, { kind: "choice", label: APPROVE_CHOICE });
+    expect(core.snapshot().activity.some((a) => a.id === `act-${id}`)).toBe(false);
+    expect(core.snapshot().drafts.some((d) => d.id === id)).toBe(false);
+    expect(byId(core, item.id)).toMatchObject({ status: "answered", answer: DISCARD_CHOICE });
+    // The same holds from the Approvals screen.
+    const other = await core.createDraft(draftFor("Ama"));
+    const otherItem = core.snapshot().pending.find((i) => i.draftId === other)!;
+    void engine.pending.answer(otherItem.id, { kind: "choice", label: DISCARD_CHOICE });
+    await core.approveAndSend(other);
+    expect(core.snapshot().activity.some((a) => a.id === `act-${other}`)).toBe(false);
+  });
+
+  it("sends a denied write approved on another surface, once, through the one gate", async () => {
+    const { core, engine } = make({ engine: new FakeEngine({ stepMs: 5, pending: seedPending(Date.now()) }) });
+    await vi.waitFor(() => expect(byId(core, "pnd-seed-absent-write")?.status).toBe("open"));
+    await engine.pending.answer("pnd-seed-absent-write", { kind: "choice", label: APPROVE_CHOICE });
+    await vi.waitFor(() => expect(core.snapshot().activity[0]).toMatchObject({ id: "act-pnd-seed-absent-write", approvedBy: "owner" }));
+    // Re-reads never send it twice.
+    await core.markPendingSeen();
+    engine.addPendingItem();
+    await vi.waitFor(() => expect(core.snapshot().pending.length).toBeGreaterThan(8));
+    expect(core.snapshot().activity.filter((a) => a.id === "act-pnd-seed-absent-write")).toHaveLength(1);
+  });
+
+  it("never re-sends a denied write decided before this core saw it waiting (a relaunch)", async () => {
+    const seed = seedPending(Date.now()).map((i) =>
+      i.id === "pnd-seed-absent-write" ? { ...i, status: "answered" as const, answer: APPROVE_CHOICE, answeredBy: "person" as const, answeredAt: Date.now() } : i,
+    );
+    const { core } = make({ engine: new FakeEngine({ stepMs: 5, pending: seed }) });
+    await vi.waitFor(() => expect(byId(core, "pnd-seed-absent-write")?.status).toBe("answered"));
+    await core.markPendingSeen();
+    expect(core.snapshot().activity.some((a) => a.id === "act-pnd-seed-absent-write")).toBe(false);
+  });
+
+  it("lets a discard made elsewhere during Auto's hold win: nothing is sent", async () => {
+    vi.useFakeTimers();
+    const { core, engine } = make({ settings: { sendModes: { [SLACK]: "auto" } } });
+    await vi.waitFor(() => expect(core.snapshot().pending.some((i) => i.draftId === "d-seed-1")).toBe(true));
+    await expect(core.send("d-seed-1")).resolves.toBe("held");
+    const item = core.snapshot().pending.find((i) => i.draftId === "d-seed-1")!;
+    await engine.pending.answer(item.id, { kind: "choice", label: DISCARD_CHOICE });
+    await vi.advanceTimersByTimeAsync(HOLD_MS);
+    await vi.waitFor(() => expect(core.snapshot().drafts.some((d) => d.id === "d-seed-1")).toBe(false));
+    expect(core.snapshot().activity.some((a) => a.id === "act-d-seed-1")).toBe(false);
+  });
+
+  it("never dismisses an approval: a send is decided only by Approve or Discard", async () => {
+    const { core } = make();
+    await vi.waitFor(() => expect(core.snapshot().pending.some((i) => i.draftId === "d-seed-1")).toBe(true));
+    const item = core.snapshot().pending.find((i) => i.draftId === "d-seed-1")!;
+    await core.dismissPending(item.id);
+    expect(byId(core, item.id)?.status).toBe("open");
+    expect(core.snapshot().drafts.some((d) => d.id === "d-seed-1")).toBe(true);
+  });
+
+  it("normalises the host's items: an approval or a topic-less item is owner-only, and never shown as assumed", async () => {
+    const at = (id: string, seq: number, patch: Partial<PendingItem>): PendingItem => ({
+      id,
+      seq,
+      asker: "coder",
+      kind: "question",
+      title: id,
+      text: "?",
+      suggested: [{ label: "Yes" }, { label: "No" }],
+      ownerOnly: false,
+      createdAt: 0,
+      status: "open",
+      ...patch,
+    });
+    const engine = new FakeEngine({
+      stepMs: 5,
+      seed: false,
+      pending: [
+        at("approval", 1, { kind: "approval", topic: "preference", suggested: [{ label: APPROVE_CHOICE }, { label: DISCARD_CHOICE }] }),
+        at("untopical", 2, {}),
+        at("bad-assume", 3, { topic: "release", status: "assumed", answer: "Yes", answeredBy: "manager-assumed", answeredAt: 1 }),
+      ],
+    });
+    const { core } = make({ engine });
+    // The host's three, plus the approval for the draft this core's gate holds (d-seed-1).
+    await vi.waitFor(() => expect(core.snapshot().pending).toHaveLength(4));
+    expect(core.snapshot().pending.every((i) => i.ownerOnly)).toBe(true);
+    expect(byId(core, "bad-assume")).toMatchObject({ status: "open" });
+    expect(byId(core, "bad-assume")?.answeredBy).toBeUndefined();
   });
 
   it("lets the owner confirm or change what the manager assumed; owner-only items stay open", async () => {

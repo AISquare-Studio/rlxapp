@@ -119,10 +119,12 @@ function PendingCard({ item, now, onAnswered }: { item: PendingItem; now: number
   const titleId = useId();
   const answer = useAnswer(item, onAnswered);
   const approval = item.kind === "approval";
-  const more: MenuItem[] = [
-    ...(item.draftId ? [{ label: "Edit in Approvals", onSelect: () => navigate({ name: "approvals", tab: "drafts" }) }] : []),
-    { label: "Dismiss", onSelect: () => void core.dismissPending(item.id).then(onAnswered) },
-  ];
+  // A send is decided only by Approve or Discard, never dismissed from a menu.
+  const more: MenuItem[] = approval
+    ? item.draftId
+      ? [{ label: "Edit in Approvals", onSelect: () => navigate({ name: "approvals", tab: "drafts" }) }]
+      : []
+    : [{ label: "Dismiss", onSelect: () => void core.dismissPending(item.id).then(onAnswered) }];
   return (
     <li className="card pending-card reveal-host" data-testid="pending-card" aria-labelledby={titleId}>
       <div className="pending-card__head">
@@ -134,7 +136,7 @@ function PendingCard({ item, now, onAnswered }: { item: PendingItem; now: number
           <span className="muted pending-card__meta" data-testid="pending-meta">
             {item.asker} · {ago(now, item.createdAt)}
           </span>
-          <MoreMenu label={`More actions for ${item.title}`} items={more} />
+          {more.length ? <MoreMenu label={`More actions for ${item.title}`} items={more} /> : null}
         </span>
       </div>
       <p className="pending-card__text">{item.text}</p>
@@ -145,18 +147,35 @@ function PendingCard({ item, now, onAnswered }: { item: PendingItem; now: number
   );
 }
 
-/** What an approval would send. The tool call's arguments are detail: Developer mode only. */
+/** A body longer than this, or than three lines, starts folded to three lines. */
+const FOLD_CHARS = 180;
+
+/**
+ * What an approval would send, all of it a click away: a long body starts folded to three lines
+ * with "Show all", so the owner can read the whole send before approving. The tool call's
+ * arguments are detail: Developer mode only.
+ */
 function DraftPreview({ item }: { item: PendingItem }) {
   const { state } = useApp();
+  const [all, setAll] = useState(false);
+  const bodyId = useId();
   const draft = item.draft;
   if (!draft) return null;
   // The gate's live draft, if the owner edited it since.
   const body = state.drafts.find((d) => d.id === item.draftId)?.body ?? draft.body;
+  const long = body.length > FOLD_CHARS || body.split("\n").length > 3;
   return (
     <div className="pending-card__draft" data-testid="pending-draft">
       <span className="badge">{connectorLabel(draft.connector)}</span>
       {draft.subject ? <strong className="pending-card__subject">{draft.subject}</strong> : null}
-      <p className="pending-card__body">{body}</p>
+      <p className={`pending-card__body${long && !all ? " pending-card__body--folded" : ""}`} id={bodyId} data-testid="pending-draft-body">
+        {body}
+      </p>
+      {long ? (
+        <button type="button" className="button button--sm button--quiet" aria-expanded={all} aria-controls={bodyId} onClick={() => setAll(!all)}>
+          {all ? "Show less" : "Show all"}
+        </button>
+      ) : null}
       {state.settings.devMode && (draft.tool || draft.args) ? (
         <details className="fold">
           <summary>Tool call</summary>
@@ -262,7 +281,14 @@ function AssumedCard({ item, now }: { item: PendingItem; now: number }) {
         The manager chose <strong>{item.answer}</strong>.
       </p>
       {changing ? (
-        <Answers item={item} exclude={item.answer} onAnswer={answer} />
+        <>
+          <Answers item={item} exclude={item.answer} onAnswer={answer} />
+          <div className="button-row pending-card__cancel">
+            <button type="button" className="button button--sm button--quiet" onClick={() => setChanging(false)}>
+              Cancel
+            </button>
+          </div>
+        </>
       ) : (
         <div className="button-row">
           <button

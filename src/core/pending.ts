@@ -38,6 +38,9 @@ export type PendingTopic = "merge-to-main" | "release" | "spending" | "deleting"
 
 export const OWNER_ONLY_TOPICS: readonly PendingTopic[] = ["merge-to-main", "release", "spending", "deleting", "sending"];
 
+/** The only topics the manager may ever assume: safe and reversible. Everything else waits for the owner. */
+export const ASSUMABLE_TOPICS: readonly PendingTopic[] = ["preference", "clarification"];
+
 export interface SuggestedAnswer {
   label: string;
   description?: string;
@@ -112,11 +115,27 @@ export type NewPendingItem = Omit<
 };
 
 /**
- * The owner-only rule: merges to main, releases, spending, deleting and sending on the owner's
- * behalf are theirs alone, and so is anything its asker marked owner-only.
+ * The owner-only rule, failing closed: an item is the owner's alone unless it is provably safe.
+ * Merges to main, releases, spending, deleting and sending on the owner's behalf are theirs; so
+ * is every approval (it sends), anything its asker marked owner-only, and anything whose topic
+ * isn't on the safe allowlist (ASSUMABLE_TOPICS), a missing topic included.
  */
-export function isOwnerOnly(item: Pick<PendingItem, "topic"> & { ownerOnly?: boolean }): boolean {
-  return item.ownerOnly === true || (item.topic !== undefined && OWNER_ONLY_TOPICS.includes(item.topic));
+export function isOwnerOnly(item: Pick<PendingItem, "topic" | "kind"> & { ownerOnly?: boolean }): boolean {
+  if (item.ownerOnly === true || item.kind === "approval") return true;
+  return item.topic === undefined || !ASSUMABLE_TOPICS.includes(item.topic);
+}
+
+/**
+ * An item as the core shows it: `ownerOnly` follows the rule whatever the host said, and an
+ * owner-only item the host marked assumed is shown open again, never as the manager's answer.
+ */
+export function normalisePending(item: PendingItem): PendingItem {
+  const ownerOnly = isOwnerOnly(item);
+  if (ownerOnly && item.status === "assumed") {
+    const { answer: _answer, answeredBy: _by, answeredAt: _at, delivery: _delivery, ...rest } = item;
+    return { ...rest, ownerOnly, status: "open" };
+  }
+  return item.ownerOnly === ownerOnly ? item : { ...item, ownerOnly };
 }
 
 /**
@@ -142,19 +161,22 @@ export function newestSeq(items: PendingItem[]): number {
   return items.reduce((max, item) => Math.max(max, item.seq), 0);
 }
 
-/** The manager may assume an answer: open, past its time, has an answer to assume, and not owner-only. */
+/**
+ * The manager may assume an answer only for an allowlisted, safe item (never owner-only): open,
+ * past its time, with an answer to assume.
+ */
 export function canAssume(item: PendingItem, now: number): boolean {
   return item.status === "open" && !isOwnerOnly(item) && item.assumeAfter !== undefined && now >= item.assumeAfter && item.suggested.length > 0;
 }
 
-/** Open items, oldest first: what waits longest comes first. */
+/** Open items, oldest first: what waits longest comes first. An owner-only item is never "assumed": it waits here. */
 export function openItems(items: PendingItem[]): PendingItem[] {
-  return items.filter((item) => item.status === "open").sort((a, b) => a.createdAt - b.createdAt);
+  return items.filter((item) => item.status === "open" || (item.status === "assumed" && isOwnerOnly(item))).sort((a, b) => a.createdAt - b.createdAt);
 }
 
-/** What the manager assumed and the owner hasn't confirmed or changed yet. */
+/** What the manager assumed and the owner hasn't confirmed or changed yet: never an owner-only item. */
 export function assumedItems(items: PendingItem[]): PendingItem[] {
-  return items.filter((item) => item.status === "assumed").sort((a, b) => (b.answeredAt ?? 0) - (a.answeredAt ?? 0));
+  return items.filter((item) => item.status === "assumed" && !isOwnerOnly(item)).sort((a, b) => (b.answeredAt ?? 0) - (a.answeredAt ?? 0));
 }
 
 /** Answered and dismissed items, newest answer first. */

@@ -192,7 +192,8 @@ describe("Start of day", () => {
     expect(within(draft).getByText("Thanks. I'll bring the forecast Thursday.")).toBeTruthy();
     fireEvent.click(within(draft).getByRole("button", { name: "Approve" }));
     fireEvent.click(within(draft).getByRole("button", { name: /Send/ }));
-    expect(within(draft).getByText("Sent")).toBeTruthy();
+    // The host records the decision first, then the gate sends.
+    expect(await within(draft).findByText("Sent")).toBeTruthy();
 
     const ask = within(messages).getByTestId("needs-context-card");
     expect(within(ask).getByText(/When are you free to meet him/)).toBeTruthy();
@@ -227,6 +228,7 @@ describe("Start of day", () => {
 
     fireEvent.click(within(draft).getByRole("button", { name: "Approve" }));
     fireEvent.click(within(draft).getByRole("button", { name: /Send/ }));
+    expect(await within(draft).findByText("Sent")).toBeTruthy();
     expect(within(draft).getByText(expected)).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: /^Approvals/ }));
@@ -253,7 +255,10 @@ describe("Start of day", () => {
     fireEvent.click(within(draft).getByRole("button", { name: "Undo" }));
     expect(within(draft).queryByText(/Sending in 10 seconds/)).toBeNull();
     fireEvent.click(within(draft).getByRole("button", { name: /Send/ }));
-    act(() => vi.advanceTimersByTime(10_000));
+    // After the hold, the gate withdraws the item at the host, then sends once the host confirms.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
     expect(within(draft).getByText("Sent")).toBeTruthy();
   });
 });

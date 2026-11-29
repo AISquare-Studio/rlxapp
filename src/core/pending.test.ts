@@ -6,11 +6,13 @@ import {
   DEFAULT_PENDING_MARKER,
   DISCARD_CHOICE,
   OWNER_ONLY_TOPICS,
+  ASSUMABLE_TOPICS,
   assumedItems,
   canAssume,
   closedItems,
   isOwnerOnly,
   newestSeq,
+  normalisePending,
   openItems,
   osBadge,
   pendingUnread,
@@ -48,6 +50,11 @@ function fresh(patch: Partial<NewPendingItem> = {}): NewPendingItem {
     assumeAfter: 1_000,
     ...patch,
   };
+}
+
+/** A safe, assumable item unless the patch says otherwise. */
+function safe(patch: Partial<PendingItem> = {}): PendingItem {
+  return item({ topic: "clarification", ...patch });
 }
 
 /** A FakePending on a clock the test moves, with its deliveries recorded. */
@@ -93,24 +100,55 @@ describe("the owner-only rule", () => {
     }
   });
 
-  it("assumes safe items only when open, past their time, with an answer to assume", () => {
+  it("fails closed: only allowlisted topics are assumable, so an item with no topic waits for the owner", () => {
+    expect([...ASSUMABLE_TOPICS].sort()).toEqual(["clarification", "preference"]);
+    const untopical = item({ topic: undefined, ownerOnly: false });
+    expect(isOwnerOnly(untopical)).toBe(true);
+    expect(canAssume(untopical, 365 * 24 * 3_600_000)).toBe(false);
+  });
+
+  it("treats every approval as owner-only: it sends, whatever its topic or flag says", () => {
     for (const topic of [...SAFE, undefined]) {
+      const approval = item({ kind: "approval", topic, ownerOnly: false, suggested: [{ label: APPROVE_CHOICE }, { label: DISCARD_CHOICE }] });
+      expect(isOwnerOnly(approval)).toBe(true);
+      expect(canAssume(approval, 5_000)).toBe(false);
+    }
+  });
+
+  it("assumes safe items only when open, past their time, with an answer to assume", () => {
+    for (const topic of SAFE) {
       expect(canAssume(item({ topic }), 999)).toBe(false);
       expect(canAssume(item({ topic }), 1_000)).toBe(true);
     }
-    expect(canAssume(item({ status: "answered" }), 5_000)).toBe(false);
-    expect(canAssume(item({ status: "assumed" }), 5_000)).toBe(false);
-    expect(canAssume(item({ assumeAfter: undefined }), 5_000)).toBe(false);
-    expect(canAssume(item({ suggested: [] }), 5_000)).toBe(false);
+    expect(canAssume(safe({ status: "answered" }), 5_000)).toBe(false);
+    expect(canAssume(safe({ status: "assumed" }), 5_000)).toBe(false);
+    expect(canAssume(safe({ assumeAfter: undefined }), 5_000)).toBe(false);
+    expect(canAssume(safe({ suggested: [] }), 5_000)).toBe(false);
   });
 
-  it("is applied by the list itself: an item added with an owner-only topic is owner-only", async () => {
+  it("normalises what the host says: ownerOnly follows the rule, and an owner-only item marked assumed is open again", () => {
+    expect(normalisePending(item({ kind: "approval", ownerOnly: false })).ownerOnly).toBe(true);
+    expect(normalisePending(item({ topic: undefined, ownerOnly: false })).ownerOnly).toBe(true);
+    expect(normalisePending(safe({ ownerOnly: true })).ownerOnly).toBe(true);
+    const wronglyAssumed = item({ topic: "merge-to-main", status: "assumed", answer: "date-fns", answeredBy: "manager-assumed", answeredAt: 5 });
+    const shown = normalisePending(wronglyAssumed);
+    expect(shown).toMatchObject({ status: "open", ownerOnly: true });
+    expect(shown.answer).toBeUndefined();
+    expect(shown.answeredBy).toBeUndefined();
+    // Even un-normalised, the sections keep it out of Assumed and in Open.
+    expect(assumedItems([wronglyAssumed])).toEqual([]);
+    expect(openItems([wronglyAssumed])).toEqual([wronglyAssumed]);
+  });
+
+  it("is applied by the list itself: an item added with an owner-only topic, no topic, or as an approval is owner-only", async () => {
     const { pending } = store();
     for (const topic of OWNER_ONLY_TOPICS) {
       expect((await pending.add(fresh({ topic, key: topic }))).ownerOnly).toBe(true);
     }
     expect((await pending.add(fresh({ topic: "preference", key: "pref" }))).ownerOnly).toBe(false);
     expect((await pending.add(fresh({ topic: "preference", key: "marked", ownerOnly: true }))).ownerOnly).toBe(true);
+    expect((await pending.add(fresh({ topic: undefined, key: "none" }))).ownerOnly).toBe(true);
+    expect((await pending.add(fresh({ topic: "preference", key: "approval", kind: "approval" }))).ownerOnly).toBe(true);
   });
 
   it("keeps every owner-only item open through the manager's pass, while safe ones are assumed", async () => {
@@ -145,6 +183,13 @@ describe("the unread dot's marker", () => {
     expect(await pending.seen(1)).toBe(1);
     expect(await pending.seen(0)).toBe(1);
     expect(await pending.seen(99)).toBe(2);
+    // No event when the marker doesn't move (already at the newest item, or reading it).
+    const changed = vi.fn<() => void>();
+    pending.onChanged(changed);
+    await pending.seen(99);
+    await pending.seen(1);
+    await pending.seen();
+    expect(changed).not.toHaveBeenCalled();
   });
 
   it("clears when another device opens the section, and comes back with the next item", async () => {
@@ -226,7 +271,7 @@ describe("the list (FakePending, rlxd's pending.*)", () => {
     expect(await pending.answer("pnd-seed-absent-write", { kind: "choice", label: APPROVE_CHOICE })).toMatchObject({
       status: "answered",
       answer: APPROVE_CHOICE,
-      delivery: "Sent to #launch",
+      delivery: "Approved: the app sends it to #launch",
     });
     const discard = await pending.add({ ...fresh({ key: "w2", kind: "approval", topic: "sending" }), suggested: [{ label: APPROVE_CHOICE }, { label: DISCARD_CHOICE }] });
     expect(await pending.answer(discard.id, { kind: "choice", label: DISCARD_CHOICE })).toMatchObject({ status: "answered", delivery: "Discarded: nothing was sent" });

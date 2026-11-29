@@ -2650,6 +2650,17 @@ input[type="color"] {
   flex: none;
 }
 
+/* The entry's menu stays inside the left pane, clear of its edge: narrower, and its items wrap. */
+.side-row__menu .more-menu__list {
+  min-width: 0;
+  width: max-content;
+  max-width: 200px;
+}
+
+.side-row__menu .more-menu__item {
+  white-space: normal;
+}
+
 .side-count {
   color: var(--rlx-muted);
   font-size: var(--rlx-text-sm);
@@ -2717,10 +2728,19 @@ input[type="color"] {
 
 .pending-card__body {
   margin: 0;
+  white-space: pre-wrap;
+}
+
+/* Folded to three lines until "Show all". */
+.pending-card__body--folded {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
   overflow: hidden;
+}
+
+.pending-card__cancel {
+  margin-top: 0;
 }
 
 .pending-card__args {

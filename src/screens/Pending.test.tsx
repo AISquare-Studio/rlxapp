@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { App } from "../App.tsx";
 import { browserPlatform } from "../platform/index.ts";
 import { DEFAULT_SETTINGS } from "../state/model.ts";
@@ -7,6 +7,18 @@ import { fakeServices } from "../test/fakeServices.ts";
 
 beforeEach(() => {
   localStorage.clear();
+});
+
+/** Shows or hides the window, as closing it to the tray does. */
+function setVisibility(state: "visible" | "hidden") {
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+  act(() => {
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+}
+
+afterEach(() => {
+  setVisibility("visible");
 });
 
 /** The app past onboarding, on the seeded fake engine: 7 items open (5 from rlx's sources, a run's question, a draft). */
@@ -89,11 +101,44 @@ describe("Pending on you", () => {
     expect(core.snapshot().activity[0]).toMatchObject({ destination: "#launch", approvedBy: "owner" });
   });
 
+  it("folds a long send to three lines with Show all, so the whole message can be read before approving", async () => {
+    const { nav } = await openApp();
+    await openPending(nav);
+    const write = cardOf("Post in #launch");
+    const body = within(write).getByTestId("pending-draft-body");
+    expect(body.className).toMatch(/pending-card__body--folded/);
+    const toggle = within(write).getByRole("button", { name: "Show all" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle);
+    expect(within(write).getByRole("button", { name: "Show less" }).getAttribute("aria-expanded")).toBe("true");
+    expect(body.className).not.toMatch(/folded/);
+    expect(body.textContent).toMatch(/slip to next week\.$/);
+    // A short send needs no fold.
+    expect(within(cardOf("To #launch")).queryByRole("button", { name: "Show all" })).toBeNull();
+  });
+
+  it("offers no Dismiss on an approval: only Approve or Discard decides a send", async () => {
+    const { nav } = await openApp();
+    await openPending(nav);
+    // A denied write has nothing else to offer; a held draft can be edited in Approvals.
+    expect(within(cardOf("Post in #launch")).queryByRole("button", { name: /^More actions/ })).toBeNull();
+    fireEvent.click(within(cardOf("To #launch")).getByRole("button", { name: "More actions for To #launch" }));
+    expect(screen.getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["Edit in Approvals"]);
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    // Other items can still be dismissed.
+    fireEvent.click(within(cardOf("Billing export is blocked")).getByRole("button", { name: "More actions for Billing export is blocked" }));
+    expect(screen.getByRole("menuitem", { name: "Dismiss" })).toBeTruthy();
+  });
+
   it("lists what the manager assumed: Keep confirms it, Change records a new answer and the redo notice", async () => {
     const { nav, core } = await openApp();
     await openPending(nav);
     const assumed = screen.getByTestId("pending-assumed");
     expect(within(assumed).getByText("Squash")).toBeTruthy();
+    // Change can be cancelled, leaving the manager's answer as it was.
+    fireEvent.click(within(assumed).getByRole("button", { name: "Change" }));
+    fireEvent.click(within(assumed).getByRole("button", { name: "Cancel" }));
+    expect(within(assumed).getByRole("button", { name: "Keep “Squash”" })).toBeTruthy();
     fireEvent.click(within(assumed).getByRole("button", { name: "Change" }));
     fireEvent.click(within(assumed).getByRole("button", { name: "Keep them" }));
     await waitFor(() => expect(screen.queryByTestId("pending-assumed")).toBeNull());
@@ -168,6 +213,24 @@ describe("Pending on you", () => {
     // Opened on another device: cleared here too.
     act(() => demo?.openPendingElsewhere());
     await waitFor(() => expect(dot()).toBeNull());
+  });
+
+  it("counts nothing as seen while the window is hidden on Pending: the shared marker stays put and the dot lights", async () => {
+    const { nav, demo, engine } = await openApp();
+    await openPending(nav);
+    await waitFor(() => expect(dot()).toBeNull());
+    const before = await engine.pending.seen();
+    // Closing the window hides it; the app stays in the tray, still on the Pending route.
+    setVisibility("hidden");
+    act(() => demo?.addPendingItem());
+    await waitFor(() => expect(count()).toBe("8"));
+    expect(await engine.pending.seen()).toBe(before);
+    await waitFor(() => expect(dot()).toBeTruthy());
+    expect(osBadge()).toBe("dot");
+    // Shown again, the section is on screen: seen, here and on every device.
+    setVisibility("visible");
+    await waitFor(() => expect(dot()).toBeNull());
+    expect(await engine.pending.seen()).toBeGreaterThan(before);
   });
 
   it("mutes the dot from a right-click on the entry, keeps the list, and unmutes for the next new item", async () => {

@@ -43,7 +43,8 @@ function deliveryFor(item: PendingItem): string {
     case "dialog":
       return `Answered in ${item.asker}'s pane; the dialog closed`;
     case "approval":
-      return item.draft ? `Sent to ${item.draft.destination}` : "Sent";
+      // The list records the decision; the app's send gate (its asker) carries it out.
+      return item.draft ? `Approved: the app sends it to ${item.draft.destination}` : "Approved: the app sends it";
   }
 }
 
@@ -135,8 +136,10 @@ export class FakePending implements PendingApi {
   }
 
   seen(seq?: number): Promise<number> {
-    if (seq !== undefined && seq > this.marker) {
-      this.marker = Math.min(seq, this.head);
+    // Forward only, never past the newest item; an event only when the marker really moved.
+    const next = seq === undefined ? this.marker : Math.max(this.marker, Math.min(seq, this.head));
+    if (next !== this.marker) {
+      this.marker = next;
       this.changed();
     }
     return Promise.resolve(this.marker);
@@ -285,6 +288,14 @@ const DEMO_ITEMS: ((now: number) => NewPendingItem)[] = [
   }),
 ];
 
+/** The denied write's message: long enough that the card folds it, so "Show all" matters. */
+const LAUNCH_POST = [
+  "Reminder: the launch checklist review is at 15:00 today.",
+  "Please bring your open items. Pricing copy, the press kit and the support macros are still unowned.",
+  "If you can't make it, reply in this thread with your status and one blocker, and I'll fold it into the notes.",
+  "The review decides whether we ship on Thursday or slip to next week.",
+].join("\n");
+
 /**
  * The seed: every source and every status, owner-only items among them (one waits past its
  * assume time, and stays open). Every name is a placeholder.
@@ -368,8 +379,8 @@ export function seedPending(now: number): PendingItem[] {
         connector: SLACK,
         tool: "mcp__claude_ai_Slack__slack_send_message",
         destination: "#launch",
-        body: "Reminder: the launch checklist review is at 15:00 today.",
-        args: { channel_id: "C0LAUNCH", message: "Reminder: the launch checklist review is at 15:00 today." },
+        body: LAUNCH_POST,
+        args: { channel_id: "C0LAUNCH", message: LAUNCH_POST },
       },
     },
     {
