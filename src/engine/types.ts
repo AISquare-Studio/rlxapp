@@ -1,0 +1,324 @@
+/**
+ * The Engine interface: the UI's only boundary to agentic work.
+ *
+ * A TypeScript mirror of the `Engine` trait and its types in docs/architecture.md §2. The real
+ * `RlxEngine` lives in the Rust core and talks to rlxd; the UI shell runs on `FakeEngine`
+ * (./fake/), which implements the same shapes with scripted, mock data.
+ */
+import type { NewPendingItem, PendingAnswer, PendingItem } from "../core/pending.ts";
+
+export type RunId = string;
+
+export type RunKind =
+  | "task"
+  | "widget_refresh"
+  | "watch"
+  | "check"
+  | "send_executor"
+  | "widget_author"
+  | "parse_instruction";
+
+export type ConnectorStatus = "connected" | "needs-auth" | "pending" | "failed";
+
+export interface Connector {
+  id: string;
+  status: ConnectorStatus;
+  tools: { name: string; access: "read" | "write" | "unknown" }[];
+}
+
+/** Which tools a run mounts: none (`--tools "" --strict-mcp-config`), or named connectors. */
+export type Mount = { kind: "no_tools" } | { kind: "connectors"; connectors: string[] };
+
+/**
+ * Which Claude account a run uses: Auto (an account where all the run's connectors are
+ * connected, then the one with the most headroom: src/core/accounts.ts), or one the owner
+ * pinned, by its account id (task #23). Requests carry the choice; the host routes Auto by the
+ * same rule, with the same routing preferences (host settings).
+ */
+export type AccountChoice = { kind: "auto" } | { kind: "pinned"; account: string };
+
+export const AUTO_ACCOUNT: AccountChoice = { kind: "auto" };
+
+/** A connector's sign-in on one account: the unit is (account, connector, status). */
+export type AccountConnectorStatus = "connected" | "needs-auth" | "failed";
+
+/** One connector on one Claude account, as `rlx accounts connectors --json` lists it. */
+export interface AccountConnector {
+  /** The connector id ("claude.ai Slack"; a local MCP keeps its own name). */
+  id: string;
+  status: AccountConnectorStatus;
+  /** A claude.ai connector, or a local MCP server (only that account's home has it). */
+  kind: "claude.ai" | "local";
+  /**
+   * Who it signs in as, for connectors that can say (a Slack workspace), read once with a no-turn
+   * call; for one that needs sign-in again, who it last signed in as. It tells two accounts'
+   * Slacks apart; it never sends anything.
+   */
+  identity?: string;
+}
+
+/**
+ * One Claude account rlx can run on: its connectors and its usage (connector-aware accounts,
+ * brief §1 and §3). Labels only: never an email or a real workspace name.
+ */
+export interface ClaudeAccount {
+  /** rlx's account id ("slot-1"). Pins and routing preferences store this. */
+  id: string;
+  /** What status lines call it: "slot 1". */
+  name: string;
+  /** Its label: "slot 1 (work)". */
+  label: string;
+  /** The share of its weekly limit left, 0 to 1 (`rlx --json accounts list --usage`). */
+  headroom: number;
+  /** Usage-limited until then (epoch ms); absent when it isn't. */
+  limitedUntil?: number;
+  /** Every connector this account lists, with its status there. */
+  connectors: AccountConnector[];
+  /** When its connectors were last checked (epoch ms). */
+  checkedAt: number;
+}
+
+/** A connector sign-in's steps on one account (`connectors.login`: `claude mcp login` in that account's home). */
+export type ConnectorSignInStep = { kind: "waiting" } | { kind: "connected" } | { kind: "error"; message: string };
+
+export interface RunRequest {
+  /** Chosen by the core; also Claude Code's `--session-id`. */
+  id: RunId;
+  kind: RunKind;
+  prompt: string;
+  mount: Mount;
+  /**
+   * The run's connectors (the brief's run request `connectors: [...]`, rlxd's `needs_connectors`):
+   * the connector ids ("claude.ai Slack") Auto routes on, which must be "connected" in system/init
+   * before the first turn.
+   */
+  needsConnectors: string[];
+  outputSchema?: unknown;
+  /** false = `--no-session-persistence`; only Tasks persist. */
+  persist: boolean;
+  /**
+   * The job that fired this run: an agent's schedule (rlxd's `job_id`, echoed on `job.fired`).
+   * Absent for one-off runs: the owner's tasks, widget refreshes, and chat turns.
+   */
+  jobId?: string;
+  /**
+   * The app agent this run is for: its job's runs (with `jobId`) and its channel's chat turns
+   * (without). Opaque to rlxd. Agent identity never rides on the prompt.
+   */
+  agentId?: string;
+  /** The job's opaque `loud` flag, echoed on `run.done` / `run.needs_you` (hub decision B.5). */
+  loud?: boolean;
+  /** Which Claude account runs it; Auto when absent. */
+  account?: AccountChoice;
+}
+
+export interface ToolCall {
+  tool: string;
+  input: unknown;
+}
+
+export type Decision =
+  | { kind: "allow" }
+  | { kind: "deny"; reason: string }
+  | { kind: "draft"; draft: string };
+
+/** Sees every tool call; an unreachable gate means deny. Fixed when the engine is built. */
+export interface ToolGate {
+  decide(run: RunId, call: ToolCall): Promise<Decision>;
+}
+
+export interface Seq<T> {
+  seq: number;
+  event: T;
+}
+
+export type RunStatus = "done" | "failed" | "cancelled";
+
+export type RunEvent =
+  | { type: "started"; connectors: [string, ConnectorStatus][] }
+  | { type: "text"; delta: string }
+  | { type: "tool_call"; call: ToolCall }
+  | { type: "tool_result"; tool: string; raw: unknown }
+  | { type: "rate_limited"; until?: string }
+  | { type: "question"; text: string }
+  | { type: "finished"; status: RunStatus; output?: unknown; reason?: string };
+
+/** The UI's view of a run's lifecycle (architecture §6). */
+export type RunState = "queued" | "running" | "needs-you" | "done" | "failed";
+
+export interface RunSummary {
+  id: RunId;
+  kind: RunKind;
+  state: RunState;
+  /** A display title, the prompt's first line. Only for showing: never parsed for identity. */
+  title: string;
+  startedAt: number;
+  lastSeq: number;
+  failureReason?: string;
+  /** Echoed from the RunRequest. */
+  jobId?: string;
+  agentId?: string;
+  loud?: boolean;
+  account?: AccountChoice;
+}
+
+/**
+ * One run as `run.get` returns it (hub decision A.1): its summary plus how it ended, durably,
+ * so an outcome survives an rlxd restart and a closed app can deliver it later.
+ */
+export interface RunResult extends RunSummary {
+  /** The final status, once it has finished. */
+  status?: RunStatus;
+  /** Its structured output, once done. */
+  output?: unknown;
+  finishedAt?: number;
+}
+
+/** `run.list`'s filters (hub decision A.1): one job's runs, newest first, at most `limit`. */
+export interface RunFilter {
+  jobId?: string;
+  limit?: number;
+}
+
+export type EngineStatus =
+  | { kind: "not-installed" }
+  | { kind: "installing"; pct: number }
+  | { kind: "incompatible"; protocol: number }
+  | { kind: "signed-out" }
+  | { kind: "ready"; account: string; plan: string };
+
+export type SignInStep =
+  | { kind: "open-url"; url: string }
+  | { kind: "waiting" }
+  | { kind: "signed-in"; account: string }
+  | { kind: "error"; message: string };
+
+export interface EngineInfo {
+  protocolVersion: number;
+  engineVersion: string;
+  capabilities: string[];
+}
+
+export type Unsubscribe = () => void;
+
+/**
+ * Settings that live with the host's rlx, not in the app (rlxd's settings API, handoff
+ * addendum §4): every client of that host sees the same values and their changes.
+ */
+export interface HostSettings {
+  /** The rlx service's own login registration (LaunchAgent / systemd user unit / logon task). */
+  startAtLogin: boolean;
+  /** The service's one menu-bar / tray icon: rlx's '\' in colour, or a monochrome template. */
+  serviceTrayIcon: "color" | "template";
+  /** "Pending on you" is on (the default); off hides it on every surface. */
+  pendingOn: boolean;
+  /** No unread dot anywhere (the app, the TUI, the tray); the list still shows. */
+  pendingMuted: boolean;
+}
+
+/**
+ * "Pending on you": the host's one list of what waits on the owner, mirroring rlxd's planned
+ * `pending.*` (owner brief, pending-on-you.md; the 0.10.3 handoff addendum). rlxd's sources add
+ * to it on their own (board questions, blocked tasks, failed handovers, dialogs left open in
+ * panes, runs' questions, writes it denied while the app was away); a client adds what only it
+ * knows (the app's send gate: the drafts it holds).
+ */
+export interface PendingApi {
+  /** `pending.list`: every item, whatever its status. */
+  list(): Promise<PendingItem[]>;
+  /** `pending.show`: one item; null if the list doesn't have it. */
+  show(id: string): Promise<PendingItem | null>;
+  /** `pending.add`: a client's own source. Idempotent by `key`: the same key returns the item it added. */
+  add(item: NewPendingItem): Promise<PendingItem>;
+  /**
+   * `pending.answer`: records the answer and delivers it to the asker (a board answer, a pane
+   * reply, a run resumed, the gate's decision). An assumed item takes a new answer (changed: the
+   * manager redoes the dependent work) or the same one (confirmed). An approval is decided only
+   * by an explicit choice; free text on one is a note and never sends. Resolves with the item
+   * as it now is (unchanged if the answer didn't apply), or null for an unknown id.
+   */
+  answer(id: string, answer: PendingAnswer): Promise<PendingItem | null>;
+  /**
+   * `pending.dismiss`: closes an open item without the owner's answer: the owner dismissed it,
+   * or its asker withdrew it (`reason` says why, e.g. the gate sent the draft under Auto).
+   */
+  dismiss(id: string, reason?: string): Promise<PendingItem | null>;
+  /**
+   * `pending.seen`: the per-user last-seen marker (the newest item seq seen, on any device).
+   * With a seq it moves the marker forward to it (never back); resolves with the marker.
+   */
+  seen(seq?: number): Promise<number>;
+  /** `pending.mute`: the host's `pendingMuted` setting (fires the host-settings event). */
+  mute(muted: boolean): Promise<void>;
+  /** `pending.changed`: an item or the marker changed, from any client or source. */
+  onChanged(listener: () => void): Unsubscribe;
+}
+
+export interface Engine {
+  /** The protocol-version handshake. */
+  hello(): Promise<EngineInfo>;
+  status(): Promise<EngineStatus>;
+  /** Installs Claude Code (not-installed → signed-out), reporting progress from 0 to 100. */
+  install(onProgress: (pct: number) => void): Promise<void>;
+  /** Streams open-url, waiting, then signed-in or error. */
+  signIn(onStep: (step: SignInStep) => void): Promise<void>;
+  connectors(): Promise<Connector[]>;
+  /**
+   * Every Claude account's connectors and usage (`rlx accounts connectors [--refresh] --json`,
+   * stored in the rlx home so every device shares it). `refresh` checks them again first.
+   */
+  accounts(options?: { refresh?: boolean }): Promise<ClaudeAccount[]>;
+  /** Signs a connector in on one account, streaming its steps; resolves whether it's connected now. */
+  connectConnector(account: string, connector: string, onStep: (step: ConnectorSignInStep) => void): Promise<boolean>;
+  /** Fires when any account's connectors or usage change. */
+  onAccountsChanged(listener: () => void): Unsubscribe;
+  run(req: RunRequest): Promise<RunId>;
+  /** Everything the engine knows, live or ended, newest first; or one job's runs. */
+  runs(filter?: RunFilter): Promise<RunSummary[]>;
+  /** One run and how it ended (`run.get`); null if the engine doesn't know it. */
+  getRun(run: RunId): Promise<RunResult | null>;
+  /** Replays a run's events from `fromSeq`, then follows live. */
+  attach(run: RunId, fromSeq: number, onEvent: (event: Seq<RunEvent>) => void): Unsubscribe;
+  /** Only for runs the engine reports dead or waiting on the owner. */
+  resume(run: RunId, reply?: string): Promise<void>;
+  cancel(run: RunId): Promise<void>;
+  /** Fires when any run's summary changes, so lists can re-read `runs()`. */
+  onRunsChanged(listener: () => void): Unsubscribe;
+  /** This host's settings. */
+  hostSettings(): Promise<HostSettings>;
+  /** Changes some of this host's settings and resolves with all of them. */
+  updateHostSettings(patch: Partial<HostSettings>): Promise<HostSettings>;
+  /** Fires when this host's settings change, from any client. */
+  onHostSettingsChanged(listener: (settings: HostSettings) => void): Unsubscribe;
+  /** The host's "Pending on you" list and its unread marker. */
+  readonly pending: PendingApi;
+}
+
+/** Developer mode's reads (architecture §9): rlx's fleet, board and panes, through the engine. */
+export type AgentState = "live" | "waiting" | "paused" | "exited" | "lost";
+
+export interface FleetAgent {
+  id: string;
+  label: string;
+  role: "manager" | "coder" | "tester" | "reviewer";
+  project: string;
+  state: AgentState;
+  account: string;
+  task?: string;
+}
+
+export interface BoardTask {
+  id: string;
+  title: string;
+  status: "todo" | "doing" | "review" | "blocked" | "done";
+  owner?: string;
+}
+
+export interface DeveloperEngine {
+  fleet(): Promise<FleetAgent[]>;
+  board(): Promise<BoardTask[]>;
+  /** A read-only pane's text; `onFrame` fires with each new screen. */
+  watchPane(agentId: string, onFrame: (text: string) => void): Unsubscribe;
+  /** Hands off to `rlx ui` in the user's terminal. */
+  openInTerminal(): Promise<void>;
+}

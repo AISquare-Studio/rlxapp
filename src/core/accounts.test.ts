@@ -1,0 +1,270 @@
+import { describe, expect, it } from "vitest";
+import { mockAccounts } from "../engine/fake/data.ts";
+import { AUTO_ACCOUNT, type AccountChoice, type ClaudeAccount } from "../engine/types.ts";
+import { accountSummary, ambiguous, causeOf, connectorStatus, holdReason, planNotices, quietLine, route, untilLabel, type ConnectorPreferences, type Route } from "./accounts.ts";
+import { CHROME_DEVTOOLS, GMAIL, GOOGLE_CALENDAR, GOOGLE_DRIVE, LINEAR, MONDAY, SLACK, TICKTICK, connectorLabel } from "./connectors.ts";
+
+const NOW = new Date(2026, 10, 29, 10, 0).getTime();
+const FIVE_PM = new Date(2026, 10, 29, 17, 0).getTime();
+const measured = mockAccounts("measured", NOW, FIVE_PM);
+const none: ConnectorPreferences = {};
+
+const picked = (r: Route) => (r.kind === "ready" ? r.account.id : r.kind);
+const account = (accounts: ClaudeAccount[], id: string) => accounts.find((a) => a.id === id) as ClaudeAccount;
+/** The measured accounts, with one account's headroom changed. */
+const withHeadroom = (id: string, headroom: number) => measured.map((a) => (a.id === id ? { ...a, headroom } : a));
+
+describe("Auto: an account where ALL the connectors are connected, then the most headroom", () => {
+  it("picks slot 1 for Slack: the only account with it connected", () => {
+    const r = route(measured, [SLACK], AUTO_ACCOUNT, none, NOW);
+    expect(picked(r)).toBe("slot-1");
+    expect(r.kind === "ready" && r.why).toBe("only");
+  });
+
+  it("picks among slots 1-3 for Gmail by headroom, and follows the headroom when it moves", () => {
+    // Measured headroom: slot 1 58%, slot 2 86%, slot 3 71%. Slot 4 has no Gmail.
+    expect(picked(route(measured, [GMAIL], AUTO_ACCOUNT, none, NOW))).toBe("slot-2");
+    expect(picked(route(withHeadroom("slot-3", 0.95), [GMAIL], AUTO_ACCOUNT, none, NOW))).toBe("slot-3");
+    expect(picked(route(withHeadroom("slot-1", 0.99), [GMAIL], AUTO_ACCOUNT, none, NOW))).toBe("slot-1");
+    // Slot 4 has the most headroom of all, but no Gmail: never picked for it.
+    expect(picked(route(withHeadroom("slot-4", 1), [GMAIL], AUTO_ACCOUNT, none, NOW))).toBe("slot-2");
+  });
+
+  it("needs every connector on the same account: Slack and Gmail together are slot 1 only", () => {
+    expect(picked(route(measured, [SLACK, GMAIL], AUTO_ACCOUNT, none, NOW))).toBe("slot-1");
+    expect(picked(route(measured, [GOOGLE_CALENDAR, GOOGLE_DRIVE], AUTO_ACCOUNT, none, NOW))).toBe("slot-2");
+    // A local MCP server is in one home only.
+    expect(picked(route(measured, [CHROME_DEVTOOLS, GMAIL], AUTO_ACCOUNT, none, NOW))).toBe("slot-1");
+  });
+
+  it("breaks a headroom tie by slot order", () => {
+    const tied = measured.map((a) => ({ ...a, headroom: 0.5 }));
+    expect(picked(route(tied, [GMAIL], AUTO_ACCOUNT, none, NOW))).toBe("slot-1");
+  });
+
+  it("takes the most headroom of all when the run needs no connectors", () => {
+    expect(picked(route(measured, [], AUTO_ACCOUNT, none, NOW))).toBe("slot-2");
+  });
+
+  it("says no account has Linear connected, and offers sign-ins on the accounts that list it, most headroom first", () => {
+    const r = route(measured, [LINEAR], AUTO_ACCOUNT, none, NOW);
+    expect(r).toMatchObject({ kind: "none", missing: [LINEAR] });
+    expect(r.kind === "none" && r.fixes.map((f) => `${f.connector} on ${f.account.id}`)).toEqual([`${LINEAR} on slot-2`, `${LINEAR} on slot-3`, `${LINEAR} on slot-1`]);
+    expect(holdReason(r)).toBe("no account has Linear connected");
+  });
+
+  it("can use slot 2 for Slack once Slack is connected there, by headroom", () => {
+    const connected = measured.map((a) => (a.id === "slot-2" ? { ...a, connectors: a.connectors.map((c) => (c.id === SLACK ? { ...c, status: "connected" as const, identity: "Team workspace" } : c)) } : a));
+    expect(picked(route(connected, [SLACK], AUTO_ACCOUNT, none, NOW))).toBe("slot-2");
+  });
+
+  it("is unknown until the accounts are read: the host routes it", () => {
+    expect(route(null, [SLACK], AUTO_ACCOUNT, none, NOW)).toEqual({ kind: "unknown" });
+  });
+});
+
+describe("a pin overrides Auto", () => {
+  it("uses the pinned account even when Auto would pick another", () => {
+    const r = route(measured, [GMAIL], { kind: "pinned", account: "slot-3" }, none, NOW);
+    expect(r).toMatchObject({ kind: "ready", why: "pinned" });
+    expect(picked(r)).toBe("slot-3");
+  });
+
+  it("never falls back to Auto when the pinned account can't run it: it says why", () => {
+    const needsSignIn = route(measured, [SLACK], { kind: "pinned", account: "slot-2" }, none, NOW);
+    expect(needsSignIn).toMatchObject({ kind: "pinned-missing", missing: [SLACK] });
+    expect(needsSignIn.kind === "pinned-missing" && needsSignIn.fixes.map((f) => f.account.id)).toEqual(["slot-2"]);
+    const absent = route(measured, [SLACK], { kind: "pinned", account: "slot-4" }, none, NOW);
+    expect(absent).toMatchObject({ kind: "pinned-missing", fixes: [] });
+    expect(route(measured, [SLACK], { kind: "pinned", account: "slot-9" }, none, NOW)).toMatchObject({ kind: "pinned-missing", account: null });
+  });
+
+  it("waits for a pinned account that is limited", () => {
+    const limited = mockAccounts("limited", NOW, FIVE_PM);
+    expect(route(limited, [GMAIL], { kind: "pinned", account: "slot-1" }, none, NOW)).toMatchObject({ kind: "limited", pinned: true, until: FIVE_PM });
+  });
+});
+
+describe("limits: nothing moves silently", () => {
+  const limited = mockAccounts("limited", NOW, FIVE_PM);
+
+  it("holds Slack when its only account is limited, says until when, and offers Connect on another account", () => {
+    const r = route(limited, [SLACK], AUTO_ACCOUNT, none, NOW);
+    expect(r).toMatchObject({ kind: "limited", pinned: false, only: true, until: FIVE_PM, blocking: [SLACK] });
+    expect(r.kind === "limited" && r.account.id).toBe("slot-1");
+    expect(r.kind === "limited" && r.fixes[0]?.account.id).toBe("slot-2");
+    expect(holdReason(r)).toBe("Slack is only connected on slot 1, limited until 17:00");
+  });
+
+  it("still routes Gmail around the limited account: other accounts have it connected", () => {
+    expect(picked(route(limited, [GMAIL], AUTO_ACCOUNT, none, NOW))).toBe("slot-2");
+    expect(picked(route(withHeadroom("slot-1", 1).map((a) => (a.id === "slot-1" ? { ...a, limitedUntil: FIVE_PM } : a)), [GMAIL], AUTO_ACCOUNT, none, NOW))).toBe("slot-2");
+  });
+
+  it("names only the connectors that are stuck: Slack and Gmail wait on Slack", () => {
+    expect(route(limited, [SLACK, GMAIL], AUTO_ACCOUNT, none, NOW)).toMatchObject({ kind: "limited", blocking: [SLACK] });
+  });
+
+  it("runs again once the limit has reset", () => {
+    expect(picked(route(limited, [SLACK], AUTO_ACCOUNT, none, FIVE_PM + 1))).toBe("slot-1");
+  });
+});
+
+describe("identity: two workspaces, asked once", () => {
+  const two = mockAccounts("two-workspaces", NOW, FIVE_PM);
+
+  it("labels each account's Slack by its workspace", () => {
+    expect(connectorStatus(account(two, "slot-1"), SLACK, true)).toBe("Slack (Team workspace) ✓");
+    expect(connectorStatus(account(two, "slot-3"), SLACK, true)).toBe("Slack (Other workspace) ✓");
+    expect(connectorStatus(account(two, "slot-4"), SLACK)).toBe("no Slack");
+  });
+
+  it("asks which workspace when there is no preference, and never guesses by headroom", () => {
+    const r = route(two, [SLACK], AUTO_ACCOUNT, none, NOW);
+    expect(r.kind).toBe("ask");
+    expect(r.kind === "ask" && r.options.map((o) => `${o.identity} on ${o.account.id}`)).toEqual(["Team workspace on slot-1", "Other workspace on slot-3"]);
+  });
+
+  it("follows the saved answer, by workspace: another account on the same workspace can share the load", () => {
+    const preference: ConnectorPreferences = { [SLACK]: { account: "slot-3", identity: "Other workspace" } };
+    expect(route(two, [SLACK], AUTO_ACCOUNT, preference, NOW)).toMatchObject({ kind: "ready", why: "preference" });
+    expect(picked(route(two, [SLACK], AUTO_ACCOUNT, preference, NOW))).toBe("slot-3");
+    const team: ConnectorPreferences = { [SLACK]: { account: "slot-1", identity: "Team workspace" } };
+    expect(picked(route(two, [SLACK], AUTO_ACCOUNT, team, NOW))).toBe("slot-1");
+  });
+
+  it("asks again when the saved workspace is no longer connected anywhere", () => {
+    const stale: ConnectorPreferences = { [SLACK]: { account: "slot-2", identity: "Gone workspace" } };
+    expect(route(two, [SLACK], AUTO_ACCOUNT, stale, NOW).kind).toBe("ask");
+  });
+
+  it("doesn't ask about a connector on one workspace only", () => {
+    expect(picked(route(measured, [TICKTICK], AUTO_ACCOUNT, none, NOW))).toBe("slot-4");
+    expect(picked(route(two, [GMAIL], AUTO_ACCOUNT, none, NOW))).toBe("slot-2");
+  });
+});
+
+describe("a limit on the workspace the owner chose", () => {
+  const two = mockAccounts("two-workspaces", NOW, FIVE_PM);
+  const teamLimited = two.map((a) => (a.id === "slot-1" ? { ...a, limitedUntil: FIVE_PM } : a));
+  const team: ConnectorPreferences = { [SLACK]: { account: "slot-1", identity: "Team workspace" } };
+
+  it("names the workspace, and never counts the other workspace's account as a way around it", () => {
+    const r = route(teamLimited, [SLACK], AUTO_ACCOUNT, team, NOW);
+    expect(r).toMatchObject({ kind: "limited", only: true, blocking: [SLACK], workspaces: { [SLACK]: "Team workspace" } });
+    // Slot 3 has Slack connected, on the other workspace: not a fix. Slot 2 can sign in.
+    expect(r.kind === "limited" && r.fixes.map((f) => f.account.id)).toEqual(["slot-2"]);
+    expect(holdReason(r, NOW)).toBe("Slack (Team workspace) is only connected on slot 1, limited until 17:00");
+  });
+});
+
+describe("one cause, one notice per screen", () => {
+  const limited = mockAccounts("limited", NOW, FIVE_PM);
+  const two = mockAccounts("two-workspaces", NOW, FIVE_PM);
+
+  it("gives the first surface held by a cause the full notice, and later ones a quiet line", () => {
+    const at = (accounts: ClaudeAccount[], connectors: string[]) => route(accounts, connectors, AUTO_ACCOUNT, none, NOW);
+    const plan = planNotices([
+      { key: "agent:start-of-day", route: at(limited, [GOOGLE_CALENDAR, GOOGLE_DRIVE, GMAIL, SLACK]) },
+      { key: "widget:w-slack", route: at(limited, [SLACK]) },
+      { key: "widget:w-gmail", route: at(limited, [GMAIL]) },
+      { key: "widget:w-linear", route: at(limited, [LINEAR]) },
+      { key: "widget:w-linear-2", route: at(limited, [LINEAR]) },
+    ]);
+    expect([...plan]).toEqual([
+      ["agent:start-of-day", "full"],
+      ["widget:w-slack", "quiet"],
+      ["widget:w-linear", "full"],
+      ["widget:w-linear-2", "quiet"],
+    ]);
+  });
+
+  it("asks about one connector once, whichever surfaces need it", () => {
+    const plan = planNotices(["slack-agent", "gtm-agent", "start-of-day"].map((id) => ({ key: `agent:${id}`, route: route(two, id === "gtm-agent" ? [SLACK, GMAIL] : [SLACK], AUTO_ACCOUNT, none, NOW) })));
+    expect([...plan.values()]).toEqual(["full", "quiet", "quiet"]);
+    expect(causeOf(route(two, [SLACK], AUTO_ACCOUNT, none, NOW))).toBe(`ask:${SLACK}`);
+  });
+
+  it("says the quiet line in a few words, with no actions", () => {
+    expect(quietLine(route(limited, [SLACK], AUTO_ACCOUNT, none, NOW), NOW)).toBe("Waiting for slot 1 · back at 17:00");
+    expect(quietLine(route(two, [SLACK], AUTO_ACCOUNT, none, NOW), NOW)).toBe("Waiting for your Slack choice");
+    expect(quietLine(route(measured, [LINEAR], AUTO_ACCOUNT, none, NOW), NOW)).toBe("Waiting for Linear to be connected");
+  });
+});
+
+describe("labels", () => {
+  it("says when a limit resets: today's time, or tomorrow's", () => {
+    expect(untilLabel(FIVE_PM, NOW)).toBe("17:00");
+    expect(untilLabel(FIVE_PM + 24 * 3_600_000, NOW)).toBe("tomorrow 17:00");
+  });
+
+  it("spells monday.com as Claude Code names its server (tools mcp__claude_ai_monday_com__*)", () => {
+    expect(MONDAY).toBe("claude.ai monday.com");
+    expect(connectorLabel(MONDAY)).toBe("monday.com");
+  });
+});
+
+describe("a saved workspace choice is honoured, never moved silently", () => {
+  const other: ConnectorPreferences = { [SLACK]: { account: "slot-3", identity: "Other workspace" } };
+
+  it("waits for the chosen workspace's account to sign in again, even with only one workspace left", () => {
+    // The measured map: slot 3's Slack needs sign-in again; slot 1's (the team's) is connected.
+    const r = route(measured, [SLACK], AUTO_ACCOUNT, other, NOW);
+    expect(r).toMatchObject({ kind: "preference-missing", connector: SLACK, identity: "Other workspace" });
+    expect(r.kind === "preference-missing" && r.fixes.map((f) => `${f.connector} on ${f.account.id}`)).toEqual([`${SLACK} on slot-3`]);
+    expect(holdReason(r, NOW)).toBe("Slack needs sign-in on slot 3, the account you chose for Slack (Other workspace)");
+    expect(quietLine(r, NOW)).toBe("Waiting for Slack (Other workspace) on slot 3");
+    // Every Slack run waits for it, not just Slack alone.
+    expect(route(measured, [SLACK, GMAIL], AUTO_ACCOUNT, other, NOW).kind).toBe("preference-missing");
+  });
+
+  it("waits for the owner when the chosen workspace is gone and only one other is left", () => {
+    const gone: ConnectorPreferences = { [SLACK]: { account: "slot-9", identity: "Gone workspace" } };
+    const r = route(measured, [SLACK], AUTO_ACCOUNT, gone, NOW);
+    expect(r).toMatchObject({ kind: "preference-missing", fixes: [] });
+    expect(holdReason(r, NOW)).toBe("Slack (Gone workspace), which you chose, isn't connected on any account");
+  });
+
+  it("uses the chosen workspace again once its account is signed in", () => {
+    const back = measured.map((a) => (a.id === "slot-3" ? { ...a, connectors: a.connectors.map((c) => (c.id === SLACK ? { ...c, status: "connected" as const } : c)) } : a));
+    expect(route(back, [SLACK], AUTO_ACCOUNT, other, NOW)).toMatchObject({ kind: "ready", why: "preference" });
+    expect(picked(route(back, [SLACK], AUTO_ACCOUNT, other, NOW))).toBe("slot-3");
+  });
+});
+
+describe("what fixes a hold keys its cause", () => {
+  const limited = mockAccounts("limited", NOW, FIVE_PM);
+  const slot1: AccountChoice = { kind: "pinned", account: "slot-1" };
+
+  it("keeps a pinned surface's Use Auto and an Auto surface's Connect on screen together", () => {
+    const plan = planNotices([
+      { key: "widget:w-gmail", route: route(limited, [GMAIL], slot1, none, NOW) },
+      { key: "widget:w-slack", route: route(limited, [SLACK], AUTO_ACCOUNT, none, NOW) },
+      { key: "agent:start-of-day", route: route(limited, [GOOGLE_CALENDAR, GOOGLE_DRIVE, GMAIL, SLACK], slot1, none, NOW) },
+    ]);
+    expect([...plan.values()]).toEqual(["full", "full", "quiet"]);
+    expect(causeOf(route(limited, [GMAIL], slot1, none, NOW))).toBe("limited:slot-1:pinned");
+    expect(causeOf(route(limited, [SLACK], AUTO_ACCOUNT, none, NOW))).toBe(`limited:slot-1:${SLACK}@`);
+  });
+});
+
+describe("one line per account, only what differs", () => {
+  const sod = [GOOGLE_CALENDAR, GOOGLE_DRIVE, GMAIL, SLACK];
+  const line = (accounts: ClaudeAccount[], id: string, connectors: string[]) => accountSummary(account(accounts, id), connectors, ambiguous(accounts, connectors)).join(" · ");
+
+  it("says all ✓, just the problems, or none of these", () => {
+    expect(line(measured, "slot-1", sod)).toBe("all 4 ✓");
+    expect(line(measured, "slot-2", sod)).toBe("Slack needs sign-in");
+    expect(line(measured, "slot-4", sod)).toBe("none of these");
+    expect(line(measured, "slot-3", [GOOGLE_CALENDAR, GOOGLE_DRIVE])).toBe("both ✓");
+    expect(line(measured, "slot-2", [SLACK, LINEAR, MONDAY, GMAIL])).toBe("Slack needs sign-in · 2 more");
+    // One connector keeps its own status: the contract's "slot 2 · Slack needs sign-in", "slot 4 · no Slack".
+    expect(line(measured, "slot-4", [SLACK])).toBe("no Slack");
+  });
+
+  it("names the workspace where two are connected", () => {
+    const two = mockAccounts("two-workspaces", NOW, FIVE_PM);
+    expect(line(two, "slot-1", sod)).toBe("all 4 ✓ · Slack (Team workspace)");
+    expect(line(two, "slot-3", sod)).toBe("all 4 ✓ · Slack (Other workspace)");
+  });
+});
