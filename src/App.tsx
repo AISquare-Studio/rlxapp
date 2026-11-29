@@ -10,6 +10,7 @@ import { Channel } from "./screens/Channel.tsx";
 import { Board, Fleet, Panes } from "./screens/Developer.tsx";
 import { Home } from "./screens/Home.tsx";
 import { Onboarding } from "./screens/Onboarding.tsx";
+import { Pending } from "./screens/Pending.tsx";
 import { Runs } from "./screens/Runs.tsx";
 import { Settings } from "./screens/Settings.tsx";
 import { Shell } from "./shell/Shell.tsx";
@@ -75,6 +76,11 @@ function Root({ measuring }: { measuring: boolean }) {
   useEffect(() => {
     if (devScreen && !devMode) navigate({ name: "home" });
   }, [devScreen, devMode, navigate]);
+  // The off switch hides the section on every surface.
+  const pendingOn = state.pendingMarker.enabled;
+  useEffect(() => {
+    if (screen.name === "pending" && !pendingOn) navigate({ name: "home" });
+  }, [screen.name, pendingOn, navigate]);
 
   if (!onboarded && !measuring) return <Onboarding />;
 
@@ -84,6 +90,7 @@ function Root({ measuring }: { measuring: boolean }) {
       {screen.name === "agents" ? <Agents /> : null}
       {screen.name === "channel" ? <Channel key={screen.id} id={screen.id} /> : null}
       {screen.name === "approvals" ? <Approvals /> : null}
+      {pendingOn && screen.name === "pending" ? <Pending /> : null}
       {devMode && screen.name === "runs" ? <Runs /> : null}
       {screen.name === "settings" ? <Settings osDark={osDark} /> : null}
       {devMode && screen.name === "fleet" ? <Fleet /> : null}

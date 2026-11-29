@@ -2,6 +2,7 @@ import { useEffect, useState, type KeyboardEvent as ReactKeyboardEvent, type Poi
 import { APP_HOMEPAGE_URL } from "../brand/homepage.ts";
 import { RlxMark } from "../brand/RlxMark.tsx";
 import { useRunningAgents } from "../agents/useAgents.ts";
+import { openItems, osBadge, pendingUnread } from "../core/pending.ts";
 import { useNow } from "../engine/hooks.ts";
 import type { EngineStatus } from "../engine/types.ts";
 import { MANAGER_ID, agentStatus, wakeLabel, type AgentStatus } from "../state/agents.ts";
@@ -10,6 +11,7 @@ import { screenTitle, type Screen, type ScreenName } from "../state/model.ts";
 import { Avatar } from "../ui/Avatar.tsx";
 import { Icon, type IconName } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
+import { MoreMenu, type MenuItem } from "../ui/MoreMenu.tsx";
 
 const DEV_SCREENS = new Set<ScreenName>(["runs", "fleet", "board", "panes"]);
 
@@ -22,8 +24,14 @@ const MAX_SIDEBAR = 380;
  * Exactly one vertical divider, between the two; no rail and no right-hand column.
  */
 export function Shell({ children }: { children: ReactNode }) {
-  const { state, screen, dispatch } = useApp();
+  const { state, screen, dispatch, platform } = useApp();
   const [sidebar, setSidebar] = useState(256);
+
+  // The OS badge (the macOS Dock) follows the unread dot: a dot, never a count.
+  const badge = osBadge(state.pending, state.pendingMarker)?.kind ?? null;
+  useEffect(() => {
+    platform.setOsBadge(badge ? { kind: badge } : null);
+  }, [platform, badge]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -159,6 +167,7 @@ function LeftPane() {
   const { agents } = state;
   const here = (id: string) => screen.name === "channel" && screen.id === id;
   const drafts = state.drafts.length;
+  const pendingOn = state.pendingMarker.enabled;
   const items: { name: ScreenName; label: string; icon: IconName; screen: Screen; dot?: string; active: boolean }[] = [
     { name: "home", label: "Dashboard", icon: "home", screen: { name: "home" }, active: screen.name === "home" },
     { name: "agents", label: "Agents", icon: "fleet", screen: { name: "agents" }, active: screen.name === "agents" },
@@ -167,7 +176,8 @@ function LeftPane() {
       label: "Approvals",
       icon: "inbox",
       screen: { name: "approvals", tab: "drafts" },
-      dot: drafts ? `${drafts} waiting` : undefined,
+      // With Pending on, its badge counts the drafts too: one count per thing.
+      dot: drafts && !pendingOn ? `${drafts} waiting` : undefined,
       active: screen.name === "approvals",
     },
     { name: "settings", label: "Settings", icon: "settings", screen: { name: "settings" }, active: screen.name === "settings" },
@@ -182,10 +192,7 @@ function LeftPane() {
       </div>
       <ul className="side-list">
         {items.map((item) => (
-          <SideLink key={item.name} active={item.active} onClick={() => navigate(item.screen)} label={item.dot ? `${item.label}, ${item.dot}` : item.label}>
-            <Icon name={item.icon} size={16} /> {item.label}
-            {item.dot ? <Dot label={item.dot} /> : null}
-          </SideLink>
+          <SideLinkFor key={item.name} item={item} navigate={navigate} after={item.name === "agents" && pendingOn ? <PendingLink /> : null} />
         ))}
       </ul>
       <div className="sidebar__heading-row">
@@ -225,6 +232,68 @@ function LeftPane() {
         })}
       </ul>
     </>
+  );
+}
+
+function SideLinkFor({
+  item,
+  navigate,
+  after,
+}: {
+  item: { label: string; icon: IconName; screen: Screen; dot?: string; active: boolean };
+  navigate: (screen: Screen) => void;
+  after: ReactNode;
+}) {
+  return (
+    <>
+      <SideLink active={item.active} onClick={() => navigate(item.screen)} label={item.dot ? `${item.label}, ${item.dot}` : item.label}>
+        <Icon name={item.icon} size={16} /> {item.label}
+        {item.dot ? <Dot label={item.dot} /> : null}
+      </SideLink>
+      {after}
+    </>
+  );
+}
+
+/**
+ * "Pending on you" in the navigation: the open count, and a calm dot that means "not glanced at
+ * yet" (not "not answered"). Right-click or ⋯ mutes the dot; the list still shows.
+ */
+function PendingLink() {
+  const { state, screen, navigate, core, demo } = useApp();
+  const [menu, setMenu] = useState(false);
+  const count = openItems(state.pending).length;
+  const unread = pendingUnread(state.pending, state.pendingMarker);
+  const { muted } = state.pendingMarker;
+  const active = screen.name === "pending";
+  const label = ["Pending on you", count ? `${count} open` : "nothing open", unread ? "new since you looked" : null, muted ? "muted" : null].filter(Boolean).join(", ");
+  const items: MenuItem[] = [
+    { label: muted ? "Unmute" : "Mute", onSelect: () => void core.setPendingMuted(!muted) },
+    ...(demo
+      ? [
+          { label: "A new item arrives (demo)", onSelect: () => demo.addPendingItem() },
+          { label: "Opened on another device (demo)", onSelect: () => demo.openPendingElsewhere() },
+        ]
+      : []),
+  ];
+  return (
+    <li
+      className="side-row reveal-host"
+      data-testid="pending-link"
+      onContextMenu={(event) => {
+        event.preventDefault();
+        setMenu(true);
+      }}
+    >
+      <button type="button" className={`side-link${active ? " is-active" : ""}`} aria-current={active ? "page" : undefined} aria-label={label} onClick={() => navigate({ name: "pending" })}>
+        <Icon name="bell" size={16} /> <span className="side-link__text">Pending on you</span>
+        <span className="side-link__end side-count" data-testid="pending-count" aria-hidden="true">
+          {count || null}
+        </span>
+        {unread ? <span className="dot-badge dot-badge--inline" data-testid="pending-dot" aria-hidden="true" /> : null}
+      </button>
+      <MoreMenu label="More for Pending on you" items={items} open={menu} onOpenChange={setMenu} className={`side-row__menu${menu ? "" : " reveal"}`} />
+    </li>
   );
 }
 

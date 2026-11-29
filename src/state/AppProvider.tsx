@@ -19,16 +19,31 @@ export interface AppProviderProps {
 
 let toastCounter = 0;
 
-/** What a screen shows, for the core's unread counts. */
+/** Whether the window can be seen: closing it only hides it (the app stays in the tray). */
+function subscribeVisibility(listener: () => void): () => void {
+  document.addEventListener("visibilitychange", listener);
+  return () => document.removeEventListener("visibilitychange", listener);
+}
+
+function windowVisible(): boolean {
+  return document.visibilityState !== "hidden";
+}
+
+/** What a screen shows, for the core's unread counts and the Pending dot's marker. */
 function surfaceOf(screen: Screen): Surface | null {
-  return screen.name === "channel" ? { kind: "channel", id: screen.id } : null;
+  if (screen.name === "channel") return { kind: "channel", id: screen.id };
+  if (screen.name === "pending") return { kind: "pending" };
+  return null;
 }
 
 export function AppProvider({ core, engine, developer, platform, now = Date.now, demo, children }: AppProviderProps) {
   const snapshot = useSyncExternalStore(core.subscribe, core.snapshot);
   const [ui, dispatch] = useReducer(reducer, undefined, initialUiState);
   const screen = useMemo<Screen>(() => ui.history[ui.index] ?? { name: "home" }, [ui.history, ui.index]);
-  const surface = JSON.stringify(surfaceOf(screen));
+  // A hidden window shows nothing: what arrives meanwhile stays unread (and the shared Pending
+  // marker stays put, so the dot isn't suppressed on every other surface).
+  const visible = useSyncExternalStore(subscribeVisibility, windowVisible);
+  const surface = JSON.stringify(visible ? surfaceOf(screen) : null);
 
   // Before paint, so opening a channel never flashes its unread dot.
   useLayoutEffect(() => {

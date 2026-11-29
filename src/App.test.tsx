@@ -65,10 +65,10 @@ describe("App", () => {
     expect(within(channels).getByRole("button", { name: "Slack agent, Asleep" })).toBeTruthy();
     expect(within(channels).getByRole("button", { name: "Meetings agent, Scheduled 08:45" })).toBeTruthy();
     expect(await within(channels).findByRole("button", { name: "GTM agent, Running" })).toBeTruthy();
-    // No side column: what needs you sits in place on Home.
+    // No side column: what waits on you is one quiet line on Home, pointing at Pending on you.
     expect(screen.queryByRole("complementary")).toBeNull();
-    fireEvent.click(within(screen.getByTestId("needs-you")).getByText(/^Needs you ·/));
-    expect(await screen.findByTestId("run-question")).toBeTruthy();
+    fireEvent.click(within(await screen.findByTestId("needs-you")).getByRole("button", { name: /waiting on you$/ }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Pending on you" })).toBeTruthy();
     fireEvent.click(within(channels).getByRole("button", { name: "Slack agent, Asleep" }));
     expect(await screen.findByRole("heading", { level: 1, name: "# slack-agent" })).toBeTruthy();
     expect(screen.getByRole("textbox", { name: "Message Slack agent" })).toBeTruthy();

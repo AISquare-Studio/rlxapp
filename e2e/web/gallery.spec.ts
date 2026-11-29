@@ -132,6 +132,47 @@ for (const theme of ["dark", "light"] as const) {
     await tile.screenshot({ path: `docs/gallery/${label}-31-slack-digest-focused.png` });
   });
 
+  test(`Pending on you in ${label}`, async ({ page }) => {
+    await openShell(page, { theme });
+    const nav = page.getByRole("navigation", { name: "Navigation" });
+    await page.getByTestId("pending-count").filter({ hasText: "7" }).waitFor();
+    // The entry's right-click menu, with the unread dot and the count.
+    await page.getByTestId("pending-link").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Mute" }).waitFor();
+    await page.waitForTimeout(300);
+    await shot(page, `${label}-32-pending-entry-menu`);
+    await page.keyboard.press("Escape");
+
+    await nav.getByRole("button", { name: /^Pending on you/ }).click();
+    await page.waitForTimeout(300);
+    await shot(page, `${label}-33-pending`);
+    // A suggested answer with keyboard focus (Tab from the card's ⋯): its description shows beside the answers.
+    const blocked = page.getByTestId("pending-card").filter({ hasText: "Billing export is blocked" });
+    await blocked.getByRole("button", { name: "More actions for Billing export is blocked" }).focus();
+    await page.keyboard.press("Tab");
+    await blocked.getByRole("button", { name: "Semicolon" }).waitFor();
+    await page.waitForTimeout(200);
+    await shot(page, `${label}-34-pending-focus`);
+    await page.keyboard.press("Enter");
+    await page.getByTestId("pending-count").filter({ hasText: "6" }).waitFor();
+
+    const assumed = page.getByTestId("pending-assumed");
+    await assumed.scrollIntoViewIfNeeded();
+    await page.getByTestId("pending-answered").locator("summary").click();
+    await page.locator("main").evaluate((el) => el.scrollTo(0, el.scrollHeight));
+    await page.waitForTimeout(300);
+    await shot(page, `${label}-35-pending-assumed-and-answered`);
+    await assumed.getByRole("button", { name: "Change" }).click();
+    await page.waitForTimeout(200);
+    await shot(page, `${label}-36-pending-change`);
+
+    await nav.getByRole("button", { name: "Settings" }).click();
+    await page.locator("#pending").scrollIntoViewIfNeeded();
+    await page.getByRole("switch", { name: /^Pending on you/ }).click();
+    await page.waitForTimeout(300);
+    await shot(page, `${label}-37-settings-pending-off`);
+  });
+
   test(`settings with Developer mode off in ${label}`, async ({ page }) => {
     await openShell(page, { theme, devMode: false });
     await page.getByRole("navigation", { name: "Navigation" }).getByRole("button", { name: "Settings" }).click();

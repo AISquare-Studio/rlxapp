@@ -53,8 +53,12 @@ export interface CoreSnapshot {
   notices: Notice[];
   /** Each watched widget's data, by widget id; dropped when no one watches it. */
   widgetData: Record<string, WidgetData>;
-  /** Pending on you: open, answered, assumed and dismissed items. */
+  /**
+   * Pending on you: the host's one list (`engine.pending`, rlxd's `pending.*`), open, answered,
+   * assumed and dismissed, with the drafts this core's gate holds among them.
+   */
   pending: PendingItem[];
+  /** The unread dot: the shared last-seen marker, and the host's mute and off switch. */
   pendingMarker: PendingMarker;
   /** The rlx service's settings (start at login, its tray icon), from the engine; null until read. */
   service: HostSettings | null;
@@ -134,16 +138,20 @@ export interface Core {
 
   // ---- Pending on you --------------------------------------------------------------------------
   /**
-   * Answers an item: a suggested answer (`choice`) or free text. An approval is decided only by
-   * an explicit choice; free text on one is kept as a note and never sends. Answering an
-   * assumed item changes its answer (the manager redoes the dependent work).
+   * Answers an item: a suggested answer (`choice`) or free text. The list delivers it to the
+   * asker. An approval is decided only by an explicit choice (the gate sends or discards it);
+   * free text on one is a note and never sends. Answering an assumed item changes its answer
+   * (the manager redoes the dependent work).
    */
   answerPending(id: string, answer: PendingAnswer): Promise<void>;
   /** Keeps the manager's assumed answer. */
   confirmAssumed(id: string): Promise<void>;
+  /** Closes an open item unanswered; an approval's draft is discarded. */
   dismissPending(id: string): Promise<void>;
-  /** The section was seen: the unread marker moves to the newest item. */
+  /** The section was seen: the shared marker moves to the newest item (`view` does this too). */
   markPendingSeen(): Promise<void>;
+  /** No unread dot anywhere; the list still shows. A host setting. */
   setPendingMuted(muted: boolean): Promise<void>;
+  /** The off switch: hides the badge, the section and the cards on every surface. A host setting. */
   setPendingEnabled(enabled: boolean): Promise<void>;
 }

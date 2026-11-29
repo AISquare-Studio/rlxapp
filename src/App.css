@@ -589,6 +589,8 @@ input[type="color"] {
 }
 
 .switch {
+  /* The hidden checkbox is placed in its own label: focusing it never scrolls the whole window. */
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: var(--rlx-space-3);
@@ -604,6 +606,8 @@ input[type="color"] {
 
 .switch input {
   position: absolute;
+  inset: 0;
+  margin: 0;
   opacity: 0;
 }
 
@@ -2627,4 +2631,181 @@ input[type="color"] {
 
 .run-meta p {
   margin: 0;
+}
+
+/* ---- Pending on you ------------------------------------------------------------------------ */
+/* The navigation entry: the open count (muted), the unread dot, and ⋯ (revealed). */
+.side-row {
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-1);
+}
+
+.side-row > .side-link {
+  flex: 1;
+  min-width: 0;
+}
+
+.side-row__menu {
+  flex: none;
+}
+
+/* The entry's menu stays inside the left pane, clear of its edge: narrower, and its items wrap. */
+.side-row__menu .more-menu__list {
+  min-width: 0;
+  width: max-content;
+  max-width: 200px;
+}
+
+.side-row__menu .more-menu__item {
+  white-space: normal;
+}
+
+.side-count {
+  color: var(--rlx-muted);
+  font-size: var(--rlx-text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.needs-you-line {
+  margin: 0 0 var(--rlx-space-4);
+}
+
+.pending__section {
+  margin-bottom: var(--rlx-space-6);
+}
+
+.pending__lead {
+  margin: 0 0 var(--rlx-space-3);
+  font-size: var(--rlx-text-sm);
+}
+
+.pending-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-2);
+  max-width: 720px;
+}
+
+.pending-card__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--rlx-space-2);
+}
+
+.pending-card__end {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-2);
+}
+
+.pending-card__meta {
+  font-size: var(--rlx-text-sm);
+}
+
+.pending-card__text,
+.pending-card__assumed,
+.pending-card__note {
+  margin: 0;
+}
+
+.pending-card__note {
+  font-size: var(--rlx-text-sm);
+}
+
+/* What an approval would send: a quiet inset, no border of its own. */
+.pending-card__draft {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--rlx-space-1);
+  padding: var(--rlx-space-3);
+  border-radius: var(--rlx-radius-sm);
+  background: var(--rlx-background);
+}
+
+.pending-card__body {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+/* Folded to three lines until "Show all". */
+.pending-card__body--folded {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+
+.pending-card__cancel {
+  margin-top: 0;
+}
+
+.pending-card__args {
+  margin: 0;
+  font-family: var(--rlx-font-mono);
+  font-size: var(--rlx-text-sm);
+  white-space: pre-wrap;
+}
+
+.pending-answers {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-1);
+}
+
+.pending-answers__choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--rlx-space-2);
+}
+
+/* A suggested answer's description, shown beside the answers on hover and focus. */
+.pending-answers__hint {
+  align-self: center;
+  font-size: var(--rlx-text-sm);
+}
+
+.pending-answers .composer {
+  margin: 0;
+}
+
+.pending__answered {
+  margin-bottom: var(--rlx-space-6);
+}
+
+.answered-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-3);
+  max-width: 720px;
+}
+
+.answered-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 var(--rlx-space-3);
+  font-size: var(--rlx-text-sm);
+}
+
+.answered-row__title {
+  font-weight: 600;
+}
+
+.answered-row__answer {
+  grid-column: 1;
+}
+
+.answered-row__delivery {
+  grid-column: 1;
+}
+
+.answered-row__when {
+  grid-column: 2;
+  grid-row: 1;
 }

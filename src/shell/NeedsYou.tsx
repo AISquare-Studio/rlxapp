@@ -1,15 +1,26 @@
 import { useState } from "react";
-import type { PendingItem } from "../core/pending.ts";
+import { openItems, type PendingItem } from "../core/pending.ts";
 import { useApp } from "../state/context.ts";
 
 /**
- * What waits on the owner, in place on Home: a quiet one-line fold, shown only when something
- * does. It reads the core's Pending list: run questions are answered right here; drafts link to
- * Approvals.
+ * What waits on the owner, in place on Home: one quiet line, shown only when something does.
+ * With "Pending on you" on, it points there (one list, never a second inbox). With it off, it's
+ * the old fold: runs' questions answered right here, and drafts linked to Approvals.
  */
 export function NeedsYou() {
   const { state, navigate } = useApp();
-  const needs = state.pending.filter((item) => item.kind === "question" && item.status === "open");
+  if (state.pendingMarker.enabled) {
+    const open = openItems(state.pending).length;
+    if (!open) return null;
+    return (
+      <p className="needs-you-line" data-testid="needs-you">
+        <button type="button" className="button button--sm button--quiet" onClick={() => navigate({ name: "pending" })}>
+          {open} waiting on you
+        </button>
+      </p>
+    );
+  }
+  const needs = state.pending.filter((item) => item.kind === "question" && item.runId && item.status === "open");
   const drafts = state.drafts.length;
   if (!needs.length && !drafts) return null;
   const parts = [
