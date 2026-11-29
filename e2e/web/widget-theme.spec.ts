@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { OPEN_PRS_SPEC } from "../../src/core/widgetExamples.ts";
 import { AGENT_WIDGET_HTML } from "../../src/engine/fake/data.ts";
 import { customHtmlWidget, openShell } from "./helpers.ts";
 import { readPng } from "./png.ts";
@@ -15,7 +16,7 @@ const cases = [
 
 for (const c of cases) {
   test(`a Custom HTML widget frame is see-through in ${c.name}`, async ({ page }) => {
-    await openShell(page, { theme: c.theme, family: c.family, os: "windows", customHtml: true, widgets: [customHtmlWidget(AGENT_WIDGET_HTML)] });
+    await openShell(page, { theme: c.theme, family: c.family, os: "windows", customHtml: true, widgets: [customHtmlWidget(AGENT_WIDGET_HTML, OPEN_PRS_SPEC)] });
     const frame = page.locator('iframe[title="Repo chart"]');
     await expect(frame).toBeVisible();
     await expect(page.frameLocator('iframe[title="Repo chart"]').locator(".row").first()).toBeVisible();

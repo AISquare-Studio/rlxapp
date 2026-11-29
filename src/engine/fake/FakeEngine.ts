@@ -35,7 +35,6 @@ import {
   GMAIL,
   LINEAR_FEED,
   MOCK_ACCOUNT,
-  OPEN_PRS,
   PANE_LINES,
   SLACK_DIGEST,
   TASK_SCRIPTS,
@@ -117,6 +116,7 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
   private slackNew = 3;
   /** "New data arrives" demos so far: declarative widgets' pinned reads change with each. */
   private widgetRound = 0;
+  private readonly links: string[] = [];
   /** Host settings, per host; this mock serves one host. */
   private readonly hosts = new Map<string, HostSettings>([["local", { ...DEFAULT_HOST_SETTINGS }]]);
   private readonly host = "local";
@@ -409,6 +409,17 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
     return () => this.hostListeners.delete(listener);
   }
 
+  /** The mock opens nothing (it never touches the network); it records what the core asked for. */
+  openLink(url: string): Promise<void> {
+    this.links.push(url);
+    return Promise.resolve();
+  }
+
+  /** The links the core asked this engine to open, oldest first (tests, the preview's toast). */
+  openedLinks(): string[] {
+    return [...this.links];
+  }
+
   // ---- DeveloperEngine -----------------------------------------------------------------
 
   fleet(): Promise<FleetAgent[]> {
@@ -548,8 +559,6 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
       output = GMAIL;
     } else if (connector === LINEAR) {
       output = LINEAR_FEED;
-    } else if (record.req.kind === "widget_refresh" && /pull request/i.test(record.req.prompt)) {
-      output = OPEN_PRS;
     } else if (record.req.kind === "parse_instruction") {
       output = parseInstruction(record.req.prompt);
     } else if (record.req.kind === "check") {

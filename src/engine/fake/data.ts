@@ -286,18 +286,11 @@ export const LINEAR_FEED: Feed = {
   ],
 };
 
-/** Open pull requests per repository: the agent-made widget's data. */
-export const OPEN_PRS: { repo: string; open: number; reviewing: number }[] = [
-  { repo: "web", open: 6, reviewing: 2 },
-  { repo: "api", open: 4, reviewing: 1 },
-  { repo: "mobile", open: 3, reviewing: 0 },
-  { repo: "docs", open: 2, reviewing: 1 },
-];
-
 /**
- * An agent-made widget: one self-contained HTML file, rendered in a sandboxed iframe. It
- * receives `init` (with the theme's tokens and a MessageChannel port) and then `data`, and only
- * renders. It has no network and no access to the app.
+ * A Custom HTML widget (agent-written): one self-contained HTML file, rendered in a sandboxed
+ * iframe. It receives `init` (with the theme's tokens and a MessageChannel port) and then
+ * `data`, its spec's pinned read (here the open pull requests, `{ items: [{ repo, … }] }`), and
+ * only renders: open pull requests per repository, as bars. No network, no access to the app.
  */
 export const AGENT_WIDGET_HTML = `<!doctype html>
 <html><head><meta charset="utf-8"><style>
@@ -305,26 +298,25 @@ export const AGENT_WIDGET_HTML = `<!doctype html>
 body{margin:0;padding:4px 2px;font-size:13px}
 .row{display:grid;grid-template-columns:64px 1fr 28px;gap:8px;align-items:center;margin:6px 0}
 .bar{height:10px;border-radius:5px;background:var(--rlx-panel);overflow:hidden;display:flex}
-.open{background:var(--rlx-primary)}.rev{background:var(--rlx-accent)}
-.legend{display:flex;gap:12px;color:var(--rlx-muted);font-size:12px;margin-top:8px}
-.dot{display:inline-block;width:8px;height:8px;border-radius:4px;margin-right:4px}
+.open{background:var(--rlx-primary)}
 .n{text-align:right;font-variant-numeric:tabular-nums}
 </style></head><body><div id="chart">Waiting for data…</div>
-<div class="legend"><span><span class="dot open"></span>Open</span><span><span class="dot rev"></span>In review</span></div>
 <script>
 var port=null;
 function applyTheme(t){for(var k in t){document.documentElement.style.setProperty('--rlx-'+k,t[k]);}}
-function render(rows){var max=1;rows.forEach(function(r){max=Math.max(max,r.open)});
+function rowsOf(d){var items=(d&&Array.isArray(d.items))?d.items:[];var by={};
+items.forEach(function(i){var k=String(i&&i.repo||'other');by[k]=(by[k]||0)+1});
+return Object.keys(by).map(function(k){return {repo:k,open:by[k]}})}
+function render(d){var rows=rowsOf(d);var max=1;rows.forEach(function(r){max=Math.max(max,r.open)});
 var c=document.getElementById('chart');c.textContent='';
 rows.forEach(function(r){var row=document.createElement('div');row.className='row';
 var name=document.createElement('span');name.textContent=r.repo;
 var bar=document.createElement('div');bar.className='bar';
-var o=document.createElement('div');o.className='open';o.style.width=((r.open-r.reviewing)/max*100)+'%';
-var v=document.createElement('div');v.className='rev';v.style.width=(r.reviewing/max*100)+'%';
-bar.appendChild(o);bar.appendChild(v);var n=document.createElement('span');n.className='n';n.textContent=r.open;
+var o=document.createElement('div');o.className='open';o.style.width=(r.open/max*100)+'%';
+bar.appendChild(o);var n=document.createElement('span');n.className='n';n.textContent=r.open;
 row.appendChild(name);row.appendChild(bar);row.appendChild(n);c.appendChild(row);});}
 function onMessage(m){if(!m||m.v!==1)return;if(m.type==='init'){applyTheme(m.theme||{});}
-if(m.type==='theme'){applyTheme(m.theme||{});}if(m.type==='data'){render(m.data||[]);}}
+if(m.type==='theme'){applyTheme(m.theme||{});}if(m.type==='data'){render(m.data);}}
 window.addEventListener('message',function(e){var m=e.data;if(m&&m.type==='init'&&e.ports&&e.ports[0]){port=e.ports[0];
 port.onmessage=function(ev){onMessage(ev.data)};onMessage(m);port.postMessage({type:'ready',v:1});}});
 </script></body></html>`;

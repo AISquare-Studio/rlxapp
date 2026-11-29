@@ -101,10 +101,13 @@ function Chart({ view }: { view: Extract<WidgetView, { kind: "chart" }> }) {
   const ys = view.points.map((p) => p.y);
   const low = Math.min(...ys);
   const high = Math.max(...ys);
-  const min = high === low ? low - 1 : low;
-  const span = high === low ? 2 : high - low;
+  // A range too wide to measure (±1e308) draws flat, not as NaN.
+  const flat = high === low || !Number.isFinite(high - low);
+  const min = flat ? low - 1 : low;
+  const span = flat ? 2 : high - low;
   const step = view.points.length > 1 ? 100 / (view.points.length - 1) : 0;
-  const coords = view.points.map((p, i) => `${(i * step).toFixed(2)},${(38 - ((p.y - min) / span) * 34).toFixed(2)}`).join(" ");
+  const yOf = (y: number) => (flat ? 21 : 38 - ((y - min) / span) * 34);
+  const coords = view.points.map((p, i) => `${(i * step).toFixed(2)},${yOf(p.y).toFixed(2)}`).join(" ");
   const last = view.points.at(-1);
   const first = view.points[0];
   return (
@@ -260,13 +263,18 @@ class SafeRender extends Component<{ children: ReactNode }, { failed: boolean }>
   }
 }
 
+/** Works out the view inside the boundary, so even a throw there only costs this tile. */
+function BodyView({ spec, data, onOpenLink }: { spec: WidgetSpec; data: unknown; onOpenLink?: OpenLink }) {
+  const view = useMemo(() => viewOf(spec, data), [spec, data]);
+  return isEmptyView(view) ? <p className="muted empty-quiet decl-empty">{spec.empty}</p> : <LayoutView view={view} onOpen={onOpenLink} />;
+}
+
 /** A spec's data as its layout, or its empty state. Used on Home and in the Ask preview (without links). */
 export function DeclarativeBody({ spec, data, onOpenLink }: { spec: WidgetSpec; data: unknown; onOpenLink?: OpenLink }) {
-  const view = useMemo(() => viewOf(spec, data), [spec, data]);
   return (
     <SafeRender>
       <div className="decl" data-testid="declarative-body" data-layout={spec.layout.kind}>
-        {isEmptyView(view) ? <p className="muted empty-quiet decl-empty">{spec.empty}</p> : <LayoutView view={view} onOpen={onOpenLink} />}
+        <BodyView spec={spec} data={data} onOpenLink={onOpenLink} />
       </div>
     </SafeRender>
   );
@@ -278,21 +286,27 @@ const EVERY_LABEL = (min: number) => (min % 60 === 0 ? `every ${min / 60} h` : `
 export function DeclarativeWidget({ widget }: { widget: WidgetInstance }) {
   const { state, core, demo, toast } = useApp();
   const checked = useMemo(() => validateSpec(widget.spec), [widget.spec]);
+  // The core's gate on load and every refresh: the validator, then a read-only tool.
+  const problem = state.widgetProblems[widget.id];
   const { data, status, fetchedAt, lastRefresh, refresh } = useWidgetData<unknown>(widget);
   const now = useNow(30_000);
-  if (!checked.ok) {
+  if (!checked.ok || problem) {
     return (
       <div className="decl" data-testid="declarative-invalid">
-        <p className="muted empty-quiet">This widget's description isn't valid, so rlx won't draw it.</p>
+        <p className="muted empty-quiet">This widget's description doesn't pass rlx's checks, so rlx won't run it.</p>
         {state.settings.devMode ? (
           <details className="fold">
             <summary>Why</summary>
             <ul className="muted decl-errors">
-              {checked.errors.map((e) => (
-                <li key={`${e.path}:${e.message}`}>
-                  <code>{e.path}</code> {e.message}
-                </li>
-              ))}
+              {checked.ok ? (
+                <li>{problem}</li>
+              ) : (
+                checked.errors.map((e) => (
+                  <li key={`${e.path}:${e.message}`}>
+                    <code>{e.path}</code> {e.message}
+                  </li>
+                ))
+              )}
             </ul>
           </details>
         ) : null}
@@ -300,9 +314,11 @@ export function DeclarativeWidget({ widget }: { widget: WidgetInstance }) {
     );
   }
   const spec = checked.spec;
+  // The core checks the link and the engine opens it in the browser; nothing opens from here.
   const open = (url: string) => {
     void core.openLink(widget.id, url).then((opened) => {
       if (!opened) toast("That link isn't in this widget's data any more.", "warning");
+      else toast(demo ? `Would open ${linkHost(url)} in your browser (the preview opens no links).` : `Opening ${linkHost(url)} in your browser.`, "info");
     });
   };
   const first = data === null && status === "refreshing";

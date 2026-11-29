@@ -90,8 +90,8 @@ export function useWidgetData<T>(widget: WidgetInstance): WidgetDataView<T> {
  * writes them with the engine (rlxd's settings API) and follows changes from any client.
  * Nothing is stored in the app.
  */
-export function useHostSettings(): { settings: HostSettings | null; update: (patch: Partial<HostSettings>) => Promise<void> } {
+export function useHostSettings(): { settings: HostSettings | null; update: (patch: Partial<Omit<HostSettings, "customHtml">>) => Promise<void> } {
   const { core, state } = useApp();
-  const update = useCallback((patch: Partial<HostSettings>) => core.updateServiceSettings(patch), [core]);
+  const update = useCallback((patch: Partial<Omit<HostSettings, "customHtml">>) => core.updateServiceSettings(patch), [core]);
   return { settings: state.service, update };
 }

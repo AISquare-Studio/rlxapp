@@ -40,7 +40,7 @@ export function widgetConnector(widget: WidgetInstance): ConnectorId | undefined
   if (widget.type === "slack") return SLACK;
   if (widget.type === "gmail") return GMAIL;
   if (widget.type === "generic") return widget.connector ?? LINEAR;
-  if (widget.type === "declarative" && widget.spec?.source.kind === "connector") return widget.spec.source.connector;
+  if (widget.spec?.source.kind === "connector") return widget.spec.source.connector;
   return undefined;
 }
 
@@ -50,13 +50,13 @@ export function widgetConnector(widget: WidgetInstance): ConnectorId | undefined
  */
 export function linkedAgent(widget: WidgetInstance, agents: Agent[]): string | undefined {
   if (widget.agentId) return widget.agentId;
-  if (widget.type === "declarative") return undefined;
+  if (widget.spec) return undefined;
   const connector = widgetConnector(widget);
   if (!connector) return undefined;
   return agents.find((a) => a.outputs.includes("widget") && a.connectors.includes(connector))?.id;
 }
 
-/** A widget's data job, or null for widgets with no data (clock, timer, pomodoro, ask). */
+/** A widget's data job, or null for widgets with no data (clock, timer, pomodoro, ask, or no valid spec). */
 export function dataJob(widget: WidgetInstance, settings: Pick<Settings, "ownerName" | "slackIntervalMin">): DataJob | null {
   const common = { kind: "widget_refresh" as const, agentId: widget.agentId, account: widget.account ?? AUTO_ACCOUNT };
   switch (widget.type) {
@@ -78,10 +78,11 @@ export function dataJob(widget: WidgetInstance, settings: Pick<Settings, "ownerN
       const manifest = genericManifest(widget.connector ?? LINEAR);
       return { ...common, prompt: manifest.data.prompt, mount: { kind: "connectors", connectors: [manifest.data.connector] }, everyMin: manifest.data.every.minutes };
     }
-    case "agent":
-      return { ...common, prompt: "Count open pull requests per repository, and how many are in review", mount: { kind: "no_tools" }, everyMin: 15 };
-    case "declarative": {
-      // Only a spec that passes the validator ever runs: stored data could have been changed.
+    case "declarative":
+    case "agent": {
+      // A declarative or Custom HTML widget's data is its spec's: only a spec that passes the
+      // validator ever runs (stored data could have been changed); the core checks its tool too.
+      // A Custom HTML widget with no spec has no data job.
       const checked = validateSpec(widget.spec);
       return checked.ok ? specJob(checked.spec, widget.account) : null;
     }

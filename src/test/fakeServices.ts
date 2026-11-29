@@ -18,13 +18,11 @@ export interface FakeServicesOptions extends FakeEngineOptions {
   device?: DeviceStore;
   /** This device's widget policy; absent, the core fails closed (no Custom HTML). */
   widgetPolicy?: WidgetPolicy;
-  /** Records the links the core opens. */
-  openUrl?: (url: string) => void;
 }
 
 const live = new Set<FakeCore>();
 
-export function fakeServices({ settings, host = new MemoryHostStore(), device, widgetPolicy, openUrl, ...engineOptions }: FakeServicesOptions = {}) {
+export function fakeServices({ settings, host = new MemoryHostStore(), device, widgetPolicy, ...engineOptions }: FakeServicesOptions = {}) {
   const engine = new FakeEngine({ stepMs: 50, ...engineOptions });
   const deviceStore = device ?? new DeviceStore(globalThis.localStorage, pickDevice(settings ?? {}));
   const core = new FakeCore({
@@ -33,7 +31,6 @@ export function fakeServices({ settings, host = new MemoryHostStore(), device, w
     host,
     settings,
     widgetPolicy: widgetPolicy ? () => Promise.resolve(widgetPolicy) : undefined,
-    openUrl: openUrl ?? (() => {}),
   });
   live.add(core);
   return { engine, developer: engine, demo: engine, core, host, device: deviceStore };

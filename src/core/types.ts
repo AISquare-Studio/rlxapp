@@ -102,6 +102,11 @@ export interface CoreSnapshot {
   service: HostSettings | null;
   /** This device's widget policy from the core (where widgets render, Custom HTML eligibility); null until read. */
   widgetPolicy: WidgetPolicy | null;
+  /**
+   * Widgets whose spec fails the core's gate (the validator, or a tool that isn't read-only), by
+   * widget id, with why. The core never runs them; their tiles say so.
+   */
+  widgetProblems: Record<string, string>;
   /** The timer and pomodoro widgets, by widget id; absent until first used. */
   timers: Record<string, TimerState>;
   pomodoros: Record<string, PomodoroState>;
@@ -137,8 +142,8 @@ export interface Core {
    * (a native dialog in the real core); resolves whether the mode is now set.
    */
   setSendMode(connector: ConnectorId, mode: SendMode): Promise<boolean>;
-  /** The rlx service's settings, written through the engine. */
-  updateServiceSettings(patch: Partial<HostSettings>): Promise<void>;
+  /** The rlx service's settings, written through the engine. Custom HTML widgets go through `setCustomHtml` only. */
+  updateServiceSettings(patch: Partial<Omit<HostSettings, "customHtml">>): Promise<void>;
 
   // ---- Home's widgets -----------------------------------------------------------------------
   /**
@@ -162,7 +167,8 @@ export interface Core {
   widgetSources(): Promise<WidgetSource[]>;
   /**
    * Opens a link a widget shows, after the owner clicked it: https only, and only a link in that
-   * widget's current data or its spec. Resolves whether it opened.
+   * widget's current data or its spec. The engine hands it to the system browser; the main
+   * window never opens one itself. Resolves whether it opened.
    */
   openLink(widgetId: string, url: string): Promise<boolean>;
   /**

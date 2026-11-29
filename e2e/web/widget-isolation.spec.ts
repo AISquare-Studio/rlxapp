@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { OPEN_PRS_SPEC } from "../../src/core/widgetExamples.ts";
 import { AGENT_WIDGET_HTML } from "../../src/engine/fake/data.ts";
 import { customHtmlWidget, openShell } from "./helpers.ts";
 
@@ -9,7 +10,7 @@ test("a Custom HTML widget is sandboxed: no parent.document, no storage, but it 
   page.on("console", (msg) => {
     if (msg.type() === "error") errors.push(msg.text());
   });
-  await openShell(page, { os: "windows", customHtml: true, widgets: [customHtmlWidget(AGENT_WIDGET_HTML)] });
+  await openShell(page, { os: "windows", customHtml: true, widgets: [customHtmlWidget(AGENT_WIDGET_HTML, OPEN_PRS_SPEC)] });
 
   const iframe = page.locator('iframe[title="Repo chart"]');
   await expect(iframe).toHaveAttribute("sandbox", "allow-scripts");

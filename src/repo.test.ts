@@ -97,6 +97,13 @@ describe("the core seam", () => {
   });
 });
 
+describe("links", () => {
+  it("never opens a window from main: links go through the core and the engine (Engine.openLink)", () => {
+    const opening = /\bwindow\.open\(|globalThis\.open\b|\bopen\?\.\(/;
+    expect(files.filter(([, text]) => opening.test(text)).map(([path]) => path)).toEqual([]);
+  });
+});
+
 describe("declarative widgets", () => {
   it("render as escaped React in main: no frame, no widgets webview, no HTML sink, no raw URL", () => {
     const declarative = files.filter(([path]) => path.startsWith("/src/widgets/declarative/"));

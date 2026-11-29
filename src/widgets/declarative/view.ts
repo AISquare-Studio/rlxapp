@@ -27,8 +27,9 @@ export function textOf(value: unknown, max = MAX_CELL): string {
   if (typeof value === "string") text = value;
   else if (typeof value === "number" && Number.isFinite(value)) text = value.toLocaleString();
   else if (typeof value === "boolean") text = value ? "Yes" : "No";
+  // Controls, bidi overrides and zero-width characters out: the text reads as what it is.
   // oxlint-disable-next-line no-control-regex
-  text = text.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+  text = text.replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]+/g, " ").trim();
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 

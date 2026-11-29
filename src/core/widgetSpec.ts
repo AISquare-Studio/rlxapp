@@ -112,9 +112,12 @@ const PROTO_KEYS = new Set(["__proto__", "prototype", "constructor"]);
 const MARKUP_KEY = /^(html|innerhtml|outerhtml|srcdoc|iframe|script|scripts|js|javascript|code|style|styles|css|stylesheet|class|classname|template|on[a-z]+)$/i;
 /** Markup-looking text: a tag, a comment, a doctype or a processing instruction. */
 const MARKUP_TEXT = /<\s*[a-z!/?]/i;
-/** C0 controls other than tab and newline, and DEL. */
+/**
+ * C0 controls other than tab and newline, DEL, and the invisible characters that can make text
+ * read as something else: bidi overrides and isolates, zero-width characters, the BOM.
+ */
 // oxlint-disable-next-line no-control-regex
-const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f]/;
+const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/;
 
 /**
  * Whether `text` carries a script URL. Browsers drop tabs, newlines and other controls inside a
@@ -170,8 +173,8 @@ export function readPath(data: unknown, path: FieldPath): unknown {
   let current: unknown = data;
   for (const part of path.split(".")) {
     if (current === null || typeof current !== "object" || Array.isArray(current)) return undefined;
-    if (!Object.prototype.hasOwnProperty.call(current, part)) return undefined;
     try {
+      if (!Object.prototype.hasOwnProperty.call(current, part)) return undefined;
       current = (current as Record<string, unknown>)[part];
     } catch {
       return undefined;
@@ -196,7 +199,8 @@ export function linksIn(spec: WidgetSpec, data: unknown): string[] {
     if (Array.isArray(rows)) for (const row of rows) add(readPath(row, layout.link));
   } else if (layout.kind === "text") {
     const text = readPath(data, layout.text);
-    if (typeof text === "string") for (const match of text.matchAll(/\]\((https:\/\/[^)\s]+)\)/g)) add(match[1]);
+    // The same targets the markdown renderer reads, normalized by safeLink the same way.
+    if (typeof text === "string") for (const match of text.matchAll(/\]\(([^)\s]{1,2048})\)/g)) add(match[1]);
   }
   if (spec.link) add(spec.link);
   return links;
@@ -417,47 +421,58 @@ function checkAccount(value: unknown, errors: Errors): void {
 }
 
 /** The serialized size of `value`, or Infinity when it isn't JSON (a cycle, a BigInt). */
-function jsonBytes(value: unknown): number {
+/**
+ * The spec as plain JSON: serialized once, then parsed back. This is what gets validated and
+ * returned, so nothing that changes during serialization (a hidden `toJSON`, an accessor, a
+ * sparse array's holes) can differ between what was checked and what is kept. Null when it
+ * isn't JSON (a cycle, a BigInt, a throwing getter) or is over the size limit.
+ */
+function snapshot(raw: unknown): { ok: true; value: unknown } | { ok: false; error: SpecError } {
+  let text: string | undefined;
   try {
-    const text = JSON.stringify(value);
-    return text === undefined ? Infinity : new TextEncoder().encode(text).length;
+    text = JSON.stringify(raw);
   } catch {
-    return Infinity;
+    return { ok: false, error: { path: "spec", message: "must be plain JSON" } };
   }
+  if (text === undefined) return { ok: false, error: { path: "spec", message: "must be plain JSON" } };
+  if (new TextEncoder().encode(text).length > MAX_SPEC_BYTES) return { ok: false, error: { path: "spec", message: `must be plain JSON under ${MAX_SPEC_BYTES / 1024} KB` } };
+  return { ok: true, value: JSON.parse(text) as unknown };
 }
 
 /**
- * The strict validator. Accepts a spec only if every key is known, every value has its type
- * and limits, nothing reads as HTML or a script URL, and its links are https. Never throws:
- * whatever an agent returns, the answer is a spec or a list of errors.
+ * The strict validator. It takes a JSON snapshot of `raw` first and checks only that: every key
+ * known, every value of its type and within its limits, nothing that reads as HTML or a script
+ * URL, links https only. The snapshot is what it returns. Never throws: whatever an agent
+ * returns, the answer is a spec or a list of errors.
  */
 export function validateSpec(raw: unknown): SpecResult {
+  const taken = snapshot(raw);
+  if (!taken.ok) return { ok: false, errors: [taken.error] };
+  const spec = taken.value;
   const errors: Errors = [];
   try {
-    if (jsonBytes(raw) > MAX_SPEC_BYTES) return { ok: false, errors: [{ path: "spec", message: `must be plain JSON under ${MAX_SPEC_BYTES / 1024} KB` }] };
-    if (!checkKeys(raw, "", errors, ["specVersion", "id", "title", "source", "refresh", "mode", "layout", "empty"], ["icon", "account", "link"])) return { ok: false, errors };
-    if (raw.specVersion !== WIDGET_SPEC_VERSION) errors.push({ path: "specVersion", message: `must be ${WIDGET_SPEC_VERSION}` });
-    if (typeof raw.id !== "string" || !ID.test(raw.id) || raw.id === "host") errors.push({ path: "id", message: "must be 1-64 letters, digits, - or _" });
-    checkText(raw.title, "title", errors, MAX_TITLE);
-    if ("icon" in raw) checkEnum(raw.icon, "icon", errors, WIDGET_ICONS);
-    if ("source" in raw) checkSource(raw.source, errors);
-    if ("refresh" in raw && checkKeys(raw.refresh, "refresh", errors, ["everyMin"])) {
-      const every = raw.refresh.everyMin;
+    if (!checkKeys(spec, "", errors, ["specVersion", "id", "title", "source", "refresh", "mode", "layout", "empty"], ["icon", "account", "link"])) return { ok: false, errors };
+    if (spec.specVersion !== WIDGET_SPEC_VERSION) errors.push({ path: "specVersion", message: `must be ${WIDGET_SPEC_VERSION}` });
+    if (typeof spec.id !== "string" || !ID.test(spec.id) || spec.id === "host") errors.push({ path: "id", message: "must be 1-64 letters, digits, - or _" });
+    checkText(spec.title, "title", errors, MAX_TITLE);
+    if ("icon" in spec) checkEnum(spec.icon, "icon", errors, WIDGET_ICONS);
+    if ("source" in spec) checkSource(spec.source, errors);
+    if ("refresh" in spec && checkKeys(spec.refresh, "refresh", errors, ["everyMin"])) {
+      const every = spec.refresh.everyMin;
       if (typeof every !== "number" || !Number.isInteger(every) || every < MIN_REFRESH_MIN || every > MAX_REFRESH_MIN) {
         errors.push({ path: "refresh.everyMin", message: `must be a whole number of minutes from ${MIN_REFRESH_MIN} to ${MAX_REFRESH_MIN}` });
       }
     }
-    if ("mode" in raw) checkEnum(raw.mode, "mode", errors, ["silent", "loud"] as const);
-    if ("account" in raw) checkAccount(raw.account, errors);
-    if ("link" in raw && !safeLink(raw.link)) errors.push({ path: "link", message: "must be an https link" });
-    if ("layout" in raw) checkLayout(raw.layout, errors);
-    if ("empty" in raw) checkText(raw.empty, "empty", errors, MAX_TEXT);
+    if ("mode" in spec) checkEnum(spec.mode, "mode", errors, ["silent", "loud"] as const);
+    if ("account" in spec) checkAccount(spec.account, errors);
+    if ("link" in spec && !safeLink(spec.link)) errors.push({ path: "link", message: "must be an https link" });
+    if ("layout" in spec) checkLayout(spec.layout, errors);
+    if ("empty" in spec) checkText(spec.empty, "empty", errors, MAX_TEXT);
   } catch {
     return { ok: false, errors: [{ path: "spec", message: "couldn't be read" }] };
   }
   if (errors.length) return { ok: false, errors };
-  // A deep copy, so nothing the caller still holds can change the accepted spec.
-  return { ok: true, spec: JSON.parse(JSON.stringify(raw)) as WidgetSpec };
+  return { ok: true, spec: spec as unknown as WidgetSpec };
 }
 
 /** Parses spec JSON (Developer mode's editor) and validates it. */

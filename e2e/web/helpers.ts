@@ -34,7 +34,7 @@ export async function openShell(page: Page, options: ShellOptions = {}) {
   await page.goto("/");
 }
 
-/** A Custom HTML widget (the example agent-written chart), for the sandbox checks. */
-export function customHtmlWidget(html: string, title = "Repo chart") {
-  return { id: "w-html", type: "agent", title, html };
+/** A Custom HTML widget (the example agent-written chart) with its spec, for the sandbox checks. */
+export function customHtmlWidget(html: string, spec: object, title = "Repo chart") {
+  return { id: "w-html", type: "agent", title, html, spec: { ...spec, title } };
 }

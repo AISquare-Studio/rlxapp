@@ -109,12 +109,13 @@ describe("the widget spec validator", () => {
       expect(errorsFor({ ...base(), source: { ...OPEN_PRS_SPEC.source, tool: "rm -rf /" } })).toContainEqual(error("source.tool", /tool name/));
       expect(errorsFor({ ...base(), source: { kind: "shell", command: "ls" } })).toContainEqual(error("source.kind", /connector or agent/));
     });
-    it("rejects input that isn't plain JSON: prototype keys, class instances, deep nesting, non-finite numbers", () => {
+    it("rejects prototype keys and deep nesting in input, and keeps only what JSON keeps", () => {
       const polluted = JSON.parse('{"__proto__": {"x": 1}}') as unknown;
       expect(errorsFor({ ...base(), source: { ...OPEN_PRS_SPEC.source, input: polluted } })).toContainEqual(error("source.input.__proto__", /input name/));
-      expect(errorsFor({ ...base(), source: { ...OPEN_PRS_SPEC.source, input: { when: new Date(0) } } })).toContainEqual(error("source.input.when", /plain JSON/));
       expect(errorsFor({ ...base(), source: { ...OPEN_PRS_SPEC.source, input: { a: { b: { c: { d: { e: 1 } } } } } } })).toContainEqual(error("source.input.a.b.c.d", /deeper/));
-      expect(validateSpec({ ...base(), source: { ...OPEN_PRS_SPEC.source, input: { n: Number.NaN } } }).ok).toBe(false);
+      // What is checked is the JSON snapshot: a Date is its string, NaN is null, a function is gone.
+      const result = validateSpec({ ...base(), source: { ...OPEN_PRS_SPEC.source, input: { when: new Date(0), n: Number.NaN, f: () => 1 } } });
+      expect(result.ok && result.spec.source).toEqual({ ...OPEN_PRS_SPEC.source, input: { when: "1970-01-01T00:00:00.000Z", n: null } });
     });
     it("rejects a spec over 16 KB, a cycle, and things that aren't objects, without throwing", () => {
       expect(errorsFor({ ...base(), empty: "x".repeat(17 * 1024) })).toContainEqual(error("spec", /16 KB/));
@@ -122,7 +123,7 @@ describe("the widget spec validator", () => {
       cyclic.self = cyclic;
       expect(() => validateSpec(cyclic)).not.toThrow();
       expect(validateSpec(cyclic).ok).toBe(false);
-      for (const raw of [null, undefined, 1, "spec", [], [base()], () => 1, new Map(), Object.create({ evil: true })]) {
+      for (const raw of [null, undefined, 1, "spec", [], [base()], () => 1, new Map(), Object.create({ evil: true }), { toJSON: () => { throw new Error("x"); } }]) {
         expect(validateSpec(raw).ok).toBe(false);
       }
     });
@@ -131,6 +132,42 @@ describe("the widget spec validator", () => {
       const bad = parseSpec("{ not json");
       expect(bad.ok).toBe(false);
       expect(bad.ok ? "" : bad.errors[0]?.message).toMatch(/valid JSON/);
+    });
+  });
+
+  describe("checks the JSON snapshot it returns, never the live object (R1)", () => {
+    it("rejects a hidden toJSON on the root that swaps in markup", () => {
+      const raw = base();
+      Object.defineProperty(raw, "toJSON", { enumerable: false, value: () => ({ ...base(), title: "<img src=x onerror=alert(1)>", html: "<script>x</script>", link: "javascript:alert(1)" }) });
+      const errors = errorsFor(raw);
+      expect(errors).toContainEqual(error("title", /HTML/));
+      expect(errors).toContainEqual(error("html", /no HTML, scripts or styles/));
+      expect(errors).toContainEqual(error("link", /https/));
+    });
+    it("rejects a hidden toJSON on the layout", () => {
+      const raw = base();
+      const layout = { ...OPEN_PRS_SPEC.layout };
+      Object.defineProperty(layout, "toJSON", { enumerable: false, value: () => ({ kind: "text", text: "body", style: "x" }) });
+      raw.layout = layout;
+      expect(errorsFor(raw)).toContainEqual(error("layout.style", /no HTML, scripts or styles/));
+    });
+    it("rejects an accessor that changes its answer after the checks", () => {
+      const raw = base();
+      let reads = 0;
+      Object.defineProperty(raw, "title", { enumerable: true, get: () => (++reads > 2 ? "<script>alert(1)</script>" : "ok") });
+      const result = validateSpec(raw);
+      // Read once, into the snapshot: whatever that read gave is what is checked and returned.
+      expect(result.ok ? result.spec.title : "rejected").not.toMatch(/<script>/);
+    });
+    it("rejects a sparse array: its hole becomes null in the snapshot", () => {
+      const table = structuredClone(EXAMPLE_SPECS.find((s) => s.layout.kind === "table")) as WidgetSpec & { layout: { columns: unknown[] } };
+      // oxlint-disable-next-line no-sparse-arrays
+      table.layout.columns = [, { label: "Service", field: "service" }];
+      expect(errorsFor(table)).toContainEqual(error("layout.columns[0]", /must be an object/));
+    });
+    it("rejects bidi overrides and zero-width characters in text", () => {
+      expect(errorsFor({ ...base(), title: "Invoice \u202egnp.exe" })).toContainEqual(error("title", /control characters/));
+      expect(errorsFor({ ...base(), empty: "zero\u200bwidth" })).toContainEqual(error("empty", /control characters/));
     });
   });
 

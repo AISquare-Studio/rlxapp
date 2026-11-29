@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App.tsx";
 import { browserPlatform, type Platform, type WidgetSource } from "../platform/index.ts";
+import { OPEN_PRS_SPEC } from "../core/widgetExamples.ts";
 import { PREVIEW_POLICIES } from "../platform/previewPolicy.ts";
 import { WidgetHost } from "../platform/widgetHost.ts";
 import { AppProvider } from "../state/AppProvider.tsx";
@@ -194,7 +195,7 @@ function previewAs(os: string | undefined) {
 afterEach(() => previewAs(undefined));
 
 const customHtmlOn = { customHtml: { on: true, acceptedResiduals: [] } };
-const htmlWidget: WidgetInstance = { id: "w-html", type: "agent", title: "Repo chart", html: "<p>hi</p>" };
+const htmlWidget: WidgetInstance = { id: "w-html", type: "agent", title: "Repo chart", html: "<p>hi</p>", spec: { ...OPEN_PRS_SPEC, title: "Repo chart" } };
 
 describe("Custom HTML widget", () => {
   it("renders in an iframe sandboxed to scripts only, without allow-same-origin", async () => {

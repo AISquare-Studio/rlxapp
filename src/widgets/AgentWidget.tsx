@@ -174,7 +174,17 @@ function HostedFrame({ id, version, title, data }: { id: string; version: number
   return <div className="agent-host-slot" ref={slot} data-testid="agent-widget-host-slot" aria-label={title} role="region" />;
 }
 
-/** A Custom HTML widget's frame, fed by the core's data job. */
+/**
+ * A Custom HTML preview in the Ask flow: the proposal's own sample (one dry-run refresh), under
+ * an id of its own, since the widget host registers an id and version only once. No data job.
+ */
+export function CustomHtmlPreview({ id, title, html, sample }: { id: string; title: string; html: string; sample: unknown }) {
+  const { state } = useApp();
+  if (!customHtmlOn(state.widgetPolicy, state.service?.customHtml)) return <p className="muted">Custom HTML widgets are off here.</p>;
+  return <AgentFrame id={id} version={1} title={title} html={html} data={sample} />;
+}
+
+/** A Custom HTML widget's frame, fed by its spec's data job in the core. */
 function HtmlWidget({ widget, html }: { widget: WidgetInstance; html: string }) {
   const { data } = useWidgetData<unknown>(widget);
   return <AgentFrame id={widget.id} version={1} title={widget.title ?? "Custom HTML widget"} html={html} data={data ?? []} />;
@@ -187,10 +197,13 @@ function HtmlWidget({ widget, html }: { widget: WidgetInstance; html: string }) 
 export function AgentWidget({ widget }: { widget: WidgetInstance }) {
   const { state } = useApp();
   const setting = state.service?.customHtml;
-  if (customHtmlOn(state.widgetPolicy, setting) && widget.html) return <HtmlWidget widget={widget} html={widget.html} />;
+  const problem = state.widgetProblems[widget.id];
+  if (customHtmlOn(state.widgetPolicy, setting) && widget.html && !problem) return <HtmlWidget widget={widget} html={widget.html} />;
   const status = customHtmlStatus(state.widgetPolicy, setting);
   const reason = !widget.html
     ? "It has no HTML."
+    : problem
+      ? "Its description doesn't pass rlx's checks, so rlx won't run it."
     : status.kind === "unavailable"
       ? status.reason
       : status.kind === "needs-confirm"

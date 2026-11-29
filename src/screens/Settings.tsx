@@ -422,7 +422,7 @@ function WidgetsSection() {
       ) : null}
       {on && status.kind === "available" ? (
         <p className="settings__note" data-testid="custom-html-explainer">
-          Agents may now offer a widget they wrote themselves, labelled “Custom HTML”. It runs in a sandbox with no network and no access to your data or to rlx, and sees only what rlx gives it.
+          Agents may now offer a widget they wrote themselves, labelled “Custom HTML”. It runs in a sandbox with {status.warning ? "no internet access" : "no network"} and no access to your data or to rlx, and sees only what rlx gives it.
           {status.warning ? <span className="muted"> You confirmed: {status.warning}</span> : null}
         </p>
       ) : null}

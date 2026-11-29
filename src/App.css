@@ -3495,7 +3495,8 @@ label.account-option,
   height: 100%;
   width: calc(var(--value, 0) * 100%);
   border-radius: var(--rlx-radius-pill);
-  background: var(--rlx-primary);
+  /* The muted accent: the number beside each bar carries the value. */
+  background: var(--rlx-selection-border);
 }
 
 .decl-bars__value {

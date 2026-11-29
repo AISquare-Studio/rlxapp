@@ -68,8 +68,6 @@ export interface FakeCoreOptions {
    * Absent, Custom HTML widgets count as unavailable here: the core fails closed.
    */
   widgetPolicy?: () => Promise<WidgetPolicy>;
-  /** Opens a link the owner clicked in a widget, once the core has checked it. */
-  openUrl?: (url: string) => void;
 }
 
 /** The policy a core assumes before (or without) reading one: nothing agent-written runs. */
@@ -84,10 +82,6 @@ const NO_POLICY: WidgetPolicy = {
 /** The built-in example rc shipped as agent-made HTML is now the declarative "Open pull requests". */
 function migrateWidget(widget: WidgetInstance): WidgetInstance {
   return widget.type === "agent" && !widget.html ? { id: widget.id, type: "declarative", spec: OPEN_PRS_SPEC } : widget;
-}
-
-function openInBrowser(url: string): void {
-  globalThis.open?.(url, "_blank", "noopener,noreferrer");
 }
 
 /** JSON with sorted keys, so two refreshes compare equal whatever order their keys came in. */
@@ -159,7 +153,6 @@ export class FakeCore implements Core {
   /** Waits for limited accounts to reset, by account id. */
   private readonly waits = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly policy: Promise<WidgetPolicy>;
-  private readonly openUrl: (url: string) => void;
   /** Running timers' and pomodoros' end timeouts, by "timer:<id>" / "pomodoro:<id>". */
   private readonly countdowns = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -192,10 +185,10 @@ export class FakeCore implements Core {
       service: null,
       accounts: { list: null, refreshing: false, connecting: null, waitingFor: [] },
       widgetPolicy: null,
+      widgetProblems: {},
       timers: {},
       pomodoros: {},
     };
-    this.openUrl = options.openUrl ?? openInBrowser;
     this.saveHost();
     this.offs.push(this.device.subscribe((device) => this.set({ settings: { ...this.state.settings, ...device } })));
     this.offs.push(this.engine.onRunsChanged(() => this.readRuns()));
@@ -216,6 +209,9 @@ export class FakeCore implements Core {
       return NO_POLICY;
     });
     void this.policy.then((widgetPolicy) => this.set({ widgetPolicy }));
+    // The host's stored widgets get the same gate as new ones (a changed blob, a tool that is no
+    // longer read-only): one that fails is never run, and its tile says why.
+    for (const widget of widgets) if (widget.spec) void this.checkWidget(widget);
   }
 
   // ---- the store -----------------------------------------------------------------------------
@@ -281,8 +277,11 @@ export class FakeCore implements Core {
     return true;
   }
 
-  async updateServiceSettings(patch: Partial<HostSettings>): Promise<void> {
-    this.setService(await this.engine.updateHostSettings(patch));
+  async updateServiceSettings(patch: Partial<Omit<HostSettings, "customHtml">>): Promise<void> {
+    // Custom HTML widgets change only through setCustomHtml, which checks this device's policy
+    // and the residual's confirmation; a patch here can't carry them.
+    const { customHtml: _gated, ...rest } = patch as Partial<HostSettings>;
+    this.setService(await this.engine.updateHostSettings(rest));
   }
 
   /** The host's settings, and the Pending switches among them. */
@@ -301,10 +300,13 @@ export class FakeCore implements Core {
     if (widget.type === "declarative") {
       next = { ...widget, spec: await this.checkSpec(widget.spec) };
     } else if (widget.type === "agent") {
-      // The HTML path exists only while the owner has it on and this device may run it.
+      // The HTML path exists only while the owner has it on and this device may run it. Its
+      // data comes from its spec, through the same gate as a declarative widget's.
       const policy = await this.policy;
       if (!customHtmlOn(policy, this.state.service?.customHtml)) throw new Error("Custom HTML widgets are off on this device");
       if (typeof widget.html !== "string" || !widget.html) throw new Error("A Custom HTML widget needs its HTML");
+      const spec = await this.checkSpec(widget.spec);
+      next = { ...widget, title: spec.title, spec };
     }
     const linked = next.agentId ?? linkedAgent(next, this.state.agents);
     this.setWidgets([...this.state.settings.widgets, linked ? { ...next, agentId: linked } : next]);
@@ -396,32 +398,52 @@ export class FakeCore implements Core {
   }
 
   /**
-   * One refresh: one engine run whose finished output is the data (a declarative widget's
-   * pinned read, or the latest output of its agent's run). A failed or empty refresh keeps the
-   * last good data and reports `error`. `announce` shows "refreshing" (first load and Refresh
-   * now); interval refreshes stay quiet.
+   * One refresh: one engine run whose finished output is the data (a spec's pinned read, or the
+   * latest output of its agent's run). A widget with a spec passes the core's gate first, every
+   * time: the validator and the read-only tool check. A failed or empty refresh keeps the last
+   * good data and reports `error`. `announce` shows "refreshing" (first load and Refresh now);
+   * interval refreshes stay quiet.
    */
   private refresh(job: WidgetJob, announce: boolean): void {
     const spec = this.jobFor(job.widget);
     if (!spec) return;
     job.stop();
     const widget = job.widget;
-    const widgetId = widget.id;
     // An account route that isn't ready holds the refresh: it never runs on another account
-    // behind the owner's back. The widget says why; it retries when the accounts change.
+    // behind the owner's back. The widget says why; it retries when the accounts change. (An
+    // agent-output widget runs nothing, on any account.)
     job.held = !spec.fromAgent && !canRun(this.routeOf(jobConnectors(spec), spec.account));
     if (job.held) {
-      this.setWidgetData(widgetId, { status: "held" });
+      this.setWidgetData(widget.id, { status: "held" });
       return;
     }
-    if (announce || !this.state.widgetData[widgetId]) this.setWidgetData(widgetId, { status: "refreshing" });
+    if (announce || !this.state.widgetData[widget.id]) this.setWidgetData(widget.id, { status: "refreshing" });
+    if (!widget.spec) {
+      this.fetch(job, spec);
+      return;
+    }
+    let active = true;
+    job.stop = () => {
+      active = false;
+    };
+    this.checkWidget(widget).then((ok) => {
+      if (!active) return;
+      if (ok) this.fetch(job, spec);
+      else this.setWidgetData(widget.id, { status: "error" });
+    });
+  }
+
+  /** Runs one refresh's fetch; `job.stop` then stops it, cancelling a run that hasn't finished. */
+  private fetch(job: WidgetJob, spec: DataJob): void {
+    const widget = job.widget;
+    const widgetId = widget.id;
     if (spec.fromAgent) {
       let active = true;
       job.stop = () => {
         active = false;
       };
       this.latestOutput(spec.fromAgent)
-        .then((output) => active && this.landDeclarative(widget, output))
+        .then((output) => active && this.landSpecData(widget, output))
         .catch(() => active && this.setWidgetData(widgetId, { status: "error" }));
       return;
     }
@@ -444,8 +466,8 @@ export class FakeCore implements Core {
           finished = true;
           if (!active) return;
           if (event.status === "done" && event.output !== undefined && event.output !== null) {
-            if (widget.type === "declarative") {
-              this.landDeclarative(widget, event.output);
+            if (widget.spec) {
+              this.landSpecData(widget, event.output);
               return;
             }
             const at = this.now();
@@ -570,17 +592,33 @@ export class FakeCore implements Core {
     this.waits.set(account, setTimeout(() => void this.refreshAccounts(), ms));
   }
 
+  /** The gate for a stored widget's spec; records why it fails, so its tile can say. */
+  private async checkWidget(widget: WidgetInstance): Promise<boolean> {
+    try {
+      await this.checkSpec(widget.spec);
+      if (this.state.widgetProblems[widget.id]) {
+        const { [widget.id]: _cleared, ...rest } = this.state.widgetProblems;
+        this.set({ widgetProblems: rest });
+      }
+      return true;
+    } catch (error) {
+      const message = error instanceof WidgetSpecError ? error.errors.map((e) => `${e.path} ${e.message}`).join("; ") : String(error);
+      if (this.state.widgetProblems[widget.id] !== message) this.set({ widgetProblems: { ...this.state.widgetProblems, [widget.id]: message } });
+      return false;
+    }
+  }
+
   /**
-   * A declarative widget's refresh landed: new data, or the same as last time ("nothing new",
-   * and no Claude usage either way: it was a pinned read). A loud widget notifies when a later
-   * refresh finds new data; a silent one never does.
+   * A spec's refresh landed (a declarative or Custom HTML widget): new data, or the same as last
+   * time ("nothing new", and no Claude usage either way: it was a pinned read). A loud widget
+   * notifies when a later refresh finds new data; a silent one never does.
    */
-  private landDeclarative(widget: WidgetInstance, output: unknown): void {
+  private landSpecData(widget: WidgetInstance, output: unknown): void {
     const previous = this.state.widgetData[widget.id]?.data;
     const had = previous !== null && previous !== undefined;
     const same = had && stableJson(previous) === stableJson(output);
     this.setWidgetData(widget.id, { data: output ?? null, status: "ok", fetchedAt: this.now(), lastRefresh: same ? "same" : "new" });
-    if (had && !same && widget.spec?.mode === "loud") this.notify({ widgetId: widget.id }, widget.spec.title, "New data on Home.");
+    if (had && !same && widget.spec?.mode === "loud") this.notify({ widgetId: widget.id }, widget.title ?? widget.spec.title, "New data on Home.");
   }
 
   /** The output of an agent's latest finished run, or null if it hasn't finished one. */
@@ -659,7 +697,8 @@ export class FakeCore implements Core {
     if (!checked.ok) return false;
     // A click can't be verified, so only a link the widget is showing now opens (§5.2).
     if (!linksIn(checked.spec, this.state.widgetData[widgetId]?.data).includes(link)) return false;
-    this.openUrl(link);
+    // The engine hands it to the system browser; main never opens a window itself.
+    await this.engine.openLink(link);
     return true;
   }
 
@@ -668,7 +707,8 @@ export class FakeCore implements Core {
   async setCustomHtml(on: boolean, confirmResidual?: string): Promise<boolean> {
     const current = this.state.service?.customHtml ?? (await this.engine.hostSettings()).customHtml ?? CUSTOM_HTML_DEFAULT;
     if (!on) {
-      await this.updateServiceSettings({ customHtml: { ...current, on: false } });
+      // Off forgets the confirmations: turning it on again shows the warning again.
+      await this.writeCustomHtml({ on: false, acceptedResiduals: [] });
       return false;
     }
     const status = customHtmlStatus(await this.policy, current);
@@ -679,8 +719,13 @@ export class FakeCore implements Core {
       if (confirmResidual !== status.residual) return false;
       accepted = [...accepted, status.residual];
     }
-    await this.updateServiceSettings({ customHtml: { on: true, acceptedResiduals: accepted } });
+    await this.writeCustomHtml({ on: true, acceptedResiduals: accepted });
     return true;
+  }
+
+  /** The only writer of the host's Custom HTML setting: setCustomHtml, after its checks. */
+  private async writeCustomHtml(customHtml: HostSettings["customHtml"]): Promise<void> {
+    this.setService(await this.engine.updateHostSettings({ customHtml }));
   }
 
   // ---- timer and pomodoro ----------------------------------------------------------------------

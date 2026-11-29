@@ -86,6 +86,10 @@ export type ConnectorSignInStep = { kind: "waiting" } | { kind: "connected" } | 
  * this call, and its raw result is the output. A declarative widget's connector refresh.
  */
 export interface PinnedCall {
+  /**
+   * A read tool of the run's one mounted connector. The core checks it is one before every run;
+   * the engine (rlxd) must refuse any tool that isn't read-only too (follow-up for rlxd).
+   */
   tool: string;
   input: Record<string, unknown>;
 }
@@ -309,6 +313,11 @@ export interface Engine {
   onHostSettingsChanged(listener: (settings: HostSettings) => void): Unsubscribe;
   /** The host's "Pending on you" list and its unread marker. */
   readonly pending: PendingApi;
+  /**
+   * Opens an https link in the owner's browser (the OS opener), after the core has checked it
+   * against a widget's data and the owner clicked it. The main webview never opens windows.
+   */
+  openLink(url: string): Promise<void>;
 }
 
 /** Developer mode's reads (architecture §9): rlx's fleet, board and panes, through the engine. */

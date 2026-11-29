@@ -22,11 +22,18 @@ import {
 import { useApp } from "../state/context.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
-import { AgentWidget } from "./AgentWidget.tsx";
+import { CustomHtmlPreview } from "./AgentWidget.tsx";
 import { DeclarativeBody } from "./declarative/DeclarativeWidget.tsx";
 import { inferLayout } from "./declarative/infer.ts";
 
 let addCounter = 0;
+let previewCounter = 0;
+
+/** A fresh id for a Custom HTML preview: the widget host registers each id and version once. */
+function newPreviewId(): string {
+  previewCounter += 1;
+  return `preview-${Date.now().toString(36)}-${previewCounter}`;
+}
 
 function everyLabel(min: number): string {
   if (min === 1440) return "Once a day";
@@ -56,7 +63,8 @@ function ErrorList({ errors }: { errors: SpecError[] }) {
 }
 
 /** The preview card: the widget as it will look on Home, with a one-line description. */
-function PreviewCard({ spec, sample, html, agentName }: { spec: WidgetSpec; sample: unknown; html?: string; agentName: string }) {
+function PreviewCard({ spec, sample, html, previewId, agentName }: { spec: WidgetSpec; sample: unknown; html?: string; previewId?: string; agentName: string }) {
+  const { state } = useApp();
   const source = spec.source.kind === "connector" ? connectorLabel(spec.source.connector) : `${agentName}'s agent output`;
   return (
     <section className="decl-preview" aria-label={`Preview: ${spec.title}`} data-testid="widget-preview">
@@ -65,10 +73,10 @@ function PreviewCard({ spec, sample, html, agentName }: { spec: WidgetSpec; samp
         {html ? <span className="mode-chip">Custom HTML</span> : null}
       </header>
       <div className="decl-preview__body">
-        {html ? <AgentWidget widget={{ id: "preview", type: "agent", title: spec.title, html }} /> : <DeclarativeBody spec={spec} data={sample} />}
+        {html && previewId ? <CustomHtmlPreview id={previewId} title={spec.title} html={html} sample={sample} /> : <DeclarativeBody spec={spec} data={sample} />}
       </div>
       <p className="muted decl-preview__line reveal-host" tabIndex={0}>
-        {html ? "Agent-written HTML, in a sandbox with no network" : `Drawn by rlx from ${source}`}
+        {html ? `Agent-written HTML, in a sandbox with ${state.widgetPolicy?.residual ? "no internet access" : "no network"}` : `Drawn by rlx from ${source}`}
         <span className="reveal">
           {" · "}
           {everyLabel(spec.refresh.everyMin).toLowerCase()} · {spec.mode === "loud" ? "notifies you when something changes" : "quiet"}
@@ -144,7 +152,8 @@ function EditForm({
               value={source.connector}
               onChange={(e) => {
                 const next = sources.find((s) => s.connector === e.target.value);
-                if (next?.tools[0]) onChange({ ...spec, source: { ...source, connector: next.connector, tool: next.tools[0] } });
+                // Another connector's tool takes other input: start it empty (Developer mode can fill it).
+                if (next?.tools[0]) onChange({ ...spec, source: { kind: "connector", connector: next.connector, tool: next.tools[0], input: {} } });
               }}
             >
               {[...new Set([source.connector, ...sources.map((s) => s.connector)])].map((connector) => (
@@ -242,6 +251,7 @@ export function AskWidgetFlow({ onClose, onAdded }: { onClose: () => void; onAdd
   const [draft, setDraft] = useState<WidgetSpec | null>(null);
   const [sample, setSample] = useState<unknown>(null);
   const [useHtml, setUseHtml] = useState(false);
+  const [previewId, setPreviewId] = useState<string | undefined>(undefined);
   const [errors, setErrors] = useState<SpecError[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [sources, setSources] = useState<WidgetSource[]>([]);
@@ -267,6 +277,7 @@ export function AskWidgetFlow({ onClose, onAdded }: { onClose: () => void; onAdd
         setSpec(next.spec);
         setSample(next.sample);
         setUseHtml(false);
+        setPreviewId(next.html ? newPreviewId() : undefined);
         setPhase("preview");
       })
       .catch((error: unknown) => {
@@ -304,7 +315,8 @@ export function AskWidgetFlow({ onClose, onAdded }: { onClose: () => void; onAdd
     if (!spec) return;
     addCounter += 1;
     const id = `w-${useHtml ? "html" : "decl"}-${Date.now().toString(36)}-${addCounter}`;
-    const widget = useHtml && proposal?.html ? { id, type: "agent" as const, title: spec.title, html: proposal.html } : { id, type: "declarative" as const, spec };
+    // A Custom HTML widget keeps its spec: its data, interval, mode and account come from it.
+    const widget = useHtml && proposal?.html ? { id, type: "agent" as const, title: spec.title, html: proposal.html, spec } : { id, type: "declarative" as const, spec };
     setBusy(true);
     core
       .addWidget(widget)
@@ -394,7 +406,7 @@ export function AskWidgetFlow({ onClose, onAdded }: { onClose: () => void; onAdd
               </div>
             </fieldset>
           ) : null}
-          <PreviewCard spec={spec} sample={sample} html={useHtml ? proposal?.html : undefined} agentName={agent} />
+          <PreviewCard spec={spec} sample={sample} html={useHtml ? proposal?.html : undefined} previewId={previewId} agentName={agent} />
           {errors ? <ErrorList errors={errors} /> : null}
         </div>
       ) : phase === "edit" && draft ? (
