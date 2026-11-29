@@ -97,8 +97,12 @@ function Chart({ view }: { view: Extract<WidgetView, { kind: "chart" }> }) {
       </ul>
     );
   }
-  const min = Math.min(0, ...view.points.map((p) => p.y));
-  const span = Math.max(1, Math.max(...view.points.map((p) => p.y)) - min);
+  // Scaled to the data's own range, so the trend reads; a flat series sits in the middle.
+  const ys = view.points.map((p) => p.y);
+  const low = Math.min(...ys);
+  const high = Math.max(...ys);
+  const min = high === low ? low - 1 : low;
+  const span = high === low ? 2 : high - low;
   const step = view.points.length > 1 ? 100 / (view.points.length - 1) : 0;
   const coords = view.points.map((p, i) => `${(i * step).toFixed(2)},${(38 - ((p.y - min) / span) * 34).toFixed(2)}`).join(" ");
   const last = view.points.at(-1);

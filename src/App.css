@@ -3352,10 +3352,18 @@ label.account-option,
   text-decoration-color: var(--rlx-border-strong);
 }
 
+/* The real host shows only while the link is hovered or focused, and takes no space until then. */
 .decl-link__host {
+  display: none;
   color: var(--rlx-muted);
   font-size: var(--rlx-text-sm);
   font-weight: 400;
+}
+
+.decl-link:hover .decl-link__host,
+.decl-link:focus-visible .decl-link__host {
+  display: inline;
+  opacity: 1;
 }
 
 .decl-list {
