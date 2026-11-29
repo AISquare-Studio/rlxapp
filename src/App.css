@@ -1568,10 +1568,13 @@ input[type="color"] {
   animation: fade-in var(--rlx-motion);
 }
 
+/* Header and footer stay put; only the body scrolls, so a dialog's actions are always on screen. */
 .modal {
   width: min(560px, calc(100% - 32px));
   max-height: calc(100% - 64px);
-  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   background: var(--rlx-surface);
   border: var(--rlx-border-width) solid var(--rlx-border-color);
   border-radius: var(--rlx-radius-lg);
@@ -1585,6 +1588,7 @@ input[type="color"] {
 }
 
 .modal__header {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;

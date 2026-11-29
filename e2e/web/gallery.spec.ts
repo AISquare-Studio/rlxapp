@@ -381,6 +381,30 @@ for (const theme of ["dark", "light"] as const) {
     await shot(page, `${label}-46-not-found`);
   });
 
+  test(`the SSH dialog at 960x640 with 2 saved + 5 recent in ${label}`, async ({ page }) => {
+    await page.setViewportSize({ width: 960, height: 640 });
+    const at = Date.UTC(2026, 10, 29, 9, 0);
+    await page.addInitScript((sessions) => {
+      if (window !== window.parent) return;
+      localStorage.setItem("rlx.device.sessions.v1", JSON.stringify(sessions));
+    }, {
+      profiles: [
+        { id: "p-devbox", name: "Dev box", host: "devbox", port: 22, username: "sam" },
+        { id: "p-legacy", name: "Old server", host: "legacy", port: 22, username: "sam" },
+      ],
+      recent: ["alpha", "bravo", "charlie", "delta", "echo"].map((name, i) => ({ host: name, port: 22, username: "sam", label: `sam@${name}`, at: at - i * 60_000 })),
+    });
+    await openShell(page, { theme, chrome: "linux" });
+    await page.getByRole("group", { name: "New session" }).getByRole("button", { name: "More kinds of session" }).click();
+    await page.getByRole("menuitem", { name: "SSH…" }).click();
+    await page.getByRole("dialog", { name: "SSH session" }).waitFor();
+    await page.waitForTimeout(350);
+    await shot(page, `${label}-49-ssh-960x640-lists`);
+    await page.getByRole("button", { name: "New connection…" }).click();
+    await page.waitForTimeout(200);
+    await shot(page, `${label}-50-ssh-960x640-new-connection`);
+  });
+
   test(`settings: this device in ${label}`, async ({ page }) => {
     await openShell(page, { theme });
     await page.getByRole("navigation", { name: "Navigation" }).getByRole("button", { name: "Settings" }).click();

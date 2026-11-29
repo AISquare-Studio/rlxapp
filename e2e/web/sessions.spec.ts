@@ -67,9 +67,13 @@ test.describe("sessions", () => {
     await expect(again.getByRole("region", { name: "Recent" }).getByRole("button")).toHaveText([/^sam@sleepy/]);
     await expect(again.getByLabel("Host")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Connect", exact: true })).toHaveCount(0);
+    // "New connection…" shows the form on its own; Back returns to the lists.
     await again.getByRole("button", { name: "New connection…" }).click();
     await expect(again.getByLabel("Host")).toBeFocused();
     await expect(again.getByLabel("Port")).toHaveValue("22");
+    await expect(saved).toHaveCount(0);
+    await again.getByRole("button", { name: "Back" }).click();
+    await expect(saved.getByRole("button", { name: /^Dev box/ })).toBeFocused();
     await saved.getByRole("button", { name: /^Dev box/ }).click();
     await expect(sessionLabel(page)).toHaveText("Dev box");
 
@@ -180,6 +184,60 @@ test.describe("sessions", () => {
   });
 });
 
+test.describe("the SSH dialog in the default 960x640 window", () => {
+  test.use({ viewport: { width: 960, height: 640 } });
+
+  const at = Date.UTC(2026, 10, 29, 9, 0);
+  const host = (name: string, i: number) => ({ host: name, port: 22, username: "sam", label: `sam@${name}`, at: at - i * 60_000 });
+
+  /** This device's sessions, as a long-used device would have them. */
+  async function seed(page: Page, recent: ReturnType<typeof host>[]) {
+    await page.addInitScript((sessions) => {
+      if (window !== window.parent) return;
+      localStorage.setItem("rlx.device.sessions.v1", JSON.stringify(sessions));
+    }, {
+      profiles: [
+        { id: "p-devbox", name: "Dev box", host: "devbox", port: 22, username: "sam" },
+        { id: "p-legacy", name: "Old server", host: "legacy", port: 22, username: "sam" },
+      ],
+      recent,
+    });
+  }
+
+  test("2 saved + 5 recent: everything fits, and Connect stays on screen", async ({ page }) => {
+    await seed(page, ["alpha", "bravo", "charlie", "delta", "echo"].map(host));
+    await openShell(page);
+    const dialog = await openSsh(page);
+    await expect(dialog.getByRole("region", { name: "Saved" }).getByRole("button", { name: /^(Dev box|Old server)/ })).toHaveCount(2);
+    await expect(dialog.getByRole("region", { name: "Recent" }).getByRole("listitem")).toHaveCount(5);
+    const more = dialog.getByRole("button", { name: "New connection…" });
+    await expect(more).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole("button", { name: "Cancel" })).toBeInViewport({ ratio: 1 });
+
+    await more.click();
+    const connect = page.getByRole("button", { name: "Connect", exact: true });
+    await expect(connect).toBeInViewport({ ratio: 1 });
+    await expect(dialog.getByLabel("Host")).toBeInViewport({ ratio: 1 });
+    await expect(dialog.getByLabel(/Profile name/)).toBeInViewport({ ratio: 1 });
+    const box = (await connect.boundingBox())!;
+    expect(box.y + box.height).toBeLessThanOrEqual(640);
+  });
+
+  test("a Recent row whose user@host:port is already Saved is dropped", async ({ page }) => {
+    // devbox:22 as sam is saved (Dev box); devbox:2222 and devbox as root are other targets.
+    await seed(page, [
+      host("devbox", 0),
+      { ...host("devbox", 1), port: 2222, label: "sam@devbox:2222" },
+      { ...host("devbox", 2), username: "root", label: "root@devbox" },
+      host("legacy", 3),
+      host("alpha", 4),
+    ]);
+    await openShell(page);
+    const dialog = await openSsh(page);
+    await expect(dialog.getByRole("region", { name: "Recent" }).getByRole("listitem")).toHaveText([/^sam@devbox:2222/, /^root@devbox/, /^sam@alpha/]);
+  });
+});
+
 test.describe("window chrome", () => {
   for (const os of ["windows", "linux"] as const) {
     test(`${os}: the app draws minimize, maximize and close at the bar's right end`, async ({ page }) => {
@@ -216,6 +274,14 @@ test.describe("window chrome", () => {
     await connectNew(page, "newbox", { save: false });
     const hostKey = page.getByRole("dialog", { name: "New host" });
     await expect(hostKey).toBeVisible();
+
+    // What's under each window button is that button, not the scrim (the ui-tester's measure).
+    for (const name of ["Minimize", "Maximize", "Close"]) {
+      const button = page.getByRole("group", { name: "Window" }).getByRole("button", { name });
+      const b = (await button.boundingBox())!;
+      const under = await page.evaluate(([px, py]) => document.elementFromPoint(px!, py!)?.closest("button")?.getAttribute("aria-label") ?? null, [b.x + b.width / 2, b.y + b.height / 2]);
+      expect(under, `${name} is above the scrim`).toBe(name);
+    }
 
     // What's under the bar's empty middle is the bar (a drag region), not the scrim.
     const spacer = page.locator("header.titlebar .titlebar__spacer");

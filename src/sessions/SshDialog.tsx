@@ -62,15 +62,17 @@ const sameTarget = (a: SshTarget, b: SshTarget) => a.host === b.host && a.port =
 
 /**
  * Saved profiles, recent sessions, and the form for a new one. With anything to pick from, the
- * form waits behind "New connection…" (calm: one thing at a time), and Recent lists only what
- * isn't saved, so no host shows twice.
+ * form waits behind "New connection…" and then shows on its own, with Back (calm: one thing at
+ * a time, and Connect stays on screen in a 960x640 window). Recent lists only what isn't saved
+ * (by user@host:port), so no host shows twice.
  */
 function SshHome({ onClose }: { onClose: () => void }) {
   const found = useSessions();
   const formId = useId();
   const profiles = found?.snapshot.profiles ?? [];
   const recent = (found?.snapshot.recent ?? []).filter((r) => !profiles.some((p) => sameTarget(p, r)));
-  const [formOpen, setFormOpen] = useState(profiles.length === 0 && recent.length === 0);
+  const hasLists = profiles.length > 0 || recent.length > 0;
+  const [formOpen, setFormOpen] = useState(!hasLists);
   const [host, setHost] = useState("");
   const [port, setPort] = useState(String(DEFAULT_SSH_PORT));
   const [username, setUsername] = useState("");
@@ -99,9 +101,15 @@ function SshHome({ onClose }: { onClose: () => void }) {
       onClose={onClose}
       footer={
         <>
-          <button type="button" className="button" onClick={onClose}>
-            Cancel
-          </button>
+          {formOpen && hasLists ? (
+            <button type="button" className="button" onClick={() => setFormOpen(false)}>
+              Back
+            </button>
+          ) : (
+            <button type="button" className="button" onClick={onClose}>
+              Cancel
+            </button>
+          )}
           {formOpen ? (
             <button type="submit" form={formId} className="button button--primary" disabled={!valid}>
               Connect
@@ -111,7 +119,7 @@ function SshHome({ onClose }: { onClose: () => void }) {
       }
     >
       <div className="ssh" ref={body}>
-        {profiles.length ? (
+        {profiles.length && !formOpen ? (
           <SessionList title="Saved">
             {profiles.map((p) => (
               <ProfileRow
@@ -123,7 +131,7 @@ function SshHome({ onClose }: { onClose: () => void }) {
             ))}
           </SessionList>
         ) : null}
-        {recent.length ? (
+        {recent.length && !formOpen ? (
           <SessionList title="Recent">
             {recent.map((r) => (
               <RecentRow key={`${r.username}@${r.host}:${r.port}`} recent={r} onPick={() => void sessions.connect(r, { label: r.label })} />
@@ -137,7 +145,7 @@ function SshHome({ onClose }: { onClose: () => void }) {
         )}
         {formOpen ? (
           <form id={formId} className="ssh__form" aria-label="New SSH session" onSubmit={submit}>
-            {profiles.length || recent.length ? <h3 className="ssh__heading">New connection</h3> : null}
+            {hasLists ? <h3 className="ssh__heading">New connection</h3> : null}
             <div className="ssh__row">
               <label className="field ssh__host">
                 <span>Host</span>
