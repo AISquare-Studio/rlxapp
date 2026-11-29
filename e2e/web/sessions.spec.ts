@@ -22,7 +22,7 @@ async function connectNew(page: Page, host: string, options: { name?: string; sa
   await dialog.getByLabel("Username").fill("sam");
   if (options.save === false) await dialog.getByLabel("Save as profile").uncheck();
   if (options.name) await dialog.getByLabel(/Profile name/).fill(options.name);
-  await page.getByRole("button", { name: "Connect" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Connect", exact: true }).click();
 }
 
 const sessionLabel = (page: Page) => page.getByTestId("session-label");
@@ -48,7 +48,7 @@ test.describe("sessions", () => {
     await expect(dialog.getByLabel("Port")).toHaveValue("22");
     await expect(dialog.getByLabel("Save as profile")).toBeChecked();
     await expect(dialog.getByLabel("Host")).toBeFocused();
-    await expect(page.getByRole("button", { name: "Connect" })).toBeDisabled();
+    await expect(page.getByRole("dialog").getByRole("button", { name: "Connect", exact: true })).toBeDisabled();
 
     await connectNew(page, "devbox", { name: "Dev box", open: true });
     await expect(sessionLabel(page)).toHaveText("Dev box");
@@ -66,7 +66,7 @@ test.describe("sessions", () => {
     await expect(saved.getByRole("button", { name: /^Dev box/ })).toBeFocused();
     await expect(again.getByRole("region", { name: "Recent" }).getByRole("button")).toHaveText([/^sam@sleepy/]);
     await expect(again.getByLabel("Host")).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Connect", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("dialog").getByRole("button", { name: "Connect", exact: true })).toHaveCount(0);
     // "New connection…" shows the form on its own; Back returns to the lists.
     await again.getByRole("button", { name: "New connection…" }).click();
     await expect(again.getByLabel("Host")).toBeFocused();
@@ -120,7 +120,7 @@ test.describe("sessions", () => {
     await dialog.getByLabel("Host").fill("newbox");
     await dialog.getByLabel("Port").fill("2222");
     await dialog.getByLabel("Username").fill("sam");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Connect", exact: true }).click();
     await expect(page.getByRole("dialog", { name: "New host" }).locator("strong")).toHaveText("[newbox]:2222");
   });
 
@@ -225,7 +225,7 @@ test.describe("the SSH dialog in the default 960x640 window", () => {
     await expect(page.getByRole("button", { name: "Cancel" })).toBeInViewport({ ratio: 1 });
 
     await more.click();
-    const connect = page.getByRole("button", { name: "Connect", exact: true });
+    const connect = page.getByRole("dialog").getByRole("button", { name: "Connect", exact: true });
     await expect(connect).toBeInViewport({ ratio: 1 });
     await expect(dialog.getByLabel("Host")).toBeInViewport({ ratio: 1 });
     await expect(dialog.getByLabel(/Profile name/)).toBeInViewport({ ratio: 1 });
@@ -270,14 +270,14 @@ test.describe("dialogs at the minimum window, 480x360", () => {
     await openShell(page, { chrome: "linux" });
     const dialog = await openSsh(page);
     await belowTheBar(page, dialog);
-    await expect(page.getByRole("button", { name: "Connect", exact: true })).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole("dialog").getByRole("button", { name: "Connect", exact: true })).toBeInViewport({ ratio: 1 });
     await expect(page.getByRole("button", { name: "Cancel" })).toBeInViewport({ ratio: 1 });
     const body = await bodyScrolls(dialog);
     const name = dialog.getByLabel(/Profile name/);
     await name.scrollIntoViewIfNeeded();
     await expect(name).toBeInViewport({ ratio: 1 });
     expect(await body.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
-    await expect(page.getByRole("button", { name: "Connect", exact: true })).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole("dialog").getByRole("button", { name: "Connect", exact: true })).toBeInViewport({ ratio: 1 });
   });
 
   test("any dialog: the Auto warning's actions stay on screen and its text scrolls", async ({ page }) => {
@@ -319,7 +319,7 @@ test.describe("a long SSH dialog at 960x640: 9 saved + 5 recent", () => {
     }
     await expect(page.getByRole("button", { name: "Cancel" })).toBeInViewport({ ratio: 1 });
     await dialog.getByRole("button", { name: "New connection…" }).click();
-    await expect(page.getByRole("button", { name: "Connect", exact: true })).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole("dialog").getByRole("button", { name: "Connect", exact: true })).toBeInViewport({ ratio: 1 });
   });
 });
 

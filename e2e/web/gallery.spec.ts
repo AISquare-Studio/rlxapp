@@ -318,7 +318,7 @@ for (const theme of ["dark", "light"] as const) {
 
     await form.getByLabel("Host").fill("newbox");
     await form.getByLabel("Username").fill("sam");
-    await page.getByRole("button", { name: "Connect" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Connect", exact: true }).click();
     await page.getByRole("dialog", { name: "New host" }).waitFor();
     await settle();
     await shot(page, `${label}-38-host-key-new`);
@@ -347,7 +347,7 @@ for (const theme of ["dark", "light"] as const) {
       await dialog.getByLabel("Host").fill(host);
       await dialog.getByLabel("Username").fill("sam");
       await dialog.getByLabel("Save as profile").uncheck();
-      await page.getByRole("button", { name: "Connect" }).click();
+      await page.getByRole("dialog").getByRole("button", { name: "Connect", exact: true }).click();
     };
     await connect("devbox");
     await page.getByTestId("session-label").getByText("sam@devbox").waitFor();
