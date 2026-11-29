@@ -139,6 +139,10 @@ describe("Pending on you", () => {
     fireEvent.click(within(assumed).getByRole("button", { name: "Change" }));
     fireEvent.click(within(assumed).getByRole("button", { name: "Cancel" }));
     expect(within(assumed).getByRole("button", { name: "Keep “Squash”" })).toBeTruthy();
+    // Escape leaves Change too.
+    fireEvent.click(within(assumed).getByRole("button", { name: "Change" }));
+    fireEvent.keyDown(within(assumed).getByRole("textbox"), { key: "Escape" });
+    expect(within(assumed).getByRole("button", { name: "Keep “Squash”" })).toBeTruthy();
     fireEvent.click(within(assumed).getByRole("button", { name: "Change" }));
     fireEvent.click(within(assumed).getByRole("button", { name: "Keep them" }));
     await waitFor(() => expect(screen.queryByTestId("pending-assumed")).toBeNull());

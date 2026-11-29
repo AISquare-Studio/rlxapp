@@ -31,8 +31,8 @@ test("answers cards by keyboard alone, with a visible focus ring", async ({ page
   await page.keyboard.press("Enter");
   await expect(count(page)).toHaveText("6");
   await expect(page.getByTestId("pending-card").filter({ hasText: title ?? "" })).toHaveCount(0);
-  // The keyboard moves on to the next card, not back to the page.
-  await expect(page.getByTestId("pending-card").first().locator("button, input").first()).toBeFocused();
+  // The keyboard moves on to the next card's first answer, not back to the page (nor to its ⋯).
+  await expect(page.getByTestId("pending-card").first().locator(".pending-answers button, .pending-answers input").first()).toBeFocused();
 
   // Free text, typed and sent with Enter.
   const next = page.getByTestId("pending-card").first();

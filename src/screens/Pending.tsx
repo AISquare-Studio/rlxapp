@@ -28,7 +28,8 @@ export function Pending() {
     requestAnimationFrame(() => {
       const cards = list.current?.querySelectorAll<HTMLElement>("[data-testid='pending-card']") ?? [];
       const next = cards[Math.min(index, cards.length - 1)];
-      (next?.querySelector<HTMLElement>("button, input") ?? heading.current)?.focus();
+      // The next card's first answer (not its ⋯, which comes first in the tab order).
+      (next?.querySelector<HTMLElement>(".pending-answers button:not(:disabled), .pending-answers input") ?? heading.current)?.focus();
     });
   };
 
@@ -262,6 +263,12 @@ function Answers({
 function AssumedCard({ item, now }: { item: PendingItem; now: number }) {
   const { core, toast } = useApp();
   const [changing, setChanging] = useState(false);
+  const change = useRef<HTMLButtonElement>(null);
+  // Leaving Change (Cancel or Escape) puts focus back on the Change button.
+  const stopChanging = () => {
+    setChanging(false);
+    requestAnimationFrame(() => change.current?.focus());
+  };
   const titleId = useId();
   const answer = useAnswer(item);
   return (
@@ -281,14 +288,21 @@ function AssumedCard({ item, now }: { item: PendingItem; now: number }) {
         The manager chose <strong>{item.answer}</strong>.
       </p>
       {changing ? (
-        <>
+        <div
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              stopChanging();
+            }
+          }}
+        >
           <Answers item={item} exclude={item.answer} onAnswer={answer} />
           <div className="button-row pending-card__cancel">
-            <button type="button" className="button button--sm button--quiet" onClick={() => setChanging(false)}>
+            <button type="button" className="button button--sm button--quiet" onClick={stopChanging}>
               Cancel
             </button>
           </div>
-        </>
+        </div>
       ) : (
         <div className="button-row">
           <button
@@ -298,7 +312,7 @@ function AssumedCard({ item, now }: { item: PendingItem; now: number }) {
           >
             Keep “{item.answer}”
           </button>
-          <button type="button" className="button button--sm" onClick={() => setChanging(true)}>
+          <button type="button" className="button button--sm" ref={change} onClick={() => setChanging(true)}>
             Change
           </button>
         </div>
