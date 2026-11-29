@@ -43,6 +43,15 @@ describe("source rules", () => {
   });
 });
 
+describe("fixtures", () => {
+  it("hold no email addresses anywhere in the source or its tests: accounts are labels only (task #23)", () => {
+    const email = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/;
+    const all = Object.entries(import.meta.glob<string>(["/src/**/*.{ts,tsx}", "/e2e/web/**/*.ts", "/index.html"], { query: "?raw", import: "default", eager: true }));
+    expect(all.some(([path]) => path === "/src/engine/fake/data.ts")).toBe(true);
+    expect(all.filter(([, text]) => email.test(text)).map(([path]) => path)).toEqual([]);
+  });
+});
+
 describe("engine home", () => {
   it("never names the owner's real rlx home in source, outside the guard that refuses it", () => {
     const real = new RegExp(["\\.", "aisquare\\b"].join(""));
@@ -78,7 +87,8 @@ describe("the core seam", () => {
     const offenders = react.filter(([, text]) => /widget_refresh|useEngineData/.test(text)).map(([path]) => path);
     expect(offenders).toEqual([]);
     // React keeps no widget data of its own: it reads the core's snapshot.
-    expect(react.filter(([, text]) => /engine\.run\(/.test(text)).map(([path]) => path).sort()).toEqual(["/src/screens/Runs.tsx", "/src/widgets/AgentWidget.tsx"]);
+    // The owner's own tasks (Runs) only: the Ask flow's widget_author run goes through the core.
+    expect(react.filter(([, text]) => /engine\.run\(/.test(text)).map(([path]) => path).sort()).toEqual(["/src/screens/Runs.tsx"]);
   });
 });
 

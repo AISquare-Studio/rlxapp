@@ -3,6 +3,7 @@
  * Pending) lives in the core (src/core/); the React tree keeps only navigation, toasts and the
  * About box.
  */
+import type { ConnectorPreferences } from "../core/accounts.ts";
 import type { CoreSnapshot } from "../core/types.ts";
 import { GMAIL, LINEAR, SLACK, type ConnectorId } from "../core/connectors.ts";
 import type { AccountChoice } from "../engine/types.ts";
@@ -66,6 +67,11 @@ export interface AppSettings {
   keySenders: string[];
   /** Home's dashboard. */
   widgets: WidgetInstance[];
+  /**
+   * Routing preferences: Auto's one question answered ("for Slack, use the Team workspace on
+   * slot 1"). Host data, like the pins on widgets and agents, so every device routes the same.
+   */
+  connectorAccounts: ConnectorPreferences;
 }
 
 /** This device's own settings: they stay on this device (localStorage) and never reach the host. */
@@ -143,6 +149,8 @@ export interface Proposal {
   schedule: Schedule;
   mode: AgentMode;
   outputs: AgentOutput[];
+  /** Which Claude account its runs use; Auto when absent. */
+  account?: AccountChoice;
 }
 
 /** Rich message cards: what a non-developer sees instead of tool logs. */
@@ -231,6 +239,7 @@ export const DEFAULT_SETTINGS: Settings = {
   engineHome: "",
   keySenders: ["Tom Okafor", "Lena Fischer", "Board Office"],
   widgets: DEFAULT_WIDGETS,
+  connectorAccounts: {},
 };
 
 /**

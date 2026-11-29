@@ -14,6 +14,7 @@
 import { BRIEFING_SCHEMA, isAgentRun, type Briefing } from "../../engine/runs.ts";
 import {
   AUTO_ACCOUNT,
+  type AccountChoice,
   type Engine,
   type HostSettings,
   type RunEvent,
@@ -25,6 +26,7 @@ import {
 } from "../../engine/types.ts";
 import { MANAGER_ID, START_OF_DAY_ID, avatarFor, jobIdFor, nextWake, scheduleLabel, seedAgents, wakeLabel, type Agent } from "../../state/agents.ts";
 import { signOffText, type ActivityItem, type Card, type Draft, type Message, type Proposal, type SendMode, type Settings, type WidgetInstance } from "../../state/model.ts";
+import { canRun, findConnector, holdReason, route, type Route } from "../accounts.ts";
 import type { ConnectorId } from "../connectors.ts";
 import { pickDevice, type DeviceStore } from "../device.ts";
 import { HOLD_MS, sendCheck, type SendResult } from "../gate.ts";
@@ -42,7 +44,7 @@ import {
   type PendingItem,
 } from "../pending.ts";
 import type { Core, CoreSnapshot, NewDraft, PriorityCard, SettingsPatch, Surface, WidgetData } from "../types.ts";
-import { dataJob, linkedAgent, refreshOutcome, type DataJob } from "../widgets.ts";
+import { dataJob, jobConnectors, linkedAgent, refreshOutcome, type DataJob } from "../widgets.ts";
 import { seedData } from "./seed.ts";
 
 export interface FakeCoreOptions {
@@ -80,6 +82,8 @@ interface WidgetJob {
   timer?: ReturnType<typeof setInterval>;
   /** Stops the refresh in flight, cancelling its run if it hasn't finished. */
   stop: () => void;
+  /** Its account route wasn't ready at the last refresh: it retries when the accounts change. */
+  held: boolean;
 }
 
 export class FakeCore implements Core {
@@ -112,6 +116,11 @@ export class FakeCore implements Core {
   private disposed = false;
   /** The host blob's migration marker, kept on every save. */
   private readonly migratedFrom?: string;
+  /** accounts() reads, numbered like runs() reads. */
+  private accountReadsIssued = 0;
+  private accountReadsApplied = 0;
+  /** Waits for limited accounts to reset, by account id. */
+  private readonly waits = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(options: FakeCoreOptions) {
     this.engine = options.engine;
@@ -137,14 +146,17 @@ export class FakeCore implements Core {
       pending: [],
       pendingMarker: { ...DEFAULT_PENDING_MARKER },
       service: null,
+      accounts: { list: null, refreshing: false, connecting: null, waitingFor: [] },
     };
     this.saveHost();
     this.offs.push(this.device.subscribe((device) => this.set({ settings: { ...this.state.settings, ...device } })));
     this.offs.push(this.engine.onRunsChanged(() => this.readRuns()));
     this.offs.push(this.engine.onHostSettingsChanged((service) => this.setService(service)));
     this.offs.push(this.engine.pending.onChanged(() => void this.readPending()));
+    this.offs.push(this.engine.onAccountsChanged(() => this.readAccounts()));
     this.readRuns();
     void this.readPending();
+    this.readAccounts();
     // The drafts the gate already holds wait on the owner too.
     for (const draft of this.state.drafts) void this.itemFor(draft);
     this.engine
@@ -186,8 +198,10 @@ export class FakeCore implements Core {
   dispose(): void {
     for (const off of [...this.offs, ...this.followed.values()]) off();
     for (const timer of this.holds.values()) clearTimeout(timer);
+    for (const timer of this.waits.values()) clearTimeout(timer);
     for (const job of this.jobs.values()) this.stopJob(job);
     this.holds.clear();
+    this.waits.clear();
     this.jobs.clear();
     this.disposed = true;
   }
@@ -254,7 +268,7 @@ export class FakeCore implements Core {
     if (!spec || this.disposed) return () => {};
     let job = this.jobs.get(widget.id);
     if (!job) {
-      job = { widget, watchers: 0, key: "", stop: () => {} };
+      job = { widget, watchers: 0, key: "", stop: () => {}, held: false };
       this.jobs.set(widget.id, job);
     }
     job.widget = widget;
@@ -321,6 +335,13 @@ export class FakeCore implements Core {
     if (!spec) return;
     job.stop();
     const widgetId = job.widget.id;
+    // An account route that isn't ready holds the refresh: it never runs on another account
+    // behind the owner's back. The widget says why; it retries when the accounts change.
+    job.held = !canRun(this.routeOf(jobConnectors(spec), spec.account));
+    if (job.held) {
+      this.setWidgetData(widgetId, { status: "held" });
+      return;
+    }
     const id = newRunId();
     let active = true;
     let finished = false;
@@ -332,9 +353,8 @@ export class FakeCore implements Core {
       if (!finished) void this.engine.cancel(id).catch(() => {});
     };
     if (announce || !this.state.widgetData[widgetId]) this.setWidgetData(widgetId, { status: "refreshing" });
-    const connectors = spec.mount.kind === "connectors" ? spec.mount.connectors : [];
     this.engine
-      .run({ id, kind: spec.kind, prompt: spec.prompt, mount: spec.mount, needsConnectors: connectors, persist: false, agentId: spec.agentId, account: spec.account })
+      .run({ id, kind: spec.kind, prompt: spec.prompt, mount: spec.mount, needsConnectors: jobConnectors(spec), persist: false, agentId: spec.agentId, account: spec.account })
       .then(() => {
         if (!active) return;
         off = this.follow(id, ({ event }) => {
@@ -357,6 +377,110 @@ export class FakeCore implements Core {
       });
   }
 
+  async authorWidget(prompt: string, account: AccountChoice): Promise<{ title: string; html: string }> {
+    const id = await this.engine.run({ id: newRunId(), kind: "widget_author", prompt, mount: { kind: "no_tools" }, needsConnectors: [], persist: false, account });
+    const finished = await this.untilFinished(id);
+    const html = (finished.output as { html?: unknown } | undefined)?.html;
+    if (finished.status !== "done" || typeof html !== "string") throw new Error(finished.reason ?? "the widget couldn't be made");
+    return { title: prompt, html };
+  }
+
+  // ---- accounts and their connectors ---------------------------------------------------------
+
+  private routeOf(connectors: ConnectorId[], choice: AccountChoice): Route {
+    return route(this.state.accounts.list, connectors, choice, this.state.settings.connectorAccounts, this.now());
+  }
+
+  private setAccounts(patch: Partial<CoreSnapshot["accounts"]>): void {
+    this.set({ accounts: { ...this.state.accounts, ...patch } });
+  }
+
+  private readAccounts(): Promise<void> {
+    const read = ++this.accountReadsIssued;
+    return this.engine
+      .accounts()
+      .then((list) => {
+        if (this.disposed || read < this.accountReadsApplied) return;
+        this.accountReadsApplied = read;
+        this.applyAccounts(list);
+      })
+      .catch((error: unknown) => console.error("accounts() failed", error));
+  }
+
+  private applyAccounts(list: CoreSnapshot["accounts"]["list"]): void {
+    const now = this.now();
+    // A wait ends when its account's limit has reset.
+    const waitingFor = this.state.accounts.waitingFor.filter((id) => {
+      const limited = (list ?? []).some((a) => a.id === id && a.limitedUntil !== undefined && a.limitedUntil > now);
+      if (!limited) {
+        clearTimeout(this.waits.get(id));
+        this.waits.delete(id);
+      }
+      return limited;
+    });
+    this.setAccounts({ list, waitingFor });
+    this.retryHeld();
+  }
+
+  /** Held refreshes go again: the accounts, a preference or a wait changed. */
+  private retryHeld(): void {
+    for (const job of this.jobs.values()) {
+      if (job.watchers > 0 && job.held) this.refresh(job, true);
+    }
+  }
+
+  async refreshAccounts(): Promise<void> {
+    this.setAccounts({ refreshing: true });
+    try {
+      const list = await this.engine.accounts({ refresh: true });
+      this.accountReadsApplied = ++this.accountReadsIssued;
+      this.applyAccounts(list);
+    } finally {
+      this.setAccounts({ refreshing: false });
+    }
+  }
+
+  async connectConnector(account: string, connector: ConnectorId): Promise<boolean> {
+    this.setAccounts({ connecting: { account, connector } });
+    try {
+      const ok = await this.engine.connectConnector(account, connector, () => {});
+      await this.readAccounts();
+      return ok;
+    } catch {
+      return false;
+    } finally {
+      this.setAccounts({ connecting: null });
+    }
+  }
+
+  async setWidgetAccount(widgetId: string, choice: AccountChoice): Promise<void> {
+    // A changed account changes the widget's data job: its watcher restarts it.
+    this.setWidgets(this.state.settings.widgets.map((w) => (w.id === widgetId ? { ...w, account: choice } : w)));
+  }
+
+  async preferAccount(connector: ConnectorId, account: string): Promise<void> {
+    const found = this.state.accounts.list?.find((a) => a.id === account);
+    const identity = found ? findConnector(found, connector)?.identity : undefined;
+    const connectorAccounts = { ...this.state.settings.connectorAccounts, [connector]: identity ? { account, identity } : { account } };
+    this.set({ settings: { ...this.state.settings, connectorAccounts } });
+    this.retryHeld();
+  }
+
+  async forgetPreference(connector: ConnectorId): Promise<void> {
+    const { [connector]: _forgotten, ...connectorAccounts } = this.state.settings.connectorAccounts;
+    this.set({ settings: { ...this.state.settings, connectorAccounts } });
+    this.retryHeld();
+  }
+
+  async waitFor(account: string): Promise<void> {
+    const found = this.state.accounts.list?.find((a) => a.id === account);
+    if (!found?.limitedUntil || this.state.accounts.waitingFor.includes(account)) return;
+    this.setAccounts({ waitingFor: [...this.state.accounts.waitingFor, account] });
+    // When the limit resets, the accounts are read again and held work goes.
+    const ms = Math.min(2 ** 31 - 1, Math.max(0, found.limitedUntil - this.now()));
+    this.waits.set(account, setTimeout(() => void this.refreshAccounts(), ms));
+  }
+
   // ---- agents --------------------------------------------------------------------------------
 
   private updateAgent(id: string, patch: Partial<Agent>): void {
@@ -366,6 +490,13 @@ export class FakeCore implements Core {
   async wake(agentId: string): Promise<void> {
     const agent = this.state.agents.find((a) => a.id === agentId);
     if (!agent || this.state.runningAgents.includes(agent.id)) return;
+    const account = agent.account ?? AUTO_ACCOUNT;
+    const r = this.routeOf(agent.connectors, account);
+    if (!canRun(r)) {
+      // Nothing moves silently: the wake waits, and the agent's channel says why.
+      this.post(agent.id, "system", { text: `Didn't wake: ${holdReason(r)}. Nothing ran.` });
+      return;
+    }
     await this.engine.run({
       id: newRunId(),
       kind: "task",
@@ -373,10 +504,11 @@ export class FakeCore implements Core {
       jobId: agent.jobId,
       agentId: agent.id,
       loud: agent.mode === "loud",
-      account: agent.account ?? AUTO_ACCOUNT,
+      account,
       outputSchema: agent.role === "briefing" ? BRIEFING_SCHEMA : undefined,
       mount: { kind: "connectors", connectors: agent.connectors },
-      needsConnectors: [],
+      // Its connectors: what Auto routes on, and what must be connected before its first turn.
+      needsConnectors: agent.connectors,
       persist: agent.mode === "loud",
     });
   }
@@ -580,7 +712,8 @@ export class FakeCore implements Core {
     // An agent's channel: a chat turn with that agent; its reply streams in.
     const replyId = this.post(channel, "agent", { text: "", streaming: true });
     try {
-      const run = await this.engine.run({ id: newRunId(), kind: "task", prompt: body, agentId: channel, mount: { kind: "no_tools" }, needsConnectors: [], persist: true });
+      const account = this.state.agents.find((a) => a.id === channel)?.account ?? AUTO_ACCOUNT;
+      const run = await this.engine.run({ id: newRunId(), kind: "task", prompt: body, agentId: channel, account, mount: { kind: "no_tools" }, needsConnectors: [], persist: true });
       await this.untilFinished(run, (event) => {
         if (event.type === "text") this.patchMessage(replyId, (m) => ({ text: (m.text ?? "") + event.delta }));
       });
@@ -623,6 +756,7 @@ export class FakeCore implements Core {
       purpose: value.purpose || "Created with the manager.",
       role: value.role,
       connectors: value.connectors,
+      ...(value.account ? { account: value.account } : {}),
       schedule: value.schedule,
       mode: value.mode,
       outputs: value.outputs,

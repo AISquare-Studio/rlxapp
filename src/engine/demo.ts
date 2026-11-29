@@ -7,6 +7,12 @@
 /** The Claude Code states onboarding can show. */
 export type ClaudeMock = "not-installed" | "signed-out" | "signed-in";
 
+/**
+ * The accounts the "Using account" picker can show: the brief's measured map; slot 1 (the only
+ * account with Slack) usage-limited until 17:00; or Slack connected on two workspaces.
+ */
+export type AccountScenario = "measured" | "limited" | "two-workspaces";
+
 export interface DemoControls {
   /** The mock Claude Code state onboarding shows. */
   claudeState(): ClaudeMock;
@@ -23,4 +29,8 @@ export interface DemoControls {
   assumeDue(): number;
   /** Another device opens the Pending section: the shared last-seen marker moves to the newest item. */
   openPendingElsewhere(): void;
+  /** The accounts' scenario now. */
+  accountScenario(): AccountScenario;
+  /** Switches the accounts to a scenario; their connectors' changes fire as a refresh would. */
+  setAccountScenario(scenario: AccountScenario): void;
 }

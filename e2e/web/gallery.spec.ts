@@ -35,6 +35,8 @@ for (const theme of ["dark", "light"] as const) {
     await shot(page, `${label}-06-agents`);
     await page.getByRole("button", { name: "More actions for Meetings agent" }).click();
     await page.getByRole("menuitem", { name: "Edit" }).click();
+    await page.getByRole("dialog", { name: "Edit Meetings agent" }).waitFor();
+    await page.waitForTimeout(300);
     await shot(page, `${label}-07-agent-edit`);
     await page.getByRole("button", { name: "Cancel" }).click();
 
@@ -171,6 +173,53 @@ for (const theme of ["dark", "light"] as const) {
     await page.getByRole("switch", { name: /^Pending on you/ }).click();
     await page.waitForTimeout(300);
     await shot(page, `${label}-37-settings-pending-off`);
+  });
+
+  test(`Using account in ${label}`, async ({ page }) => {
+    await openShell(page, { theme });
+    const slack = page.getByRole("region", { name: "Slack digest" });
+    const settings = slack.getByRole("button", { name: "Slack digest settings" });
+    const demo = async (item: string) => {
+      await settings.click();
+      await slack.getByRole("button", { name: "Account demos" }).click();
+      await page.getByRole("menuitem", { name: item }).click();
+      await settings.click();
+    };
+    await slack.getByText(/Priya Shah/).first().waitFor();
+    await settings.click();
+    await page.waitForTimeout(300);
+    await slack.screenshot({ path: `docs/gallery/${label}-32-slack-using-account.png` });
+    // A broken account's row with keyboard focus: its label and headroom show.
+    await slack.getByRole("button", { name: "Connect Slack on slot 2" }).focus();
+    await page.waitForTimeout(300);
+    await slack.screenshot({ path: `docs/gallery/${label}-33-slack-using-account-focused.png` });
+    await settings.click();
+
+    const linear = page.getByRole("region", { name: "Linear" });
+    await linear.getByTestId("account-notice").waitFor();
+    await linear.screenshot({ path: `docs/gallery/${label}-34-linear-no-account.png` });
+
+    await demo("Slot 1 reaches its limit (demo)");
+    await slack.getByTestId("account-notice").waitFor();
+    await page.waitForTimeout(300);
+    await slack.screenshot({ path: `docs/gallery/${label}-35-slack-limited.png` });
+
+    await demo("Slack on a second workspace (demo)");
+    await slack.getByText(/connected on two workspaces/).waitFor();
+    await page.waitForTimeout(300);
+    await slack.screenshot({ path: `docs/gallery/${label}-36-slack-two-workspaces.png` });
+    await slack.getByRole("button", { name: "Team workspace (slot 1)" }).click();
+    await settings.click();
+    await slack.getByText(/For Slack, Auto uses/).waitFor();
+    await page.waitForTimeout(300);
+    await slack.screenshot({ path: `docs/gallery/${label}-37-slack-saved-preference.png` });
+
+    await page.getByRole("navigation", { name: "Navigation" }).getByRole("button", { name: "Agents", exact: true }).click();
+    await page.getByRole("button", { name: "More actions for GTM agent" }).click();
+    await page.getByRole("menuitem", { name: "Edit" }).click();
+    await page.getByRole("dialog", { name: "Edit GTM agent" }).getByText(/^Using account ·/).click();
+    await page.waitForTimeout(300);
+    await shot(page, `${label}-38-agent-edit-using-account`);
   });
 
   test(`settings with Developer mode off in ${label}`, async ({ page }) => {

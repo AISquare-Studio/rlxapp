@@ -1,3 +1,4 @@
+import { AgentAccountLine, AgentHold } from "../accounts/AgentAccount.tsx";
 import { AgentActions, LastRun, ModeChip, StatusChip } from "../agents/AgentDetails.tsx";
 import { useAgents } from "../agents/useAgents.ts";
 import { connectorLabel } from "../core/connectors.ts";
@@ -46,6 +47,9 @@ export function Agents() {
                 <StatusChip status={status} />
               </div>
               <AgentActions agent={agent} extra={[{ label: "Open channel", onSelect: () => navigate({ name: "channel", id: agent.id }) }]} />
+              <div className="agent-row__hold">
+                <AgentHold agent={agent} />
+              </div>
               <details className="fold agent-row__details">
                 <summary>Details</summary>
                 <dl className="facts">
@@ -68,6 +72,10 @@ export function Agents() {
                         </li>
                       ))}
                     </ul>
+                  </dd>
+                  <dt>Using account</dt>
+                  <dd>
+                    <AgentAccountLine agent={agent} />
                   </dd>
                 </dl>
               </details>

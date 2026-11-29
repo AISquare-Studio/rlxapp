@@ -1,9 +1,93 @@
 /** Mock data for FakeEngine. Every person here is a placeholder. */
-import { GMAIL as GMAIL_ID, GOOGLE_CALENDAR, GOOGLE_DRIVE, LINEAR, SLACK } from "../../core/connectors.ts";
+import {
+  CHROME_DEVTOOLS,
+  CLAUDE_DOCS,
+  GMAIL as GMAIL_ID,
+  GOOGLE_CALENDAR,
+  GOOGLE_DRIVE,
+  LINEAR,
+  MEETINGS,
+  MONDAY,
+  NOTION,
+  SLACK,
+  TICKTICK,
+  type ConnectorId,
+} from "../../core/connectors.ts";
+import type { AccountScenario } from "../demo.ts";
 import type { BriefSource, Briefing } from "../runs.ts";
-import type { BoardTask, Connector, FleetAgent } from "../types.ts";
+import type { AccountConnector, BoardTask, ClaudeAccount, Connector, FleetAgent } from "../types.ts";
 
-export const MOCK_ACCOUNT = "sam.rivera@example.com";
+/** The signed-in account onboarding shows: a label, never an email. */
+export const MOCK_ACCOUNT = "slot 1 (work)";
+
+// ---- Claude accounts and their connectors (task #23) ----------------------------------------
+// The brief's measured map (connector-aware accounts, "What the hub measured"), with account
+// LABELS only: no emails, no real workspace or company names.
+
+/** The Slack workspaces the identity scenario tells apart (placeholders). */
+export const TEAM_WORKSPACE = "Team workspace";
+export const OTHER_WORKSPACE = "Other workspace";
+
+const on = (id: ConnectorId, status: AccountConnector["status"], identity?: string): AccountConnector => ({
+  id,
+  status,
+  kind: "claude.ai",
+  ...(identity ? { identity } : {}),
+});
+
+/** What slots 1–3 list: the same organisation connectors, each signed in separately. */
+function orgConnectors(slot: number): AccountConnector[] {
+  return [
+    // Slack: connected on slot 1 only; "needs authentication" on 2 and 3.
+    on(SLACK, slot === 1 ? "connected" : "needs-auth", slot === 1 ? TEAM_WORKSPACE : undefined),
+    // Gmail, Calendar and Meetings: connected on 1–3.
+    on(GMAIL_ID, "connected"),
+    on(GOOGLE_CALENDAR, "connected"),
+    on(MEETINGS, "connected"),
+    // Not in the measured list: the demo's Meetings agent reads its transcripts here, so it is
+    // connected where Calendar is.
+    on(GOOGLE_DRIVE, "connected"),
+    // Linear, monday and Notion: need authentication on all.
+    on(LINEAR, "needs-auth"),
+    on(MONDAY, "needs-auth"),
+    on(NOTION, "needs-auth"),
+  ];
+}
+
+/**
+ * The accounts in a scenario, checked at `checkedAt`. `measured`: the brief's map. `limited`:
+ * slot 1, the only account with Slack, is usage-limited until `limitedUntil`. `two-workspaces`:
+ * slot 3's Slack is connected too, to another workspace.
+ */
+export function mockAccounts(scenario: AccountScenario, checkedAt: number, limitedUntil: number): ClaudeAccount[] {
+  const slot = (n: number, note: string, headroom: number, connectors: AccountConnector[]): ClaudeAccount => ({
+    id: `slot-${n}`,
+    name: `slot ${n}`,
+    label: `slot ${n} (${note})`,
+    headroom,
+    connectors,
+    checkedAt,
+  });
+  const accounts = [
+    // chrome-devtools, a local MCP server: only slot 1's home has it.
+    slot(1, "work", 0.58, [...orgConnectors(1), { id: CHROME_DEVTOOLS, status: "connected", kind: "local" }]),
+    slot(2, "work", 0.86, orgConnectors(2)),
+    slot(3, "work", 0.71, orgConnectors(3)),
+    // Slot 4 (personal) has only Claude Docs and TickTick.
+    slot(4, "personal", 0.4, [on(CLAUDE_DOCS, "connected"), on(TICKTICK, "connected")]),
+  ];
+  if (scenario === "limited") accounts[0] = { ...(accounts[0] as ClaudeAccount), limitedUntil };
+  if (scenario === "two-workspaces") {
+    const third = accounts[2] as ClaudeAccount;
+    accounts[2] = { ...third, connectors: third.connectors.map((c) => (c.id === SLACK ? { ...c, status: "connected", identity: OTHER_WORKSPACE } : c)) };
+  }
+  return accounts;
+}
+
+/** The workspace a mock sign-in lands on: the team's, like slot 1's. */
+export function signedInIdentity(connector: ConnectorId): string | undefined {
+  return connector === SLACK ? TEAM_WORKSPACE : undefined;
+}
 
 export const CONNECTORS: Connector[] = [
   {

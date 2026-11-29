@@ -1,8 +1,14 @@
 import { useEffect, useState } from "react";
+import { AccountNotice } from "../accounts/AccountNotice.tsx";
+import { useRoute } from "../accounts/useRoute.ts";
+import { WidgetAccount } from "../accounts/WidgetAccount.tsx";
 import { useAgents } from "../agents/useAgents.ts";
 import { PriorityCard } from "../chat/Cards.tsx";
+import { canRun } from "../core/accounts.ts";
 import { LINEAR } from "../core/connectors.ts";
+import { usesAccount } from "../core/widgets.ts";
 import { useNow } from "../engine/hooks.ts";
+import { AUTO_ACCOUNT, type AccountChoice } from "../engine/types.ts";
 import { MANAGER_ID, agentStatus, scheduleLabel, wakeLabel } from "../state/agents.ts";
 import { useApp } from "../state/context.ts";
 import { NeedsYou } from "../shell/NeedsYou.tsx";
@@ -58,6 +64,7 @@ function StartOfDay() {
   const now = useNow(30_000);
   const agent = agents.find((a) => a.role === "briefing");
   const briefing = state.briefing;
+  const r = useRoute(agent?.connectors ?? [], agent?.account ?? AUTO_ACCOUNT);
   if (!agent) {
     return (
       <section className="briefing briefing--empty" aria-label="Start of day">
@@ -105,6 +112,7 @@ function StartOfDay() {
           />
         </div>
       </div>
+      {agent.state !== "paused" && !canRun(r) ? <AccountNotice r={r} subject={agent.name} /> : null}
       {briefing ? <PriorityCard card={briefing.card} /> : <p className="muted empty-quiet">Nothing yet. It fills in after its next run.</p>}
     </section>
   );
@@ -120,13 +128,14 @@ export function Home() {
     platform.setWidgetsCovered(covered);
   }, [platform, covered]);
   const [picker, setPicker] = useState(false);
-  const [asking, setAsking] = useState(false);
+  /** The Ask flow is open, making a widget on this account. */
+  const [asking, setAsking] = useState<AccountChoice | null>(null);
   const [settingsFor, setSettingsFor] = useState<string | null>(null);
 
   const add = (type: WidgetType, connector?: string) => {
     if (type === "ask") {
       setPicker(false);
-      setAsking(true);
+      setAsking(AUTO_ACCOUNT);
       return;
     }
     widgetCounter += 1;
@@ -161,7 +170,8 @@ export function Home() {
         {widgets.map((widget, index) => {
           const title = titleOf(widget, agentName);
           const settingsOpen = settingsFor === widget.id;
-          const hasSettings = widget.type === "slack" || widget.type === "gmail";
+          // Every widget that runs anything has settings: at least its "Using account".
+          const hasSettings = usesAccount(widget);
           const move = (to: number) => void core.moveWidget(widget.id, to);
           return (
             <WidgetCard
@@ -188,6 +198,7 @@ export function Home() {
                 ) : null
               }
             >
+              <WidgetAccount widget={widget} title={title} settingsOpen={settingsOpen}>
               {widget.type === "slack" ? <SlackDigestWidget widget={widget} settingsOpen={settingsOpen} /> : null}
               {widget.type === "gmail" ? <GmailWidget widget={widget} settingsOpen={settingsOpen} /> : null}
               {widget.type === "clock" ? <ClockWidget /> : null}
@@ -198,11 +209,12 @@ export function Home() {
               {widget.type === "ask" ? (
                 <div className="ask-card">
                   <p>Describe a widget and {agentName} builds it, previews it, and adds it when you say so.</p>
-                  <button type="button" className="button button--primary" onClick={() => setAsking(true)}>
+                  <button type="button" className="button button--primary" onClick={() => setAsking(widget.account ?? AUTO_ACCOUNT)}>
                     <Icon name="sparkle" size={16} /> Ask {agentName} to make a widget
                   </button>
                 </div>
               ) : null}
+              </WidgetAccount>
             </WidgetCard>
           );
         })}
@@ -225,11 +237,12 @@ export function Home() {
 
       {asking ? (
         <AskAgentFlow
-          onClose={() => setAsking(false)}
+          account={asking}
+          onClose={() => setAsking(null)}
           onAdd={(title, html) => {
             widgetCounter += 1;
             void core.addWidget({ id: `w-agent-${Date.now().toString(36)}-${widgetCounter}`, type: "agent", title, html });
-            setAsking(false);
+            setAsking(null);
             toast(`${agentName} added “${title}”`, "success");
           }}
         />
