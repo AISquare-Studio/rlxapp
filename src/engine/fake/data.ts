@@ -2,9 +2,11 @@
 import {
   CHROME_DEVTOOLS,
   CLAUDE_DOCS,
+  GITHUB,
   GMAIL as GMAIL_ID,
   GOOGLE_CALENDAR,
   GOOGLE_DRIVE,
+  HUBSPOT,
   LINEAR,
   MEETINGS,
   MONDAY,
@@ -16,6 +18,10 @@ import {
 import type { AccountScenario } from "../demo.ts";
 import type { BriefSource, Briefing } from "../runs.ts";
 import type { AccountConnector, BoardTask, ClaudeAccount, Connector, FleetAgent } from "../types.ts";
+import { TOOLS } from "../../core/widgetExamples.ts";
+import type { Feed, GmailDashboard } from "../../core/feeds.ts";
+
+export type { Feed, FeedItem, GmailDashboard, MailItem } from "../../core/feeds.ts";
 
 /** The signed-in account onboarding shows: a label, never an email. */
 export const MOCK_ACCOUNT = "slot 1 (work)";
@@ -114,6 +120,7 @@ export const CONNECTORS: Connector[] = [
     status: "connected",
     tools: [
       { name: "mcp__claude_ai_Linear__list_issues", access: "read" },
+      { name: TOOLS.cycle, access: "read" },
       { name: "mcp__claude_ai_Linear__update_issue", access: "unknown" },
     ],
   },
@@ -122,29 +129,31 @@ export const CONNECTORS: Connector[] = [
     status: "needs-auth",
     tools: [{ name: "mcp__claude_ai_Google_Calendar__list_events", access: "read" }],
   },
+  {
+    id: GITHUB,
+    status: "connected",
+    tools: [
+      { name: TOOLS.pulls, access: "read" },
+      { name: TOOLS.deployments, access: "read" },
+      { name: TOOLS.release, access: "read" },
+      { name: "mcp__claude_ai_GitHub__merge_pull_request", access: "write" },
+    ],
+  },
+  {
+    id: HUBSPOT,
+    status: "connected",
+    tools: [
+      { name: TOOLS.deals, access: "read" },
+      { name: TOOLS.contacts, access: "read" },
+      { name: "mcp__claude_ai_HubSpot__update_deal", access: "write" },
+    ],
+  },
+  {
+    id: GOOGLE_DRIVE,
+    status: "connected",
+    tools: [{ name: TOOLS.file, access: "read" }],
+  },
 ];
-
-export interface FeedItem {
-  id: string;
-  title: string;
-  subtitle?: string;
-  time?: string;
-  url?: string;
-  needsYou: boolean;
-  why?: string;
-}
-
-/** The Feed schema every connector widget renders (architecture §5.5). */
-export interface Feed {
-  summary: string;
-  items: FeedItem[];
-  /**
-   * What the refresh cost: each interval fetches with no model turn, and Claude reviews only new
-   * items (architecture follow-up 14). `reviewed` is how many new items Claude looked at; 0 means
-   * nothing new, so no model turn and no Claude usage.
-   */
-  reviewed?: number;
-}
 
 export const SLACK_DIGEST: Feed = {
   summary: "3 things need you across 2 DMs and #launch; 14 other messages summarized.",
@@ -192,22 +201,6 @@ export const SLACK_DIGEST: Feed = {
     },
   ],
 };
-
-export interface MailItem {
-  id: string;
-  from: string;
-  subject: string;
-  snippet: string;
-  time: string;
-}
-
-export interface GmailDashboard {
-  needsReply: MailItem[];
-  importantUnread: MailItem[];
-  keySenders: { sender: string; latest: MailItem | null }[];
-  digest: { summary: string; drafts: { id: string; to: string; subject: string; body: string }[] };
-  meetings: { id: string; time: string; title: string; with: string }[];
-}
 
 export const GMAIL: GmailDashboard = {
   needsReply: [

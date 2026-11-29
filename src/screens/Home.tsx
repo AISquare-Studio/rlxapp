@@ -18,7 +18,9 @@ import { useOverlayCount } from "../ui/overlays.ts";
 import type { WidgetInstance, WidgetType } from "../state/model.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
-import { AgentWidget, AskAgentFlow } from "../widgets/AgentWidget.tsx";
+import { AgentWidget } from "../widgets/AgentWidget.tsx";
+import { AskWidgetFlow } from "../widgets/AskWidgetFlow.tsx";
+import { DeclarativeWidget } from "../widgets/declarative/DeclarativeWidget.tsx";
 import { GenericConnectorWidget, GmailWidget, SlackDigestWidget } from "../widgets/ConnectorWidgets.tsx";
 import { genericManifest } from "../widgets/manifest.ts";
 import { ClockWidget, PomodoroWidget, TimerWidget } from "../widgets/TimeWidgets.tsx";
@@ -50,8 +52,10 @@ function titleOf(widget: WidgetInstance, agentName: string): string {
       return "Pomodoro";
     case "generic":
       return genericManifest(widget.connector ?? LINEAR).title;
+    case "declarative":
+      return widget.spec?.title ?? "Widget";
     case "agent":
-      return widget.title ?? "Agent-made widget";
+      return widget.title ?? "Custom HTML widget";
     case "ask":
       return `Ask ${agentName}`;
   }
@@ -192,6 +196,8 @@ export function Home() {
               index={index}
               count={widgets.length}
               tall={widget.type === "slack"}
+              icon={widget.type === "declarative" ? widget.spec?.icon : undefined}
+              badge={widget.type === "agent" ? "Custom HTML" : undefined}
               onMove={move}
               onRemove={() => void core.removeWidget(widget.id)}
               onDropWidget={(dragged) => void core.moveWidget(dragged, index)}
@@ -213,13 +219,14 @@ export function Home() {
               {widget.type === "slack" ? <SlackDigestWidget widget={widget} settingsOpen={settingsOpen} /> : null}
               {widget.type === "gmail" ? <GmailWidget widget={widget} settingsOpen={settingsOpen} /> : null}
               {widget.type === "clock" ? <ClockWidget /> : null}
-              {widget.type === "timer" ? <TimerWidget /> : null}
-              {widget.type === "pomodoro" ? <PomodoroWidget /> : null}
+              {widget.type === "timer" ? <TimerWidget widget={widget} /> : null}
+              {widget.type === "pomodoro" ? <PomodoroWidget widget={widget} /> : null}
               {widget.type === "generic" ? <GenericConnectorWidget widget={widget} manifest={genericManifest(widget.connector ?? LINEAR)} /> : null}
+              {widget.type === "declarative" ? <DeclarativeWidget widget={widget} /> : null}
               {widget.type === "agent" ? <AgentWidget widget={{ ...widget, title }} /> : null}
               {widget.type === "ask" ? (
                 <div className="ask-card">
-                  <p>Describe a widget and {agentName} builds it, previews it, and adds it when you say so.</p>
+                  <p>Describe a widget. {agentName} describes it, rlx draws it, and it's added when you say so.</p>
                   <button type="button" className="button button--primary" onClick={() => setAsking(widget.account ?? AUTO_ACCOUNT)}>
                     <Icon name="sparkle" size={16} /> Ask {agentName} to make a widget
                   </button>
@@ -247,12 +254,9 @@ export function Home() {
       ) : null}
 
       {asking ? (
-        <AskAgentFlow
-          account={asking}
+        <AskWidgetFlow
           onClose={() => setAsking(null)}
-          onAdd={(title, html) => {
-            widgetCounter += 1;
-            void core.addWidget({ id: `w-agent-${Date.now().toString(36)}-${widgetCounter}`, type: "agent", title, html });
+          onAdded={(title) => {
             setAsking(null);
             toast(`${agentName} added “${title}”`, "success");
           }}

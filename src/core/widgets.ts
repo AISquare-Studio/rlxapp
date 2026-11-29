@@ -5,9 +5,10 @@
  */
 import type { Agent } from "../state/agents.ts";
 import type { Settings, WidgetInstance } from "../state/model.ts";
-import { AUTO_ACCOUNT, type AccountChoice, type Mount, type RunKind } from "../engine/types.ts";
+import { AUTO_ACCOUNT, type AccountChoice, type Mount, type PinnedCall, type RunKind } from "../engine/types.ts";
 import { genericManifest } from "../widgets/manifest.ts";
-import { GMAIL, LINEAR, SLACK, type ConnectorId } from "./connectors.ts";
+import { GMAIL, LINEAR, SLACK, connectorLabel, type ConnectorId } from "./connectors.ts";
+import { validateSpec, type WidgetSpec } from "./widgetSpec.ts";
 
 export interface DataJob {
   kind: RunKind;
@@ -18,6 +19,10 @@ export interface DataJob {
   /** The agent whose silent run this is: its outcome is recorded on that agent. */
   agentId?: string;
   account: AccountChoice;
+  /** A declarative widget's connector read: one pinned call, no model turn (§8.2, ask H). */
+  call?: PinnedCall;
+  /** A declarative widget that shows an agent's output: read that agent's latest run, run nothing. */
+  fromAgent?: string;
 }
 
 /** The connectors a data job's runs mount: what Auto routes on. */
@@ -35,12 +40,17 @@ export function widgetConnector(widget: WidgetInstance): ConnectorId | undefined
   if (widget.type === "slack") return SLACK;
   if (widget.type === "gmail") return GMAIL;
   if (widget.type === "generic") return widget.connector ?? LINEAR;
+  if (widget.type === "declarative" && widget.spec?.source.kind === "connector") return widget.spec.source.connector;
   return undefined;
 }
 
-/** The agent a widget belongs to: its own link, else the agent that outputs to a widget from the same connector. */
+/**
+ * The agent a widget belongs to: its own link, else the agent that outputs to a widget from the
+ * same connector. A declarative widget is its own data job, never another agent's silent run.
+ */
 export function linkedAgent(widget: WidgetInstance, agents: Agent[]): string | undefined {
   if (widget.agentId) return widget.agentId;
+  if (widget.type === "declarative") return undefined;
   const connector = widgetConnector(widget);
   if (!connector) return undefined;
   return agents.find((a) => a.outputs.includes("widget") && a.connectors.includes(connector))?.id;
@@ -70,9 +80,27 @@ export function dataJob(widget: WidgetInstance, settings: Pick<Settings, "ownerN
     }
     case "agent":
       return { ...common, prompt: "Count open pull requests per repository, and how many are in review", mount: { kind: "no_tools" }, everyMin: 15 };
+    case "declarative": {
+      // Only a spec that passes the validator ever runs: stored data could have been changed.
+      const checked = validateSpec(widget.spec);
+      return checked.ok ? specJob(checked.spec, widget.account) : null;
+    }
     default:
       return null;
   }
+}
+
+/** A spec's data job: its pinned read, or its agent's latest output, on the spec's interval. */
+export function specJob(spec: WidgetSpec, account?: AccountChoice): DataJob {
+  const common = { kind: "widget_refresh" as const, everyMin: spec.refresh.everyMin, account: spec.account ?? account ?? AUTO_ACCOUNT };
+  if (spec.source.kind === "agent") return { ...common, prompt: `${spec.title}: the latest output of ${spec.source.agentId}`, mount: { kind: "no_tools" }, fromAgent: spec.source.agentId };
+  const { connector, tool, input } = spec.source;
+  return {
+    ...common,
+    prompt: `${spec.title}: one pinned read of ${connectorLabel(connector)}`,
+    mount: { kind: "connectors", connectors: [connector] },
+    call: { tool, input },
+  };
 }
 
 /** What a refresh cost, from a Feed's `reviewed` count: the outcome recorded on its agent. */

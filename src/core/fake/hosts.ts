@@ -5,6 +5,7 @@
  * so switching back finds its runs. Only the composition root (and tests) use it.
  */
 import { FakeEngine, type FakeEngineOptions } from "../../engine/fake/FakeEngine.ts";
+import type { WidgetPolicy } from "../../platform/widgetHost.ts";
 import type { Settings } from "../../state/model.ts";
 import type { DeviceStorage, DeviceStore } from "../device.ts";
 import type { HostStore } from "../host.ts";
@@ -20,6 +21,8 @@ export interface FakeHostsOptions {
   /** Seeds the local host's settings (the preview's browser checks). */
   seed?: Partial<Settings>;
   engine?: FakeEngineOptions;
+  /** This device's widget policy (the platform reads the core's): one device, whichever host. */
+  widgetPolicy?: () => Promise<WidgetPolicy>;
   /** A host's store; the preview's browser storage by default. */
   store?: (target: SessionTarget) => HostStore;
 }
@@ -29,7 +32,7 @@ export function fakeHostKey(target: SessionTarget): string {
   return target.kind === "local" ? FAKE_HOST_STORAGE_KEY : `${FAKE_HOST_STORAGE_KEY}:${targetKey(target)}`;
 }
 
-export function fakeHosts({ storage, device, ssh, seed, engine: engineOptions, store }: FakeHostsOptions): (target: SessionTarget) => HostServices {
+export function fakeHosts({ storage, device, ssh, seed, engine: engineOptions, widgetPolicy, store }: FakeHostsOptions): (target: SessionTarget) => HostServices {
   const engines = new Map<string, FakeEngine>();
   const stores = new Map<string, HostStore>();
   const storeFor =
@@ -50,7 +53,7 @@ export function fakeHosts({ storage, device, ssh, seed, engine: engineOptions, s
     }
     // A host's own settings apply when its store is new (first connect from this browser).
     const settings = target.kind === "local" ? seed : first && !host.load() ? ssh.host(target.host).settings : undefined;
-    const core = new FakeCore({ engine, device, host, settings });
+    const core = new FakeCore({ engine, device, host, settings, widgetPolicy });
     return { core, engine, developer: engine, demo: engine };
   };
 }

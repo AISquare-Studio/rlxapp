@@ -1,15 +1,16 @@
+/**
+ * Custom HTML widgets: agent-written HTML, an advanced opt-in (Settings › Widgets). They render
+ * only while the owner has turned Custom HTML widgets on and the core's policy lets this device
+ * run them: in the sandboxed widgets webview in the app, inline in a sandboxed iframe in the
+ * browser preview. Declarative widgets (./declarative/) are the default and never come here.
+ */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AGENT_WIDGET_HTML } from "../engine/fake/data.ts";
-import { AccountNotice } from "../accounts/AccountNotice.tsx";
-import { useRoute } from "../accounts/useRoute.ts";
-import { canRun } from "../core/accounts.ts";
+import { customHtmlOn, customHtmlStatus } from "../core/customHtml.ts";
 import { useWidgetData } from "../engine/hooks.ts";
-import type { AccountChoice } from "../engine/types.ts";
 import type { WidgetSource } from "../platform/index.ts";
 import type { WidgetBounds } from "../platform/widgetHost.ts";
 import { useApp } from "../state/context.ts";
 import type { WidgetInstance } from "../state/model.ts";
-import { Modal } from "../ui/Modal.tsx";
 import { tokensFor } from "../theme/tokensFor.ts";
 import { withColorScheme } from "./colorScheme.ts";
 import { useOsDark } from "../theme/useOsDark.ts";
@@ -92,11 +93,11 @@ export function AgentFrame({ id, version, title, html, data }: AgentFrameProps) 
   if ("off" in source)
     return (
       <div className="agent-widget-off" data-testid="agent-widget-off">
-        <p className="muted">Agent-made widgets are off here for now.</p>
+        <p className="muted">Custom HTML widgets are off here for now.</p>
         <details className="fold">
           <summary>Why</summary>
           <p className="muted" data-testid="agent-widget-off-reason">
-            Agent-made widgets are {source.off}.
+            Custom HTML widgets are {source.off}.
           </p>
         </details>
       </div>
@@ -173,80 +174,37 @@ function HostedFrame({ id, version, title, data }: { id: string; version: number
   return <div className="agent-host-slot" ref={slot} data-testid="agent-widget-host-slot" aria-label={title} role="region" />;
 }
 
-/** An agent-made widget (the built-in example: open pull requests per repository), fed by the core's data job. */
-export function AgentWidget({ widget }: { widget: WidgetInstance }) {
+/** A Custom HTML widget's frame, fed by the core's data job. */
+function HtmlWidget({ widget, html }: { widget: WidgetInstance; html: string }) {
   const { data } = useWidgetData<unknown>(widget);
-  return <AgentFrame id={widget.id} version={1} title={widget.title ?? "Agent-made widget"} html={widget.html ?? AGENT_WIDGET_HTML} data={data ?? []} />;
+  return <AgentFrame id={widget.id} version={1} title={widget.title ?? "Custom HTML widget"} html={html} data={data ?? []} />;
 }
 
 /**
- * "Ask <Agent> to make a widget": a widget_author run through the core, on the account it was
- * asked from (the Ask widget's "Using account"), then a preview, then Add.
+ * A Custom HTML widget's tile. While Custom HTML widgets are off, or this device can't run them,
+ * it says so calmly, with the reason behind a fold: no frame, no widgets webview, no data job.
  */
-export function AskAgentFlow({ account, onClose, onAdd }: { account: AccountChoice; onClose: () => void; onAdd: (title: string, html: string) => void }) {
-  const { core, state } = useApp();
-  const [prompt, setPrompt] = useState("A widget with my open pull requests");
-  const [phase, setPhase] = useState<"ask" | "building" | "preview" | "failed">("ask");
-  const [result, setResult] = useState<{ title: string; html: string } | null>(null);
-  const agent = state.settings.agentName;
-  // Making a widget mounts no connectors: only the account it was asked from matters.
-  const r = useRoute([], account);
-  const held = !canRun(r);
-
-  const build = async () => {
-    setPhase("building");
-    try {
-      setResult(await core.authorWidget(prompt, account));
-      setPhase("preview");
-    } catch {
-      // A held account shows its notice above; an engine's own failure reason isn't for people.
-      setPhase("failed");
-    }
-  };
-
+export function AgentWidget({ widget }: { widget: WidgetInstance }) {
+  const { state } = useApp();
+  const setting = state.service?.customHtml;
+  if (customHtmlOn(state.widgetPolicy, setting) && widget.html) return <HtmlWidget widget={widget} html={widget.html} />;
+  const status = customHtmlStatus(state.widgetPolicy, setting);
+  const reason = !widget.html
+    ? "It has no HTML."
+    : status.kind === "unavailable"
+      ? status.reason
+      : status.kind === "needs-confirm"
+        ? "Custom HTML widgets need you to confirm a warning in Settings › Widgets first."
+        : "Custom HTML widgets are off. Turn them on in Settings › Widgets.";
   return (
-    <Modal
-      title={`Ask ${agent} to make a widget`}
-      onClose={onClose}
-      footer={
-        phase === "preview" && result ? (
-          <>
-            <button type="button" className="button" onClick={() => setPhase("ask")}>
-              Change request
-            </button>
-            <button type="button" className="button button--primary" onClick={() => onAdd(result.title, result.html)}>
-              Add to Home
-            </button>
-          </>
-        ) : (
-          <button type="button" className="button button--primary" disabled={phase === "building" || !prompt.trim() || held} onClick={() => void build()}>
-            {phase === "building" ? `${agent} is building…` : "Make it"}
-          </button>
-        )
-      }
-    >
-      {phase === "preview" && result ? (
-        <div className="preview">
-          <p className="muted">Preview with one dry-run refresh. It renders in a sandbox with no network or app access.</p>
-          <div className="preview__frame">
-            <AgentWidget widget={{ id: "preview", type: "agent", title: result.title, html: result.html }} />
-          </div>
-        </div>
-      ) : (
-        <>
-        {held ? <AccountNotice r={r} subject="the new widget" /> : null}
-        {phase === "failed" && !held ? <p className="muted">That didn't work. Try again, or describe it differently.</p> : null}
-        <label className="field">
-          <span>What should it show?</span>
-          <textarea rows={3} value={prompt} onChange={(e) => setPrompt(e.target.value)} disabled={phase === "building"} />
-        </label>
-        </>
-      )}
-      {phase === "building" ? (
-        <div className="progress" role="progressbar" aria-label="Building the widget">
-          <div className="progress__bar" />
-        </div>
-      ) : null}
-    </Modal>
+    <div className="agent-widget-off" data-testid="agent-widget-off">
+      <p className="muted">Custom HTML widgets are off here.</p>
+      <details className="fold">
+        <summary>Why</summary>
+        <p className="muted" data-testid="agent-widget-off-reason">
+          {reason}
+        </p>
+      </details>
+    </div>
   );
 }

@@ -1,0 +1,423 @@
+/**
+ * "Ask <Agent> to make a widget": the agent describes a widget (a spec), the core validates it
+ * and dry-runs one refresh, and the owner sees a calm preview, then Add, Edit or Discard. Edit
+ * has the simple fields (title, layout, how often, source, quiet or notify); Developer mode adds
+ * the spec's JSON. A Custom HTML alternative shows only while Custom HTML widgets are on and
+ * available on this device, labelled as such.
+ */
+import { useEffect, useMemo, useState } from "react";
+import { connectorLabel } from "../core/connectors.ts";
+import type { WidgetProposal, WidgetSource } from "../core/types.ts";
+import {
+  LAYOUT_KINDS,
+  LAYOUT_LABELS,
+  REFRESH_CHOICES,
+  WidgetSpecError,
+  parseSpec,
+  validateSpec,
+  type LayoutKind,
+  type SpecError,
+  type WidgetSpec,
+} from "../core/widgetSpec.ts";
+import { useApp } from "../state/context.ts";
+import { Icon } from "../ui/Icon.tsx";
+import { Modal } from "../ui/Modal.tsx";
+import { AgentWidget } from "./AgentWidget.tsx";
+import { DeclarativeBody } from "./declarative/DeclarativeWidget.tsx";
+import { inferLayout } from "./declarative/infer.ts";
+
+let addCounter = 0;
+
+function everyLabel(min: number): string {
+  if (min === 1440) return "Once a day";
+  if (min % 60 === 0) return `Every ${min / 60} h`;
+  return `Every ${min} min`;
+}
+
+/** A tool's short name: "list_issues" for "mcp__claude_ai_Linear__list_issues". */
+function toolLabel(tool: string): string {
+  return (tool.split("__").at(-1) ?? tool).replace(/_/g, " ");
+}
+
+function errorsOf(error: unknown): SpecError[] {
+  return error instanceof WidgetSpecError ? error.errors : [{ path: "widget", message: error instanceof Error ? error.message : String(error) }];
+}
+
+function ErrorList({ errors }: { errors: SpecError[] }) {
+  return (
+    <ul className="muted decl-errors" data-testid="spec-errors">
+      {errors.map((e) => (
+        <li key={`${e.path}:${e.message}`}>
+          <code>{e.path}</code> {e.message}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** The preview card: the widget as it will look on Home, with a one-line description. */
+function PreviewCard({ spec, sample, html, agentName }: { spec: WidgetSpec; sample: unknown; html?: string; agentName: string }) {
+  const source = spec.source.kind === "connector" ? connectorLabel(spec.source.connector) : `${agentName}'s agent output`;
+  return (
+    <section className="decl-preview" aria-label={`Preview: ${spec.title}`} data-testid="widget-preview">
+      <header className="decl-preview__head">
+        <h3 className="widget__title">{spec.title}</h3>
+        {html ? <span className="mode-chip">Custom HTML</span> : null}
+      </header>
+      <div className="decl-preview__body">
+        {html ? <AgentWidget widget={{ id: "preview", type: "agent", title: spec.title, html }} /> : <DeclarativeBody spec={spec} data={sample} />}
+      </div>
+      <p className="muted decl-preview__line reveal-host" tabIndex={0}>
+        {html ? "Agent-written HTML, in a sandbox with no network." : `Drawn by rlx from ${source}.`}
+        <span className="reveal">
+          {" "}
+          {everyLabel(spec.refresh.everyMin).toLowerCase()} · {spec.mode === "loud" ? "notifies you when something changes" : "quiet"}
+          {html ? "" : " · no Claude usage per refresh"}
+        </span>
+      </p>
+    </section>
+  );
+}
+
+function EditForm({
+  spec,
+  sample,
+  sources,
+  onChange,
+}: {
+  spec: WidgetSpec;
+  sample: unknown;
+  sources: WidgetSource[];
+  onChange: (next: WidgetSpec) => void;
+}) {
+  const { state } = useApp();
+  const [note, setNote] = useState<string | null>(null);
+  const [json, setJson] = useState(() => JSON.stringify(spec, null, 2));
+  const [jsonErrors, setJsonErrors] = useState<SpecError[] | null>(null);
+  const agentName = state.agents.find((a) => spec.source.kind === "agent" && a.id === spec.source.agentId)?.name;
+  const source = spec.source;
+  const tools = source.kind === "connector" ? (sources.find((s) => s.connector === source.connector)?.tools ?? []) : [];
+
+  useEffect(() => setJson(JSON.stringify(spec, null, 2)), [spec]);
+
+  const setLayout = (kind: LayoutKind) => {
+    if (kind === spec.layout.kind) return;
+    const layout = inferLayout(kind, sample);
+    if (!layout) {
+      setNote(`This data can't be shown as ${LAYOUT_LABELS[kind].toLowerCase()}.`);
+      return;
+    }
+    setNote(null);
+    onChange({ ...spec, layout });
+  };
+
+  return (
+    <div className="decl-edit" data-testid="widget-edit">
+      <label className="field">
+        <span>Title</span>
+        <input value={spec.title} maxLength={80} onChange={(e) => onChange({ ...spec, title: e.target.value })} />
+      </label>
+      <label className="field">
+        <span>Layout</span>
+        <select aria-label="Layout" value={spec.layout.kind} onChange={(e) => setLayout(e.target.value as LayoutKind)}>
+          {LAYOUT_KINDS.map((kind) => (
+            <option key={kind} value={kind}>
+              {LAYOUT_LABELS[kind]}
+            </option>
+          ))}
+        </select>
+        {note ? (
+          <span className="muted" role="status">
+            {note}
+          </span>
+        ) : null}
+      </label>
+      <label className="field">
+        <span>How often</span>
+        <select aria-label="How often" value={spec.refresh.everyMin} onChange={(e) => onChange({ ...spec, refresh: { everyMin: Number(e.target.value) } })}>
+          {[...new Set([...REFRESH_CHOICES, spec.refresh.everyMin])]
+            .sort((a, b) => a - b)
+            .map((min) => (
+              <option key={min} value={min}>
+                {everyLabel(min)}
+              </option>
+            ))}
+        </select>
+      </label>
+      {source.kind === "connector" ? (
+        <div className="decl-edit__source">
+          <label className="field">
+            <span>Source</span>
+            <select
+              aria-label="Source"
+              value={source.connector}
+              onChange={(e) => {
+                const next = sources.find((s) => s.connector === e.target.value);
+                if (next?.tools[0]) onChange({ ...spec, source: { ...source, connector: next.connector, tool: next.tools[0] } });
+              }}
+            >
+              {[...new Set([source.connector, ...sources.map((s) => s.connector)])].map((connector) => (
+                <option key={connector} value={connector}>
+                  {connectorLabel(connector)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>Reads</span>
+            <select aria-label="Read tool" value={source.tool} onChange={(e) => onChange({ ...spec, source: { ...source, tool: e.target.value } })}>
+              {[...new Set([source.tool, ...tools])].map((tool) => (
+                <option key={tool} value={tool}>
+                  {toolLabel(tool)}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      ) : (
+        <p className="field">
+          <span>Source</span>
+          <span className="muted">The output of {agentName ?? "an agent"}'s latest run</span>
+        </p>
+      )}
+      <fieldset className="field-group">
+        <legend>When it changes</legend>
+        <div className="segmented">
+          {(
+            [
+              ["silent", "Stay quiet"],
+              ["loud", "Notify me"],
+            ] as const
+          ).map(([mode, label]) => (
+            <label key={mode} className={`segmented__option${spec.mode === mode ? " is-active" : ""}`}>
+              <input type="radio" name="decl-mode" checked={spec.mode === mode} onChange={() => onChange({ ...spec, mode })} />
+              {label}
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      {state.settings.devMode ? (
+        <details className="fold" data-testid="spec-json">
+          <summary>JSON (Developer mode)</summary>
+          <textarea className="decl-json" aria-label="Widget spec JSON" rows={12} spellCheck={false} value={json} onChange={(e) => setJson(e.target.value)} />
+          {jsonErrors ? <ErrorList errors={jsonErrors} /> : null}
+          <button
+            type="button"
+            className="button button--sm"
+            onClick={() => {
+              const result = parseSpec(json);
+              if (!result.ok) {
+                setJsonErrors(result.errors);
+                return;
+              }
+              setJsonErrors(null);
+              onChange(result.spec);
+            }}
+          >
+            Apply JSON
+          </button>
+        </details>
+      ) : null}
+    </div>
+  );
+}
+
+type Phase = "ask" | "building" | "preview" | "edit" | "failed";
+
+export function AskWidgetFlow({ onClose, onAdded }: { onClose: () => void; onAdded: (title: string) => void }) {
+  const { core, state } = useApp();
+  const agent = state.settings.agentName;
+  const [request, setRequest] = useState("A widget with my open pull requests");
+  const [phase, setPhase] = useState<Phase>("ask");
+  const [proposal, setProposal] = useState<WidgetProposal | null>(null);
+  const [spec, setSpec] = useState<WidgetSpec | null>(null);
+  const [draft, setDraft] = useState<WidgetSpec | null>(null);
+  const [sample, setSample] = useState<unknown>(null);
+  const [useHtml, setUseHtml] = useState(false);
+  const [errors, setErrors] = useState<SpecError[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [sources, setSources] = useState<WidgetSource[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    core
+      .widgetSources()
+      .then((next) => active && setSources(next))
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [core]);
+
+  const build = () => {
+    setPhase("building");
+    setErrors(null);
+    core
+      .proposeWidget(request)
+      .then((next) => {
+        setProposal(next);
+        setSpec(next.spec);
+        setSample(next.sample);
+        setUseHtml(false);
+        setPhase("preview");
+      })
+      .catch((error: unknown) => {
+        setErrors(errorsOf(error));
+        setPhase("failed");
+      });
+  };
+
+  const draftCheck = useMemo(() => (draft ? validateSpec(draft) : null), [draft]);
+
+  const saveEdit = () => {
+    if (!draft || !spec || !draftCheck?.ok) return;
+    const next = draftCheck.spec;
+    const sameSource = JSON.stringify(next.source) === JSON.stringify(spec.source);
+    setBusy(true);
+    const done = (data: unknown) => {
+      setSpec(next);
+      setSample(data);
+      setDraft(null);
+      setBusy(false);
+      setPhase("preview");
+    };
+    if (sameSource) done(sample);
+    else
+      core
+        .previewWidget(next)
+        .then(done)
+        .catch((error: unknown) => {
+          setErrors(errorsOf(error));
+          setBusy(false);
+        });
+  };
+
+  const add = () => {
+    if (!spec) return;
+    addCounter += 1;
+    const id = `w-${useHtml ? "html" : "decl"}-${Date.now().toString(36)}-${addCounter}`;
+    const widget = useHtml && proposal?.html ? { id, type: "agent" as const, title: spec.title, html: proposal.html } : { id, type: "declarative" as const, spec };
+    setBusy(true);
+    core
+      .addWidget(widget)
+      .then(() => onAdded(spec.title))
+      .catch((error: unknown) => {
+        setErrors(errorsOf(error));
+        setBusy(false);
+      });
+  };
+
+  const discard = () => {
+    setProposal(null);
+    setSpec(null);
+    setDraft(null);
+    setErrors(null);
+    setPhase("ask");
+  };
+
+  let footer;
+  if (phase === "preview" && spec) {
+    footer = (
+      <>
+        <button type="button" className="button" onClick={discard}>
+          Discard
+        </button>
+        {useHtml ? null : (
+          <button
+            type="button"
+            className="button"
+            onClick={() => {
+              setDraft(spec);
+              setErrors(null);
+              setPhase("edit");
+            }}
+          >
+            Edit
+          </button>
+        )}
+        <button type="button" className="button button--primary" disabled={busy} onClick={add}>
+          Add to Home
+        </button>
+      </>
+    );
+  } else if (phase === "edit") {
+    footer = (
+      <>
+        <button
+          type="button"
+          className="button"
+          onClick={() => {
+            setDraft(null);
+            setErrors(null);
+            setPhase("preview");
+          }}
+        >
+          Cancel
+        </button>
+        <button type="button" className="button button--primary" disabled={busy || !draftCheck?.ok} onClick={saveEdit}>
+          Save changes
+        </button>
+      </>
+    );
+  } else {
+    footer = (
+      <button type="button" className="button button--primary" disabled={phase === "building" || !request.trim()} onClick={build}>
+        {phase === "building" ? `${agent} is describing it…` : phase === "failed" ? "Try again" : "Make it"}
+      </button>
+    );
+  }
+
+  return (
+    <Modal title={`Ask ${agent} to make a widget`} onClose={onClose} footer={footer}>
+      {phase === "preview" && spec ? (
+        <div className="decl-flow">
+          {proposal?.html ? (
+            <fieldset className="field-group">
+              <legend className="visually-hidden">Widget kind</legend>
+              <div className="segmented">
+                <label className={`segmented__option${useHtml ? "" : " is-active"}`}>
+                  <input type="radio" name="widget-kind" checked={!useHtml} onChange={() => setUseHtml(false)} />
+                  Drawn by rlx
+                </label>
+                <label className={`segmented__option${useHtml ? " is-active" : ""}`}>
+                  <input type="radio" name="widget-kind" checked={useHtml} onChange={() => setUseHtml(true)} />
+                  Custom HTML
+                </label>
+              </div>
+            </fieldset>
+          ) : null}
+          <PreviewCard spec={spec} sample={sample} html={useHtml ? proposal?.html : undefined} agentName={agent} />
+          {errors ? <ErrorList errors={errors} /> : null}
+        </div>
+      ) : phase === "edit" && draft ? (
+        <div className="decl-flow">
+          <EditForm spec={draft} sample={sample} sources={sources} onChange={setDraft} />
+          {draftCheck && !draftCheck.ok ? <ErrorList errors={draftCheck.errors} /> : null}
+          {errors ? <ErrorList errors={errors} /> : null}
+          <PreviewCard spec={draftCheck?.ok ? draftCheck.spec : (spec ?? draft)} sample={sample} agentName={agent} />
+        </div>
+      ) : (
+        <div className="decl-flow">
+          <label className="field">
+            <span>What should it show?</span>
+            <textarea rows={3} value={request} onChange={(e) => setRequest(e.target.value)} disabled={phase === "building"} />
+          </label>
+          <p className="muted decl-flow__hint">
+            <Icon name="sparkle" size={14} /> {agent} describes it; rlx draws it. No code runs.
+          </p>
+          {phase === "failed" ? (
+            <div role="alert" className="decl-failed">
+              <p>{agent} couldn't make that widget. Try asking another way.</p>
+              {state.settings.devMode && errors ? <ErrorList errors={errors} /> : null}
+            </div>
+          ) : null}
+          {phase === "building" ? (
+            <div className="progress" role="progressbar" aria-label="Making the widget">
+              <div className="progress__bar" />
+            </div>
+          ) : null}
+        </div>
+      )}
+    </Modal>
+  );
+}

@@ -44,9 +44,10 @@ import {
   mockAccounts,
   signedInIdentity,
 } from "./data.ts";
-import { wantsBriefing } from "../runs.ts";
+import { offersHtml, wantsBriefing } from "../runs.ts";
 import type { PendingItem } from "../../core/pending.ts";
 import { FakePending, seedPending } from "./pending.ts";
+import { PIPELINE_NOTES, exampleFor, pinnedResult } from "./widgetData.ts";
 
 export type { AccountScenario, ClaudeMock } from "../demo.ts";
 
@@ -79,6 +80,8 @@ export interface FakeEngineOptions {
   /** "Pending on you"'s items, instead of the seed's. */
   pending?: PendingItem[];
   now?: () => number;
+  /** The host's service settings to start from (tests; the preview's browser checks). */
+  hostSettings?: Partial<HostSettings>;
 }
 
 const MAX_RUNNING_TASKS = 2;
@@ -92,7 +95,14 @@ export function nextFivePm(now: number): number {
 }
 
 /** rlx's defaults: the service starts at login, and its tray icon is the colour '\'. */
-export const DEFAULT_HOST_SETTINGS: HostSettings = { startAtLogin: true, serviceTrayIcon: "color", pendingOn: true, pendingMuted: false };
+export const DEFAULT_HOST_SETTINGS: HostSettings = {
+  startAtLogin: true,
+  serviceTrayIcon: "color",
+  pendingOn: true,
+  pendingMuted: false,
+  // Custom HTML widgets are an opt-in: never on by default.
+  customHtml: { on: false, acceptedResiduals: [] },
+};
 
 const DAY_MS = 24 * 3_600_000;
 
@@ -105,6 +115,8 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
   private counter = 0;
   /** New Slack messages the next fetch finds; the first fetch finds 3. */
   private slackNew = 3;
+  /** "New data arrives" demos so far: declarative widgets' pinned reads change with each. */
+  private widgetRound = 0;
   /** Host settings, per host; this mock serves one host. */
   private readonly hosts = new Map<string, HostSettings>([["local", { ...DEFAULT_HOST_SETTINGS }]]);
   private readonly host = "local";
@@ -130,6 +142,7 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
       },
       options.pending ?? (seed ? seedPending(this.now()) : []),
     );
+    if (options.hostSettings) this.hosts.set(this.host, { ...DEFAULT_HOST_SETTINGS, ...options.hostSettings });
     const now = this.now();
     // Checked a little while ago, as a stored map would be.
     this.claudeAccounts = mockAccounts("measured", now - 12 * 60_000, nextFivePm(now));
@@ -150,6 +163,11 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
 
   claudeState(): ClaudeMock {
     return this.claude;
+  }
+
+  /** Makes every declarative widget's next read find new data. */
+  simulateNewWidgetData(): void {
+    this.widgetRound += 1;
   }
 
   addPendingItem(): void {
@@ -486,7 +504,7 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
     if (next === undefined) {
       record.state = "done";
       const output = record.req.agentId !== undefined
-        ? { outcome: "Posted this week's pipeline notes", modelTurn: true }
+        ? { outcome: "Posted this week's pipeline notes", modelTurn: true, notes: PIPELINE_NOTES }
         : { status: "done", summary: record.title };
       this.emit(record, { type: "finished", status: "done", output });
       this.schedule();
@@ -502,10 +520,12 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
     const connector = record.req.mount.kind === "connectors" ? (record.req.mount.connectors[0] ?? "") : "";
     let output: unknown = null;
     if (record.req.kind === "widget_author") {
-      output = {
-        manifest: { schemaVersion: 1, id: `agent-${record.req.id.slice(0, 6)}`, version: 1, title: record.title },
-        html: AGENT_WIDGET_HTML,
-      };
+      // The agent describes the widget; it offers HTML only where the request leaves room for it.
+      const spec = exampleFor(record.req.prompt);
+      output = offersHtml(record.req.outputSchema) ? { spec, html: AGENT_WIDGET_HTML } : { spec };
+    } else if (record.req.call) {
+      // A declarative widget's pinned read: the call's raw result, and no model turn.
+      output = pinnedResult(record.req.call.tool, this.widgetRound);
     } else if (record.req.jobId !== undefined) {
       // An agent's job fired: the mock does what that agent does.
       const id = record.req.agentId ?? "";

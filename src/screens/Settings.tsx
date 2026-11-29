@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { SignOff } from "../brand/SignOff.tsx";
 import { connectorLabel } from "../core/connectors.ts";
+import { CUSTOM_HTML_DEFAULT, customHtmlStatus } from "../core/customHtml.ts";
 import { SANDBOX_HOME, engineHome, homeProblem } from "../engine/adapter/home.ts";
 import { useHostSettings } from "../engine/hooks.ts";
 import { useApp } from "../state/context.ts";
@@ -70,6 +71,7 @@ export function Settings({ osDark }: { osDark: boolean }) {
           { id: "appearance", label: "Appearance" },
           { id: "agent", label: "Your agent" },
           { id: "pending", label: "Pending on you" },
+          { id: "widgets", label: "Widgets" },
           { id: "service", label: "rlx service" },
           { id: "device", label: "This device" },
           { id: "developer", label: "Developer" },
@@ -210,6 +212,7 @@ export function Settings({ osDark }: { osDark: boolean }) {
       </section>
 
       <PendingSection />
+      <WidgetsSection />
 
       <ServiceSection />
 
@@ -351,6 +354,117 @@ function PendingSection() {
         <span className="switch__track" aria-hidden="true" />
         Pending on you: one list of what waits on you, on every device
       </label>
+    </section>
+  );
+}
+
+/**
+ * Settings › Widgets. Agent-made widgets are declarative: rlx draws them, no code runs. "Custom
+ * HTML widgets (advanced)" lets agents offer agent-written HTML instead. It is the host's
+ * setting, off by default, and whether this device can run them is the core's widget policy:
+ * the switch can't turn on where the policy says no, and where the policy reports a residual
+ * the owner must confirm its warning first (src/core/customHtml.ts).
+ */
+function WidgetsSection() {
+  const { state, core } = useApp();
+  const setting = state.service?.customHtml ?? CUSTOM_HTML_DEFAULT;
+  const status = customHtmlStatus(state.widgetPolicy, setting);
+  const [confirming, setConfirming] = useState<{ residual: string; warning: string } | null>(null);
+  const [understood, setUnderstood] = useState(false);
+  const canRunHere = status.kind === "available" || status.kind === "needs-confirm";
+  const on = setting.on;
+  const askToConfirm = (residual: string, warning: string) => {
+    setUnderstood(false);
+    setConfirming({ residual, warning });
+  };
+  const toggle = (next: boolean) => {
+    if (!next) void core.setCustomHtml(false);
+    else if (status.kind === "needs-confirm") askToConfirm(status.residual, status.warning);
+    else void core.setCustomHtml(true);
+  };
+  const eligibility =
+    status.kind === "loading"
+      ? "Checking this device…"
+      : status.kind === "unavailable"
+        ? "Not available on this device."
+        : status.kind === "needs-confirm"
+          ? "Available on this device, after you read and confirm a warning."
+          : "Available on this device.";
+  return (
+    <section className="settings__section" id="widgets" aria-labelledby="widgets-title">
+      <h2 id="widgets-title">Widgets</h2>
+      <p className="muted">{state.settings.agentName} describes the widgets you ask for, and rlx draws them with its own components. No code runs.</p>
+      <label className="switch">
+        <input
+          type="checkbox"
+          role="switch"
+          checked={on}
+          disabled={!state.service || status.kind === "loading" || (!on && !canRunHere)}
+          aria-describedby="custom-html-eligibility"
+          onChange={(e) => toggle(e.target.checked)}
+        />
+        <span className="switch__track" aria-hidden="true" />
+        Custom HTML widgets (advanced)
+      </label>
+      <p className="muted" id="custom-html-eligibility" data-testid="custom-html-eligibility">
+        {eligibility}
+      </p>
+      {status.kind === "unavailable" ? (
+        <details className="fold" data-testid="custom-html-why">
+          <summary>Why</summary>
+          <p className="muted">{status.reason}</p>
+          {state.settings.devMode ? (
+            <p className="muted">
+              <code>{status.detail}</code>
+            </p>
+          ) : null}
+        </details>
+      ) : null}
+      {on && status.kind === "available" ? (
+        <p className="settings__note" data-testid="custom-html-explainer">
+          Agents may now offer a widget they wrote themselves, labelled “Custom HTML”. It runs in a sandbox with no network and no access to your data or to rlx, and sees only what rlx gives it.
+          {status.warning ? <span className="muted"> You confirmed: {status.warning}</span> : null}
+        </p>
+      ) : null}
+      {on && status.kind === "needs-confirm" ? (
+        <div className="button-row">
+          <button type="button" className="button button--sm" onClick={() => askToConfirm(status.residual, status.warning)}>
+            Review the warning for this device
+          </button>
+        </div>
+      ) : null}
+      {confirming ? (
+        <Modal
+          title="Turn on Custom HTML widgets?"
+          tone="warning"
+          onClose={() => setConfirming(null)}
+          footer={
+            <>
+              <button type="button" className="button" onClick={() => setConfirming(null)}>
+                Keep them off
+              </button>
+              <button
+                type="button"
+                className="button button--warning"
+                disabled={!understood}
+                onClick={() => {
+                  void core.setCustomHtml(true, confirming.residual);
+                  setConfirming(null);
+                }}
+              >
+                Turn on
+              </button>
+            </>
+          }
+        >
+          <div className="risk" role="alert" data-testid="custom-html-warning">
+            <p>{confirming.warning}</p>
+          </div>
+          <label className="check">
+            <input type="checkbox" checked={understood} onChange={(e) => setUnderstood(e.target.checked)} />I understand
+          </label>
+        </Modal>
+      ) : null}
     </section>
   );
 }

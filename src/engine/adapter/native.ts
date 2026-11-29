@@ -40,6 +40,10 @@ export interface NativeWidgetPolicy {
   builtins: "widgets" | "main";
   /** `"on"`, or `"off: <reason>"`. */
   agentWidgets: string;
+  /** `"eligible"`, or `"ineligible: <reason>"` (src-tauri/src/widget_host/mod.rs `PolicyInfo`). */
+  agentWidgetsEligibility: string;
+  /** The measured residual on this OS (`"dns-prefetch-leak"` on macOS), or null. */
+  residual: string | null;
 }
 
 /** Logical px relative to the window: where the widgets webview goes. */
