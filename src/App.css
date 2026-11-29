@@ -2881,6 +2881,15 @@ label.account-option,
   padding-left: calc(var(--rlx-space-6) - var(--rlx-space-1));
 }
 
+.account-option__more p {
+  margin: 0;
+}
+
+/* A status segment ("Slack needs sign-in") never breaks inside itself. */
+.account-option__segment {
+  white-space: nowrap;
+}
+
 .account-option:hover {
   background: var(--rlx-hover-bg);
 }

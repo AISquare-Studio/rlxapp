@@ -161,6 +161,29 @@ async function createStartOfDay() {
   await within(screen.getByTestId("messages")).findByText(/Start of day is scheduled/);
 }
 
+describe("a saved workspace choice is honoured", () => {
+  it("waits for the chosen workspace when its account loses its Slack sign-in, and never runs on the other one", async () => {
+    const { engine, core } = renderApp();
+    act(() => engine.setAccountScenario("two-workspaces"));
+    const tile = await screen.findByRole("region", { name: "Slack digest" });
+    fireEvent.click(within(await within(tile).findByTestId("account-notice")).getByRole("button", { name: "Other workspace (slot 3)" }));
+    await within(tile).findByTestId("slack-meta");
+    // Slot 3's Slack needs sign-in again; slot 1 (the other workspace) still has Slack.
+    act(() => engine.setAccountScenario("measured"));
+    const notice = await within(tile).findByTestId("account-notice");
+    expect(notice.textContent).toContain("Slack needs sign-in on slot 3, the account you chose for Slack (Other workspace).");
+    const before = (await engine.runs()).filter((r) => r.kind === "widget_refresh" && r.agentId === "slack-agent").length;
+    const { picker } = await widgetPicker("Slack digest");
+    expect(radio(picker, /^Auto · waits for Slack \(Other workspace\)$/)).toBeTruthy();
+    expect(within(picker).getByText(/For Slack, Auto uses Slack \(Other workspace\) on slot 3\./)).toBeTruthy();
+    expect((await engine.runs()).filter((r) => r.kind === "widget_refresh" && r.agentId === "slack-agent")).toHaveLength(before);
+
+    fireEvent.click(within(notice).getByRole("button", { name: "Connect Slack on slot 3" }));
+    await within(tile).findByTestId("slack-meta");
+    expect(core.snapshot().accounts.list?.[2]?.connectors.find((c) => c.id === SLACK)).toMatchObject({ status: "connected", identity: "Other workspace" });
+  });
+});
+
 describe("one cause, one notice per screen", () => {
   it("Home, slot 1 limited: Start of day has the full notice; the Slack digest a quiet line with no actions", async () => {
     const { engine } = renderApp();
@@ -200,6 +223,20 @@ describe("one cause, one notice per screen", () => {
 });
 
 describe("Using account on agents", () => {
+  it("shows one line per account with only what differs, and every connector on focus", async () => {
+    renderApp();
+    await createStartOfDay();
+    fireEvent.click(screen.getByRole("button", { name: "Agents" }));
+    const dialog = await editAgent("Start of day");
+    expect(radio(dialog, /^slot 1 · all 4 ✓$/)).toBeTruthy();
+    expect(radio(dialog, /^slot 2 · Slack needs sign-in$/)).toBeTruthy();
+    expect(radio(dialog, /^slot 4 · none of these$/)).toBeTruthy();
+    expect(radio(dialog, /^slot 2 · Slack needs sign-in$/).getAttribute("aria-describedby")).toBeTruthy();
+    const detail = document.getElementById(radio(dialog, /^slot 2/).getAttribute("aria-describedby") ?? "");
+    expect(detail?.textContent).toContain("Google Calendar ✓ · Meet transcripts (Google Drive) ✓ · Gmail ✓ · Slack needs sign-in");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  });
+
   async function editAgent(name: string) {
     const row = await screen.findByRole("listitem", { name });
     pick(`More actions for ${name}`, "Edit", row);
@@ -238,7 +275,7 @@ describe("Using account on agents", () => {
     const { core } = renderApp();
     fireEvent.click(await screen.findByRole("button", { name: "Agents" }));
     const dialog = await editAgent("Meetings agent");
-    fireEvent.click(radio(dialog, /^slot 3 · Google Calendar ✓ · Meet transcripts \(Google Drive\) ✓/));
+    fireEvent.click(radio(dialog, /^slot 3 · both ✓$/));
     expect(within(dialog).getByText("Using account · slot 3")).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     expect(core.snapshot().agents.find((a) => a.id === "meetings-agent")?.account).toEqual({ kind: "pinned", account: "slot-3" });

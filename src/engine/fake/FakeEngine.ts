@@ -258,7 +258,8 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
             : {
                 ...a,
                 checkedAt: now,
-                connectors: a.connectors.map((c) => (c.id === connector ? { ...c, status: "connected" as const, ...(identity ? { identity } : {}) } : c)),
+                // The account signs in to the workspace it remembers, else the mock's default.
+                connectors: a.connectors.map((c) => (c.id === connector ? { ...c, status: "connected" as const, ...((c.identity ?? identity) ? { identity: c.identity ?? identity } : {}) } : c)),
               },
         );
         onStep({ kind: "connected" });

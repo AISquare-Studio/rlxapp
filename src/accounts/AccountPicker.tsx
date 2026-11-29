@@ -1,4 +1,5 @@
-import { ambiguous, autoSummary, clock, connectorOn, connectorStatus, findConnector, isConnected, isLimited } from "../core/accounts.ts";
+import { Fragment } from "react";
+import { accountSummary, ambiguous, autoSummary, clock, connectorOn, connectorStatus, findConnector, isConnected, isLimited } from "../core/accounts.ts";
 import { connectorLabel, type ConnectorId } from "../core/connectors.ts";
 import { useNow } from "../engine/hooks.ts";
 import { AUTO_ACCOUNT, type AccountChoice } from "../engine/types.ts";
@@ -35,8 +36,9 @@ export function AccountPicker({
   const auto = useRoute(connectors, AUTO_ACCOUNT);
   const named = list ? ambiguous(list, connectors) : new Set<ConnectorId>();
   const checked = list?.length ? Math.min(...list.map((a) => a.checkedAt)) : null;
-  // Auto's saved answers that matter here: the connector is on more than one workspace.
-  const saved = connectors.filter((c) => preferences[c] && named.has(c));
+  // Auto's saved answers for these connectors: shown while they stand, even when their account
+  // needs a sign-in (the run waits for it).
+  const saved = connectors.filter((c) => preferences[c]);
   const autoLine = auto.kind === "ready" && auto.why === "preference" ? `${autoSummary(auto)}, as you chose` : autoSummary(auto);
   return (
     <fieldset className="account-picker" data-testid="account-picker" aria-label={legend ? undefined : "Using account"}>
@@ -51,7 +53,10 @@ export function AccountPicker({
         const pinned = value.kind === "pinned" && value.account === account.id;
         // An account that doesn't list one of them can't run it: pinning it would only wait.
         const lacks = connectors.some((c) => !findConnector(account, c));
-        const line = [account.name, ...connectors.map((c) => connectorStatus(account, c, named.has(c)))].join(" · ");
+        // One line, only what differs; every connector's status shows on hover and focus.
+        const segments = [account.name, ...accountSummary(account, connectors, named)];
+        const full = connectors.length > 1 ? connectors.map((c) => connectorStatus(account, c, named.has(c))).join(" · ") : "";
+        const detailId = `${name}-${account.id}-detail`;
         const fix = connectors.find((c) => findConnector(account, c) && !isConnected(account, c));
         const signingIn = connecting?.account === account.id && connecting.connector === fix;
         const detail = isLimited(account, now) ? `limited until ${clock(account.limitedUntil ?? now)}` : `${Math.round(account.headroom * 100)}% of its week left`;
@@ -59,8 +64,23 @@ export function AccountPicker({
           <div key={account.id} className={`account-option reveal-host${pinned ? " is-active" : ""}`}>
             <div className="account-option__line">
               <label>
-                <input type="radio" name={name} checked={pinned} disabled={lacks && !pinned} onChange={() => onChange({ kind: "pinned", account: account.id })} />
-                <span>{line}</span>
+                <input
+                  type="radio"
+                  name={name}
+                  checked={pinned}
+                  disabled={lacks && !pinned}
+                  aria-describedby={detailId}
+                  onChange={() => onChange({ kind: "pinned", account: account.id })}
+                />
+                <span>
+                  {segments.map((segment, i) => (
+                    <Fragment key={i}>
+                      {i > 0 ? " · " : null}
+                      {/* "needs sign-in" never breaks at its hyphen. */}
+                      <span className="account-option__segment">{segment}</span>
+                    </Fragment>
+                  ))}
+                </span>
               </label>
               {fix ? (
                 <button
@@ -74,9 +94,12 @@ export function AccountPicker({
                 </button>
               ) : null}
             </div>
-            <p className="reveal-block muted account-option__more">
-              {account.label} · {detail}
-            </p>
+            <div className="reveal-block muted account-option__more" id={detailId}>
+              <p>
+                {account.label} · {detail}
+              </p>
+              {full ? <p>{full}</p> : null}
+            </div>
           </div>
         );
       })}

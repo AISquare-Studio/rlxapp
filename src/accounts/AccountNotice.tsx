@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { blockingNames, causeOf, listOf, quietLine, untilLabel, type ConnectFix, type NoticeVariant, type Route } from "../core/accounts.ts";
+import { blockingNames, causeOf, chosenLabel, listOf, quietLine, untilLabel, type ConnectFix, type NoticeVariant, type Route } from "../core/accounts.ts";
 import { connectorLabel, type ConnectorId } from "../core/connectors.ts";
 import { useNow } from "../engine/hooks.ts";
 import { useApp } from "../state/context.ts";
@@ -96,6 +96,22 @@ export function AccountNotice({ r, subject, onUseAuto, variant = "full" }: { r: 
         </button>
       ));
       break;
+    case "preference-missing": {
+      // The owner's saved choice: wait for it, sign it in again, or choose again. Never the other workspace.
+      const fix = r.fixes[0];
+      text =
+        fix && r.account
+          ? `${connectorLabel(fix.connector)} needs sign-in on ${r.account.name}, the account you chose for ${chosenLabel(r)}.`
+          : `${chosenLabel(r)}, which you chose for ${subject}, isn't connected on any account.`;
+      const askAgain = (
+        <button type="button" className="button button--sm" onClick={() => void core.forgetPreference(r.connector)}>
+          Ask again
+        </button>
+      );
+      actions = fix ? connectButton(fix) : askAgain;
+      more = fix ? [{ label: "Ask again", onSelect: () => void core.forgetPreference(r.connector) }] : [];
+      break;
+    }
     case "pinned-missing":
       if (!r.account) {
         text = "The account it's pinned to is gone.";

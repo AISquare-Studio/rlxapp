@@ -38,8 +38,9 @@ const on = (id: ConnectorId, status: AccountConnector["status"], identity?: stri
 /** What slots 1–3 list: the same organisation connectors, each signed in separately. */
 function orgConnectors(slot: number): AccountConnector[] {
   return [
-    // Slack: connected on slot 1 only; "needs authentication" on 2 and 3.
-    on(SLACK, slot === 1 ? "connected" : "needs-auth", slot === 1 ? TEAM_WORKSPACE : undefined),
+    // Slack: connected on slot 1 only; "needs authentication" on 2 and 3. Each account
+    // remembers the workspace it signs in to: slots 1 and 2 the team's, slot 3 another one.
+    on(SLACK, slot === 1 ? "connected" : "needs-auth", slot === 3 ? OTHER_WORKSPACE : TEAM_WORKSPACE),
     // Gmail, Calendar and Meetings: connected on 1–3.
     on(GMAIL_ID, "connected"),
     on(GOOGLE_CALENDAR, "connected"),
@@ -79,12 +80,12 @@ export function mockAccounts(scenario: AccountScenario, checkedAt: number, limit
   if (scenario === "limited") accounts[0] = { ...(accounts[0] as ClaudeAccount), limitedUntil };
   if (scenario === "two-workspaces") {
     const third = accounts[2] as ClaudeAccount;
-    accounts[2] = { ...third, connectors: third.connectors.map((c) => (c.id === SLACK ? { ...c, status: "connected", identity: OTHER_WORKSPACE } : c)) };
+    accounts[2] = { ...third, connectors: third.connectors.map((c) => (c.id === SLACK ? { ...c, status: "connected" } : c)) };
   }
   return accounts;
 }
 
-/** The workspace a mock sign-in lands on: the team's, like slot 1's. */
+/** The workspace a mock sign-in lands on when the account doesn't remember one: the team's. */
 export function signedInIdentity(connector: ConnectorId): string | undefined {
   return connector === SLACK ? TEAM_WORKSPACE : undefined;
 }

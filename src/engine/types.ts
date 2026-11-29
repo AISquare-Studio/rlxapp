@@ -51,7 +51,8 @@ export interface AccountConnector {
   kind: "claude.ai" | "local";
   /**
    * Who it signs in as, for connectors that can say (a Slack workspace), read once with a no-turn
-   * call. It tells two accounts' Slacks apart; it never sends anything.
+   * call; for one that needs sign-in again, who it last signed in as. It tells two accounts'
+   * Slacks apart; it never sends anything.
    */
   identity?: string;
 }

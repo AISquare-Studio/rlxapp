@@ -188,7 +188,6 @@ export function AskAgentFlow({ account, onClose, onAdd }: { account: AccountChoi
   const [prompt, setPrompt] = useState("A widget with my open pull requests");
   const [phase, setPhase] = useState<"ask" | "building" | "preview" | "failed">("ask");
   const [result, setResult] = useState<{ title: string; html: string } | null>(null);
-  const [failure, setFailure] = useState("");
   const agent = state.settings.agentName;
   // Making a widget mounts no connectors: only the account it was asked from matters.
   const r = useRoute([], account);
@@ -199,8 +198,8 @@ export function AskAgentFlow({ account, onClose, onAdd }: { account: AccountChoi
     try {
       setResult(await core.authorWidget(prompt, account));
       setPhase("preview");
-    } catch (error) {
-      setFailure(error instanceof Error ? error.message : "");
+    } catch {
+      // A held account shows its notice above; an engine's own failure reason isn't for people.
       setPhase("failed");
     }
   };
@@ -236,7 +235,7 @@ export function AskAgentFlow({ account, onClose, onAdd }: { account: AccountChoi
       ) : (
         <>
         {held ? <AccountNotice r={r} subject="the new widget" /> : null}
-        {phase === "failed" && !held ? <p className="muted">That didn't work{failure ? `: ${failure}` : ""}. Try again, or describe it differently.</p> : null}
+        {phase === "failed" && !held ? <p className="muted">That didn't work. Try again, or describe it differently.</p> : null}
         <label className="field">
           <span>What should it show?</span>
           <textarea rows={3} value={prompt} onChange={(e) => setPrompt(e.target.value)} disabled={phase === "building"} />

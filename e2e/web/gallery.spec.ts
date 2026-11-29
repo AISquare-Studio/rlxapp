@@ -227,8 +227,22 @@ for (const theme of ["dark", "light"] as const) {
     await page.getByRole("button", { name: "Manager, setup assistant" }).click();
     await page.getByLabel("Message Manager").fill("Every weekday at 9 give me a start of day briefing");
     await page.getByRole("button", { name: "Send", exact: true }).click();
-    await page.getByTestId("proposal-card").getByRole("button", { name: "Confirm" }).click();
+    const proposal = page.getByTestId("proposal-card");
+    await proposal.getByText(/^Using account ·/).click();
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(400);
+    await shot(page, `${label}-42-proposal-using-account`);
+    await proposal.getByRole("button", { name: "Confirm" }).click();
     const nav = page.getByRole("navigation", { name: "Navigation" });
+    await nav.getByRole("button", { name: "Agents", exact: true }).click();
+    await page.getByRole("button", { name: "More actions for Start of day" }).click();
+    await page.getByRole("menuitem", { name: "Edit" }).click();
+    const edit = page.getByRole("dialog", { name: "Edit Start of day" });
+    await edit.getByText(/^Using account ·/).click();
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(400);
+    await shot(page, `${label}-41-edit-start-of-day-using-account`);
+    await edit.getByRole("button", { name: "Cancel" }).click();
     const slack = page.getByRole("region", { name: "Slack digest" });
     const demo = async (item: string) => {
       await nav.getByRole("button", { name: "Dashboard" }).click();
@@ -248,6 +262,14 @@ for (const theme of ["dark", "light"] as const) {
     await page.mouse.move(0, 0);
     await page.waitForTimeout(400);
     await shot(page, `${label}-40-agents-two-workspaces`);
+    // A saved choice whose account loses its sign-in: Slack's runs wait for it. Start of day has
+    // the notice; the digest, the quiet line.
+    await page.getByTestId("agent-row-slack-agent").getByRole("button", { name: "Other workspace (slot 3)" }).click();
+    await demo("Back to the measured accounts (demo)");
+    await slack.getByTestId("account-hold").waitFor();
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(400);
+    await shot(page, `${label}-43-home-saved-choice-needs-sign-in`);
   });
 
   test(`settings with Developer mode off in ${label}`, async ({ page }) => {
