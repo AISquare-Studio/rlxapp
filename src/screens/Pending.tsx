@@ -1,0 +1,305 @@
+import { useId, useRef, useState, type FormEvent } from "react";
+import { connectorLabel } from "../core/connectors.ts";
+import { APPROVE_CHOICE, DISCARD_CHOICE, assumedItems, closedItems, openItems, type PendingAnswer, type PendingItem, type SuggestedAnswer } from "../core/pending.ts";
+import { useNow } from "../engine/hooks.ts";
+import { useApp } from "../state/context.ts";
+import { CenterNav } from "../ui/CenterNav.tsx";
+import { MoreMenu, type MenuItem } from "../ui/MoreMenu.tsx";
+import { ago } from "../widgets/time.ts";
+
+/**
+ * "Pending on you" (owner brief, pending-on-you.md): one list of what waits on the owner, from
+ * every source (board questions, blocked tasks, failed handovers, dialogs left open in panes,
+ * runs' questions, approvals). Each card takes a suggested answer or free text, always; the
+ * answer goes to whoever asked. Below it: what the manager assumed, to confirm or change, then
+ * a fold of what's been answered.
+ */
+export function Pending() {
+  const { state, demo, toast } = useApp();
+  const now = useNow(30_000);
+  const open = openItems(state.pending);
+  const assumed = assumedItems(state.pending);
+  const closed = closedItems(state.pending);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+
+  // An answered card leaves the list: the keyboard moves on to the next one, never to the page.
+  const moveFocus = (index: number) => {
+    requestAnimationFrame(() => {
+      const cards = list.current?.querySelectorAll<HTMLElement>("[data-testid='pending-card']") ?? [];
+      const next = cards[Math.min(index, cards.length - 1)];
+      (next?.querySelector<HTMLElement>("button, input") ?? heading.current)?.focus();
+    });
+  };
+
+  const demoItems: MenuItem[] = demo
+    ? [
+        {
+          label: "Skip ahead a day (demo)",
+          onSelect: () => {
+            demo.advancePendingClock();
+            toast("A day passed. The manager went ahead with safe items that were due; only you can decide the rest.", "info");
+          },
+        },
+        {
+          label: "Run the manager's pass (demo)",
+          onSelect: () => {
+            const n = demo.assumeDue();
+            toast(n ? `The manager assumed ${n} answer${n === 1 ? "" : "s"}.` : "Nothing is due for the manager to assume.", "info");
+          },
+        },
+        { label: "A new item arrives (demo)", onSelect: () => demo.addPendingItem() },
+      ]
+    : [];
+
+  return (
+    <div className="pending">
+      <CenterNav title="Pending on you" actions={demoItems.length ? <MoreMenu label="More actions for Pending on you" items={demoItems} /> : null} />
+
+      <section className="pending__section" aria-labelledby="pending-open-title">
+        <h2 className="section-title" id="pending-open-title" ref={heading} tabIndex={-1}>
+          Waiting on you
+        </h2>
+        {open.length ? (
+          <ul className="card-list" ref={list} data-testid="pending-open">
+            {open.map((item, index) => (
+              <PendingCard key={item.id} item={item} now={now} onAnswered={() => moveFocus(index)} />
+            ))}
+          </ul>
+        ) : (
+          <p className="empty-quiet" data-testid="pending-empty">
+            Nothing waits on you.
+          </p>
+        )}
+      </section>
+
+      {assumed.length ? (
+        <section className="pending__section" aria-labelledby="pending-assumed-title" data-testid="pending-assumed">
+          <h2 className="section-title" id="pending-assumed-title">
+            Assumed: confirm or change
+          </h2>
+          <p className="muted pending__lead">The manager went ahead with these after they waited. Keep each answer, or change it.</p>
+          <ul className="card-list">
+            {assumed.map((item) => (
+              <AssumedCard key={item.id} item={item} now={now} />
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
+      {closed.length ? (
+        <details className="fold pending__answered" data-testid="pending-answered">
+          <summary>Answered · {closed.length}</summary>
+          <ul className="answered-list">
+            {closed.map((item) => (
+              <AnsweredRow key={item.id} item={item} now={now} />
+            ))}
+          </ul>
+        </details>
+      ) : null}
+    </div>
+  );
+}
+
+/** Answers an item and says where the answer went. */
+function useAnswer(item: PendingItem, onDone?: () => void) {
+  const { core, toast } = useApp();
+  return (answer: PendingAnswer) => {
+    void core.answerPending(item.id, answer).then(() => {
+      const after = core.snapshot().pending.find((i) => i.id === item.id);
+      if (after?.status === "open" && after.note) toast(`Note passed to ${item.asker}. Nothing was sent.`, "info");
+      else if (after && after.status !== "open" && after.status !== "assumed") toast(after.delivery ?? "Answered", "success");
+      if (after?.status !== "open") onDone?.();
+    });
+  };
+}
+
+function PendingCard({ item, now, onAnswered }: { item: PendingItem; now: number; onAnswered: () => void }) {
+  const { core, navigate } = useApp();
+  const titleId = useId();
+  const answer = useAnswer(item, onAnswered);
+  const approval = item.kind === "approval";
+  const more: MenuItem[] = [
+    ...(item.draftId ? [{ label: "Edit in Approvals", onSelect: () => navigate({ name: "approvals", tab: "drafts" }) }] : []),
+    { label: "Dismiss", onSelect: () => void core.dismissPending(item.id).then(onAnswered) },
+  ];
+  return (
+    <li className="card pending-card reveal-host" data-testid="pending-card" aria-labelledby={titleId}>
+      <div className="pending-card__head">
+        <strong id={titleId} className="pending-card__title">
+          {item.title}
+        </strong>
+        {item.ownerOnly ? <span className="badge">Only you can decide</span> : null}
+        <span className="pending-card__end">
+          <span className="muted pending-card__meta" data-testid="pending-meta">
+            {item.asker} · {ago(now, item.createdAt)}
+          </span>
+          <MoreMenu label={`More actions for ${item.title}`} items={more} />
+        </span>
+      </div>
+      <p className="pending-card__text">{item.text}</p>
+      {item.draft ? <DraftPreview item={item} /> : null}
+      <Answers item={item} primary={approval ? APPROVE_CHOICE : undefined} onAnswer={answer} />
+      {item.note ? <p className="muted pending-card__note">Your note: “{item.note}”. Nothing was sent.</p> : null}
+    </li>
+  );
+}
+
+/** What an approval would send. The tool call's arguments are detail: Developer mode only. */
+function DraftPreview({ item }: { item: PendingItem }) {
+  const { state } = useApp();
+  const draft = item.draft;
+  if (!draft) return null;
+  // The gate's live draft, if the owner edited it since.
+  const body = state.drafts.find((d) => d.id === item.draftId)?.body ?? draft.body;
+  return (
+    <div className="pending-card__draft" data-testid="pending-draft">
+      <span className="badge">{connectorLabel(draft.connector)}</span>
+      {draft.subject ? <strong className="pending-card__subject">{draft.subject}</strong> : null}
+      <p className="pending-card__body">{body}</p>
+      {state.settings.devMode && (draft.tool || draft.args) ? (
+        <details className="fold">
+          <summary>Tool call</summary>
+          <pre className="pending-card__args">{[draft.tool, draft.args ? JSON.stringify(draft.args, null, 2) : ""].filter(Boolean).join("\n")}</pre>
+        </details>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * The suggested answers as buttons, and a free-text field that is always there. A suggested
+ * answer's description shows on hover and keyboard focus. On an approval, free text is a note:
+ * it never sends.
+ */
+function Answers({
+  item,
+  primary,
+  exclude,
+  onAnswer,
+}: {
+  item: PendingItem;
+  primary?: string;
+  exclude?: string;
+  onAnswer: (answer: PendingAnswer) => void;
+}) {
+  const [text, setText] = useState("");
+  const [hint, setHint] = useState<SuggestedAnswer | null>(null);
+  const hintId = useId();
+  const approval = item.kind === "approval";
+  const choices = item.suggested.filter((s) => s.label !== exclude);
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    const value = text.trim();
+    if (!value) return;
+    onAnswer({ kind: "text", text: value });
+    setText("");
+  };
+  return (
+    <div className="pending-answers">
+      {choices.length ? (
+        <div className="pending-answers__choices" role="group" aria-label={`Suggested answers to: ${item.title}`}>
+          {choices.map((s, i) => (
+            <button
+              key={s.label}
+              type="button"
+              className={`button button--sm${s.label === primary ? " button--primary" : ""}`}
+              aria-describedby={s.description ? `${hintId}-${i}` : undefined}
+              onFocus={() => setHint(s)}
+              onBlur={() => setHint(null)}
+              onMouseEnter={() => setHint(s)}
+              onMouseLeave={() => setHint(null)}
+              onClick={() => onAnswer({ kind: "choice", label: s.label })}
+            >
+              {s.label}
+              {s.description ? (
+                <span id={`${hintId}-${i}`} hidden>
+                  {s.description}
+                </span>
+              ) : null}
+            </button>
+          ))}
+          {/* The description of the answer under the pointer or focus, beside the answers: nothing jumps. */}
+          <span className="muted pending-answers__hint" aria-hidden="true">
+            {hint?.description ?? ""}
+          </span>
+        </div>
+      ) : null}
+      <form className="composer composer--compact" onSubmit={submit}>
+        <input
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          placeholder={approval ? "Add a note (it won't send)" : choices.length ? "Or type your own answer" : "Your answer"}
+          aria-label={approval ? `Note on: ${item.title}` : `Your answer to: ${item.title}`}
+        />
+        <button type="submit" className={`button button--sm${choices.length ? "" : " button--primary"}`} disabled={!text.trim()}>
+          {approval ? "Add note" : "Reply"}
+        </button>
+      </form>
+    </div>
+  );
+}
+
+function AssumedCard({ item, now }: { item: PendingItem; now: number }) {
+  const { core, toast } = useApp();
+  const [changing, setChanging] = useState(false);
+  const titleId = useId();
+  const answer = useAnswer(item);
+  return (
+    <li className="card pending-card reveal-host" data-testid="assumed-card" aria-labelledby={titleId}>
+      <div className="pending-card__head">
+        <strong id={titleId} className="pending-card__title">
+          {item.title}
+        </strong>
+        <span className="pending-card__end">
+          <span className="muted pending-card__meta">
+            {item.asker} · assumed {ago(now, item.answeredAt ?? item.createdAt)}
+          </span>
+        </span>
+      </div>
+      <p className="pending-card__text">{item.text}</p>
+      <p className="pending-card__assumed">
+        The manager chose <strong>{item.answer}</strong>.
+      </p>
+      {changing ? (
+        <Answers item={item} exclude={item.answer} onAnswer={answer} />
+      ) : (
+        <div className="button-row">
+          <button
+            type="button"
+            className="button button--sm button--primary"
+            onClick={() => void core.confirmAssumed(item.id).then(() => toast(`Kept “${item.answer ?? ""}”.`, "success"))}
+          >
+            Keep “{item.answer}”
+          </button>
+          <button type="button" className="button button--sm" onClick={() => setChanging(true)}>
+            Change
+          </button>
+        </div>
+      )}
+    </li>
+  );
+}
+
+function AnsweredRow({ item, now }: { item: PendingItem; now: number }) {
+  // A dismissed item had no answer: its delivery line says what became of it.
+  const what =
+    item.status === "dismissed"
+      ? null
+      : item.changed
+        ? `${item.answer ?? ""} (changed from ${item.previousAnswer ?? "the manager's answer"})`
+        : item.kind === "approval" && item.answer === DISCARD_CHOICE
+          ? "Discarded"
+          : (item.answer ?? "Answered");
+  return (
+    <li className="answered-row reveal-host" data-testid="answered-row">
+      <span className="answered-row__title">{item.title}</span>
+      {what ? <span className="answered-row__answer">{what}</span> : null}
+      <span className="muted answered-row__delivery" data-testid="answered-delivery">
+        {item.delivery}
+        {item.answeredBy === "manager-assumed" && !item.changed ? " · the manager's answer" : ""}
+      </span>
+      <span className="muted answered-row__when reveal">{item.answeredAt !== undefined ? ago(now, item.answeredAt) : ""}</span>
+    </li>
+  );
+}

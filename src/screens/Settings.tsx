@@ -52,6 +52,7 @@ export function Settings({ osDark }: { osDark: boolean }) {
           { id: "send-safety", label: "Send safety" },
           { id: "appearance", label: "Appearance" },
           { id: "agent", label: "Your agent" },
+          { id: "pending", label: "Pending on you" },
           { id: "service", label: "rlx service" },
           { id: "developer", label: "Developer" },
           { id: "about", label: "About" },
@@ -188,6 +189,8 @@ export function Settings({ osDark }: { osDark: boolean }) {
         </p>
       </section>
 
+      <PendingSection />
+
       <ServiceSection />
 
       <section className="settings__section" id="developer" aria-labelledby="developer-title">
@@ -300,6 +303,25 @@ function EngineHomeField() {
         {problem ?? `Using ${engineHome(state.settings.engineHome)}. The app never reads or writes your real rlx home.`}
       </span>
     </form>
+  );
+}
+
+/**
+ * "Pending on you"'s off switch: a host setting, so the app, the TUI and the Claude Code panel
+ * all honour it. Off hides the badge, the section and the cards; the list itself is kept.
+ */
+function PendingSection() {
+  const { state, core } = useApp();
+  const ready = state.service !== null;
+  return (
+    <section className="settings__section" id="pending" aria-labelledby="pending-settings-title">
+      <h2 id="pending-settings-title">Pending on you</h2>
+      <label className="switch">
+        <input type="checkbox" role="switch" checked={state.pendingMarker.enabled} disabled={!ready} onChange={(e) => void core.setPendingEnabled(e.target.checked)} />
+        <span className="switch__track" aria-hidden="true" />
+        Pending on you: one list of what waits on you, on every device
+      </label>
+    </section>
   );
 }
 

@@ -6,6 +6,10 @@
  *
  * It applies each change before its promise resolves; the real core applies them when the host
  * confirms, and screens follow the snapshot either way.
+ *
+ * "Pending on you" is the host's list (`engine.pending`, rlxd's `pending.*`): the core follows it
+ * into the snapshot, adds the drafts its gate holds as approval items, and acts on the gate's
+ * decisions, whichever surface made them.
  */
 import { BRIEFING_SCHEMA, isAgentRun, type Briefing } from "../../engine/runs.ts";
 import {
@@ -30,9 +34,10 @@ import {
   APPROVE_CHOICE,
   DEFAULT_PENDING_MARKER,
   DISCARD_CHOICE,
-  canAssume,
   newestSeq,
+  type NewPendingItem,
   type PendingAnswer,
+  type PendingDraft,
   type PendingItem,
 } from "../pending.ts";
 import type { Core, CoreSnapshot, NewDraft, PriorityCard, SettingsPatch, Surface, WidgetData } from "../types.ts";
@@ -49,8 +54,6 @@ export interface FakeCoreOptions {
   settings?: Partial<Settings>;
   /** The host's agents; what the host stored, else the four demo agents. */
   agents?: Agent[];
-  /** Pending items besides the ones the core derives from runs and drafts (tests, demos). */
-  pending?: PendingItem[];
   now?: () => number;
 }
 
@@ -88,8 +91,8 @@ export class FakeCore implements Core {
   private viewing: Surface | null = null;
   /** Agent runs followed to their end (or delivered), by run id. */
   private readonly followed = new Map<RunId, Unsubscribe>();
-  /** Runs waiting on the owner, followed for their questions. */
-  private readonly asking = new Map<RunId, Unsubscribe>();
+  /** What became of each draft the gate decided (and who sent it), so its item closes even if it arrives late. */
+  private readonly decided = new Map<string, { outcome: "sent"; by: ActivityItem["approvedBy"] } | { outcome: "discarded" }>();
   /** Auto's holds, by draft id, so Undo can stop one. */
   private readonly holds = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly jobs = new Map<string, WidgetJob>();
@@ -98,7 +101,9 @@ export class FakeCore implements Core {
   /** runs() reads, numbered, so a slow older read never overwrites a newer one. */
   private readsIssued = 0;
   private readsApplied = 0;
-  private pendingSeq = 0;
+  /** pending.list reads, numbered the same way. */
+  private pendingReadsIssued = 0;
+  private pendingReadsApplied = 0;
   private disposed = false;
   /** The host blob's migration marker, kept on every save. */
   private readonly migratedFrom?: string;
@@ -115,8 +120,6 @@ export class FakeCore implements Core {
     const hostSettings = { ...DEFAULT_APP_SETTINGS, ...stored?.settings, ...pickHost(options.settings ?? {}) };
     const widgets = hostSettings.widgets.map((w) => (w.agentId ? w : { ...w, agentId: linkedAgent(w, agents) }));
     const settings: Settings = { ...hostSettings, widgets, ...this.device.get() };
-    const extra = options.pending ?? [];
-    this.pendingSeq = newestSeq(extra);
     this.state = {
       settings,
       agents,
@@ -126,19 +129,22 @@ export class FakeCore implements Core {
       briefing: null,
       notices: [],
       widgetData: {},
-      pending: extra,
+      pending: [],
       pendingMarker: { ...DEFAULT_PENDING_MARKER },
       service: null,
     };
-    this.state = { ...this.state, pending: this.syncApprovals(this.state.drafts, this.state.pending) };
     this.saveHost();
     this.offs.push(this.device.subscribe((device) => this.set({ settings: { ...this.state.settings, ...device } })));
     this.offs.push(this.engine.onRunsChanged(() => this.readRuns()));
-    this.offs.push(this.engine.onHostSettingsChanged((service) => this.set({ service })));
+    this.offs.push(this.engine.onHostSettingsChanged((service) => this.setService(service)));
+    this.offs.push(this.engine.pending.onChanged(() => void this.readPending()));
     this.readRuns();
+    void this.readPending();
+    // The drafts the gate already holds wait on the owner too.
+    for (const draft of this.state.drafts) void this.raiseApproval(draft);
     this.engine
       .hostSettings()
-      .then((service) => this.set({ service }))
+      .then((service) => this.setService(service))
       .catch((error: unknown) => console.error("hostSettings() failed", error));
   }
 
@@ -153,11 +159,7 @@ export class FakeCore implements Core {
 
   private set(patch: Partial<CoreSnapshot>): void {
     if (this.disposed) return;
-    let next = { ...this.state, ...patch };
-    if (patch.pending && this.viewing?.kind === "pending") {
-      next = { ...next, pendingMarker: { ...next.pendingMarker, seen: Math.max(next.pendingMarker.seen, newestSeq(next.pending)) } };
-    }
-    this.state = next;
+    this.state = { ...this.state, ...patch };
     if (patch.settings || patch.agents) this.saveHost();
     for (const listener of this.listeners) listener();
   }
@@ -177,7 +179,7 @@ export class FakeCore implements Core {
   }
 
   dispose(): void {
-    for (const off of [...this.offs, ...this.followed.values(), ...this.asking.values()]) off();
+    for (const off of [...this.offs, ...this.followed.values()]) off();
     for (const timer of this.holds.values()) clearTimeout(timer);
     for (const job of this.jobs.values()) this.stopJob(job);
     this.holds.clear();
@@ -206,7 +208,12 @@ export class FakeCore implements Core {
   }
 
   async updateServiceSettings(patch: Partial<HostSettings>): Promise<void> {
-    this.set({ service: await this.engine.updateHostSettings(patch) });
+    this.setService(await this.engine.updateHostSettings(patch));
+  }
+
+  /** The host's settings, and the Pending switches among them. */
+  private setService(service: HostSettings): void {
+    this.set({ service, pendingMarker: { ...this.state.pendingMarker, muted: service.pendingMuted, enabled: service.pendingOn } });
   }
 
   // ---- widgets and their data jobs -----------------------------------------------------------
@@ -446,23 +453,6 @@ export class FakeCore implements Core {
         }),
       );
     }
-
-    const waiting = new Set(runs.filter((r) => r.state === "needs-you").map((r) => r.id));
-    for (const run of runs) {
-      if (!waiting.has(run.id) || this.asking.has(run.id)) continue;
-      this.asking.set(
-        run.id,
-        this.follow(run.id, ({ seq, event }) => {
-          if (event.type === "question") this.addQuestion(run, seq, event.text);
-        }),
-      );
-    }
-    for (const [runId, off] of this.asking) {
-      if (waiting.has(runId)) continue;
-      off();
-      this.asking.delete(runId);
-      this.closeQuestions(runId, runs.find((r) => r.id === runId)?.state === "failed");
-    }
   }
 
   /** An outcome that ended before the core started, read with run.get. */
@@ -653,22 +643,26 @@ export class FakeCore implements Core {
   // ---- drafts and the send gate --------------------------------------------------------------
 
   private setDrafts(drafts: Draft[], extra: Partial<CoreSnapshot> = {}): void {
-    this.set({ ...extra, drafts, pending: this.syncApprovals(drafts, extra.pending ?? this.state.pending) });
+    this.set({ ...extra, drafts });
   }
 
   private patchDraft(id: string, patch: Partial<Draft>): void {
     this.setDrafts(this.state.drafts.map((d) => (d.id === id ? { ...d, ...patch } : d)));
   }
 
-  /** The core mints the id (architecture §8.2). */
+  /** The core mints the id (architecture §8.2); the draft waits on the owner in Pending too. */
   private addDraft(draft: NewDraft): string {
     const id = nextId("d");
-    this.setDrafts([{ ...draft, id, status: "pending", createdAt: this.now() }, ...this.state.drafts]);
+    const created: Draft = { ...draft, id, status: "pending", createdAt: this.now() };
+    this.setDrafts([created, ...this.state.drafts]);
+    void this.raiseApproval(created);
     return id;
   }
 
   async createDraft(draft: NewDraft): Promise<string> {
-    return this.addDraft(draft);
+    const id = this.addDraft(draft);
+    await this.readPending();
+    return id;
   }
 
   async editDraft(id: string, body: string): Promise<void> {
@@ -676,15 +670,16 @@ export class FakeCore implements Core {
   }
 
   private removeDraft(id: string): void {
+    if (!this.state.drafts.some((d) => d.id === id)) return;
     this.clearHold(id);
-    this.setDrafts(
-      this.state.drafts.filter((d) => d.id !== id),
-      { pending: this.closeApproval(id, "dismissed") },
-    );
+    this.decided.set(id, { outcome: "discarded" });
+    this.setDrafts(this.state.drafts.filter((d) => d.id !== id));
+    void this.closeApproval(id);
   }
 
   async discardDraft(id: string): Promise<void> {
     this.removeDraft(id);
+    await this.readPending();
   }
 
   async approveDraft(id: string): Promise<void> {
@@ -693,6 +688,7 @@ export class FakeCore implements Core {
 
   async approveAndSend(id: string): Promise<void> {
     this.deliver(id, "owner");
+    await this.readPending();
   }
 
   async send(id: string): Promise<SendResult> {
@@ -734,26 +730,32 @@ export class FakeCore implements Core {
     return true;
   }
 
+  /** What a send adds to the activity log, with the sign-off. */
+  private activityFor(id: string, content: Omit<PendingDraft, "tool" | "args">, approvedBy: ActivityItem["approvedBy"]): ActivityItem {
+    const { agentName, ownerName } = this.state.settings;
+    return {
+      id: `act-${id}`,
+      at: this.now(),
+      connector: content.connector,
+      destination: content.destination,
+      subject: content.subject,
+      body: content.body,
+      signOff: signOffText(agentName, ownerName),
+      approvedBy,
+    };
+  }
+
   /** Sends a draft: it leaves the queue and enters the activity log with the sign-off. */
   private deliver(id: string, approvedBy: ActivityItem["approvedBy"]): void {
     const draft = this.state.drafts.find((d) => d.id === id);
     if (!draft) return;
     this.clearHold(id);
-    const { agentName, ownerName } = this.state.settings;
-    const item: ActivityItem = {
-      id: `act-${draft.id}`,
-      at: this.now(),
-      connector: draft.connector,
-      destination: draft.destination,
-      subject: draft.subject,
-      body: draft.body,
-      signOff: signOffText(agentName, ownerName),
-      approvedBy,
-    };
+    this.decided.set(id, { outcome: "sent", by: approvedBy });
     this.setDrafts(
       this.state.drafts.filter((d) => d.id !== id),
-      { activity: [item, ...this.state.activity], pending: this.closeApproval(id, "answered", approvedBy === "owner" ? "person" : undefined) },
+      { activity: [this.activityFor(draft.id, draft, approvedBy), ...this.state.activity] },
     );
+    void this.closeApproval(id);
   }
 
   async revokeApproval(id: string): Promise<void> {
@@ -762,140 +764,159 @@ export class FakeCore implements Core {
 
   // ---- Pending on you ------------------------------------------------------------------------
 
-  /** One open approval item per draft waiting on the gate, so Pending is the one list. */
-  private syncApprovals(drafts: Draft[], pending: PendingItem[]): PendingItem[] {
-    const known = new Set(pending.map((item) => item.draftId).filter(Boolean));
-    const added: PendingItem[] = drafts
-      .filter((d) => !known.has(d.id))
-      .map((d) => ({
-        id: `approval-${d.id}`,
-        seq: ++this.pendingSeq,
-        asker: "send gate",
-        kind: "approval",
-        title: `To ${d.destination}`,
-        text: d.body,
-        suggested: [{ label: APPROVE_CHOICE }, { label: DISCARD_CHOICE }],
-        // Sending on the owner's behalf: only they decide.
-        ownerOnly: true,
-        createdAt: d.createdAt,
-        status: "open",
-        draftId: d.id,
-      }));
-    return added.length ? [...pending, ...added] : pending;
+  /** Reads the host's list and the marker; a slow older read never overwrites a newer one. */
+  private async readPending(): Promise<void> {
+    const read = ++this.pendingReadsIssued;
+    try {
+      const [items, seen] = await Promise.all([this.engine.pending.list(), this.engine.pending.seen()]);
+      if (this.disposed || read < this.pendingReadsApplied) return;
+      this.pendingReadsApplied = read;
+      this.applyPending(items, seen);
+    } catch (error: unknown) {
+      console.error("pending.list() failed", error);
+    }
   }
 
-  private closeApproval(draftId: string, status: "answered" | "dismissed", answeredBy?: "person"): PendingItem[] {
-    const at = this.now();
-    return this.state.pending.map((item) =>
-      item.draftId === draftId && item.status === "open"
-        ? { ...item, status, answer: status === "answered" ? "Sent" : undefined, answeredBy: status === "answered" ? answeredBy : undefined, answeredAt: at }
-        : item,
-    );
+  private applyPending(items: PendingItem[], seen: number): void {
+    // While the section is on screen here, what arrives counts as seen, on every device.
+    const newest = newestSeq(items);
+    const open = this.viewing?.kind === "pending";
+    // The marker only moves forward, so a read that left before the latest move can't pull it back.
+    const known = Math.max(seen, this.state.pendingMarker.seen);
+    this.set({ pending: items, pendingMarker: { ...this.state.pendingMarker, seen: open ? Math.max(known, newest) : known } });
+    if (open && newest > seen) void this.engine.pending.seen(newest).catch(() => {});
+    this.followGateDecisions(items);
   }
 
-  private patchPending(id: string, patch: Partial<PendingItem>): void {
-    this.set({ pending: this.state.pending.map((item) => (item.id === id ? { ...item, ...patch } : item)) });
+  /**
+   * The gate is an approval's asker: a decision made on any surface (here, the TUI, the Claude
+   * Code panel) sends or discards the draft; a draft decided here closes its item.
+   */
+  private followGateDecisions(items: PendingItem[]): void {
+    for (const item of items) {
+      if (item.kind !== "approval" || !item.draftId) continue;
+      const draftId = item.draftId;
+      const outcome = this.decided.get(draftId);
+      if (item.status === "open") {
+        // Decided here before its item arrived.
+        if (outcome) void this.closeApproval(draftId);
+        continue;
+      }
+      if (outcome || !this.state.drafts.some((d) => d.id === draftId)) continue;
+      if (item.status === "answered" && item.answer === APPROVE_CHOICE) this.deliver(draftId, "owner");
+      else if (item.status === "answered" || item.status === "dismissed") this.removeDraft(draftId);
+    }
   }
 
-  private addQuestion(run: RunSummary, seq: number, text: string): void {
-    const id = `question-${run.id}-${seq}`;
-    if (this.state.pending.some((item) => item.id === id)) return;
-    const item: PendingItem = {
-      id,
-      seq: ++this.pendingSeq,
-      asker: run.agentId ?? `run ${run.id}`,
-      kind: "question",
-      title: run.title,
-      text,
-      suggested: [],
-      ownerOnly: false,
-      createdAt: this.now(),
-      status: "open",
-      runId: run.id,
+  /** The approval item for a draft the gate holds: owner-only (sending on the owner's behalf). */
+  private approvalFor(draft: Draft): NewPendingItem {
+    return {
+      key: `draft:${draft.id}`,
+      kind: "approval",
+      asker: this.state.settings.agentName || "Your agent",
+      title: `To ${draft.destination}`,
+      text: draft.context || "A draft waits for your approval.",
+      suggested: [
+        { label: APPROVE_CHOICE, description: "Sends it now, with your sign-off" },
+        { label: DISCARD_CHOICE, description: "Nothing is sent" },
+      ],
+      topic: "sending",
+      ownerOnly: true,
+      createdAt: draft.createdAt,
+      draftId: draft.id,
+      draft: { connector: draft.connector, destination: draft.destination, subject: draft.subject, body: draft.body },
     };
-    this.set({ pending: [...this.state.pending, item] });
   }
 
-  /** A run stopped waiting: answered elsewhere, or (failed, cancelled) its questions are moot. */
-  private closeQuestions(runId: string, moot: boolean): void {
-    if (!this.state.pending.some((item) => item.runId === runId && item.status === "open")) return;
-    const at = this.now();
-    this.set({
-      pending: this.state.pending.map((item) => {
-        if (item.runId !== runId || item.status !== "open") return item;
-        return moot ? { ...item, status: "dismissed", answeredAt: at } : { ...item, status: "answered", answeredBy: "person", answeredAt: at };
-      }),
-    });
+  private async raiseApproval(draft: Draft): Promise<void> {
+    await this.engine.pending.add(this.approvalFor(draft)).catch((error: unknown) => console.error("pending.add() failed", error));
+  }
+
+  /**
+   * Closes a decided draft's item. The owner's decision is its answer; a send the owner didn't
+   * make (Auto's hold, a standing approval) withdraws it, saying how it went.
+   */
+  private async closeApproval(draftId: string): Promise<void> {
+    const item = this.state.pending.find((i) => i.draftId === draftId && i.status === "open");
+    const decision = this.decided.get(draftId);
+    if (!item || !decision) return;
+    if (decision.outcome === "sent" && decision.by !== "owner") {
+      const how = decision.by === "auto" ? "Sent by Auto after its 10-second hold" : "Sent under your standing approval";
+      await this.engine.pending.dismiss(item.id, how).catch(() => null);
+      return;
+    }
+    const label = decision.outcome === "sent" ? APPROVE_CHOICE : DISCARD_CHOICE;
+    await this.engine.pending.answer(item.id, { kind: "choice", label }).catch(() => null);
   }
 
   async answerPending(id: string, answer: PendingAnswer): Promise<void> {
     const item = this.state.pending.find((i) => i.id === id);
-    const text = answer.kind === "choice" ? answer.label : answer.text.trim();
-    if (!item || !text) return;
-    if (item.kind === "approval") {
-      if (item.status !== "open" || !item.draftId) return;
-      // Only an explicit choice decides a send; free text is kept as a note and never sends.
-      if (answer.kind === "text") {
-        this.patchPending(id, { note: text });
-        return;
-      }
-      if (answer.label === APPROVE_CHOICE) this.deliver(item.draftId, "owner");
-      else if (answer.label === DISCARD_CHOICE) this.removeDraft(item.draftId);
+    if (!item) return;
+    if (item.kind === "approval" && item.status === "open" && answer.kind === "choice") {
+      // The gate's decisions. Any other choice decides nothing.
+      if (answer.label === APPROVE_CHOICE) this.approve(item);
+      else if (answer.label === DISCARD_CHOICE) this.discard(item);
+      await this.readPending();
       return;
     }
-    if (answer.kind === "choice" && !item.suggested.some((s) => s.label === answer.label)) return;
-    const at = this.now();
-    if (item.status === "assumed") {
-      // A changed answer replaces the manager's assumption; it redoes what depended on it.
-      this.patchPending(id, { status: "answered", answer: text, answeredBy: "person", answeredAt: at, changed: text !== item.answer });
+    // Everything else goes to the list, which delivers it to the asker (free text on an
+    // approval is a note there, and sends nothing).
+    await this.engine.pending.answer(id, answer);
+    await this.readPending();
+  }
+
+  private approve(item: PendingItem): void {
+    if (item.draftId) {
+      this.deliver(item.draftId, "owner");
       return;
     }
-    if (item.status !== "open") return;
-    this.patchPending(id, { status: "answered", answer: text, answeredBy: "person", answeredAt: at });
-    if (item.runId) await this.engine.resume(item.runId, text);
+    // A write rlxd denied while the app was away: the gate is back, and the owner said send.
+    if (!item.draft) return;
+    this.set({ activity: [this.activityFor(item.id, item.draft, "owner"), ...this.state.activity] });
+    void this.engine.pending.answer(item.id, { kind: "choice", label: APPROVE_CHOICE }).catch(() => null);
+  }
+
+  private discard(item: PendingItem): void {
+    if (item.draftId && this.state.drafts.some((d) => d.id === item.draftId)) {
+      this.removeDraft(item.draftId);
+      return;
+    }
+    void this.engine.pending.answer(item.id, { kind: "choice", label: DISCARD_CHOICE }).catch(() => null);
   }
 
   async confirmAssumed(id: string): Promise<void> {
     const item = this.state.pending.find((i) => i.id === id);
-    if (item?.status !== "assumed") return;
-    this.patchPending(id, { status: "answered", confirmed: true, answeredAt: this.now() });
+    if (item?.status !== "assumed" || item.answer === undefined) return;
+    const kept: PendingAnswer = item.suggested.some((s) => s.label === item.answer) ? { kind: "choice", label: item.answer } : { kind: "text", text: item.answer };
+    await this.engine.pending.answer(id, kept);
+    await this.readPending();
   }
 
   async dismissPending(id: string): Promise<void> {
     const item = this.state.pending.find((i) => i.id === id);
     if (!item || item.status !== "open") return;
-    if (item.kind === "approval" && item.draftId) {
-      this.removeDraft(item.draftId);
-      return;
-    }
-    this.patchPending(id, { status: "dismissed", answeredAt: this.now() });
+    if (item.kind === "approval") this.discard(item);
+    else await this.engine.pending.dismiss(id);
+    await this.readPending();
   }
 
   private seePending(): void {
-    const seen = Math.max(this.state.pendingMarker.seen, newestSeq(this.state.pending));
-    if (seen !== this.state.pendingMarker.seen) this.set({ pendingMarker: { ...this.state.pendingMarker, seen } });
+    const newest = newestSeq(this.state.pending);
+    if (newest > this.state.pendingMarker.seen) this.set({ pendingMarker: { ...this.state.pendingMarker, seen: newest } });
+    void this.engine.pending.seen(newest).catch(() => {});
   }
 
   async markPendingSeen(): Promise<void> {
     this.seePending();
+    await this.readPending();
   }
 
   async setPendingMuted(muted: boolean): Promise<void> {
     this.set({ pendingMarker: { ...this.state.pendingMarker, muted } });
+    await this.engine.pending.mute(muted);
   }
 
   async setPendingEnabled(enabled: boolean): Promise<void> {
-    this.set({ pendingMarker: { ...this.state.pendingMarker, enabled } });
-  }
-
-  /** The manager assumes the first suggested answer for open items past their time (never owner-only ones). */
-  assumeDue(): void {
-    const now = this.now();
-    if (!this.state.pending.some((item) => canAssume(item, now))) return;
-    this.set({
-      pending: this.state.pending.map((item) =>
-        canAssume(item, now) ? { ...item, status: "assumed", answer: item.suggested[0]?.label, answeredBy: "manager-assumed", answeredAt: now } : item,
-      ),
-    });
+    await this.updateServiceSettings({ pendingOn: enabled });
   }
 }

@@ -18,6 +18,8 @@ export type Screen =
   | { name: "agents" }
   | { name: "channel"; id: string }
   | { name: "approvals"; tab: "drafts" | "standing" | "activity" }
+  /** "Pending on you": everything that waits on the owner, in one list. */
+  | { name: "pending" }
   | { name: "settings"; section?: "send-safety" | "appearance" | "agent" | "developer" | "about" }
   | { name: "runs"; runId?: string }
   | { name: "fleet" }
@@ -250,6 +252,8 @@ export function screenTitle(screen: Screen): string {
       return "Chat";
     case "approvals":
       return "Approvals";
+    case "pending":
+      return "Pending on you";
     case "runs":
       return "Runs";
     case "settings":

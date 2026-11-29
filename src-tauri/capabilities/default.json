@@ -5,6 +5,7 @@
   "webviews": ["main"],
   "permissions": [
     "core:default",
+    "core:window:allow-set-badge-label",
     "allow-app-info",
     "allow-report-first-paint",
     "allow-widgets-policy",

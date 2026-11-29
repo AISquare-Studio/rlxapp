@@ -12,13 +12,36 @@ export interface MenuItem {
  * The ⋯ menu: a card's secondary actions, so each card shows one primary action (calm rule).
  * Opens on click, Enter or Space; arrow keys move, Home and End jump to the first and last item;
  * Escape or a click outside closes it. Choosing an item returns focus to the ⋯ button, so the
- * keyboard never falls back to the page.
+ * keyboard never falls back to the page. `open` and `onOpenChange` let a host open it too (a
+ * right-click on the row it belongs to).
  */
-export function MoreMenu({ label, items }: { label: string; items: MenuItem[] }) {
-  const [open, setOpen] = useState(false);
+export function MoreMenu({
+  label,
+  items,
+  open: controlled,
+  onOpenChange,
+  className,
+}: {
+  label: string;
+  items: MenuItem[];
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  className?: string;
+}) {
+  const [own, setOwn] = useState(false);
+  const open = controlled ?? own;
+  const setOpen = (next: boolean) => {
+    if (controlled === undefined) setOwn(next);
+    onOpenChange?.(next);
+  };
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
+  // The outside-click listener closes through the latest setter, whoever controls the menu.
+  const setOpenRef = useRef(setOpen);
+  useEffect(() => {
+    setOpenRef.current = setOpen;
+  });
 
   useEffect(() => {
     if (!open) return undefined;
@@ -26,7 +49,7 @@ export function MoreMenu({ label, items }: { label: string; items: MenuItem[] })
     const node = root.current;
     node?.querySelector<HTMLButtonElement>("[role='menuitem']:not(:disabled)")?.focus();
     const onPointer = (event: PointerEvent) => {
-      if (node && !node.contains(event.target as Node)) setOpen(false);
+      if (node && !node.contains(event.target as Node)) setOpenRef.current(false);
     };
     window.addEventListener("pointerdown", onPointer);
     return () => {
@@ -56,7 +79,7 @@ export function MoreMenu({ label, items }: { label: string; items: MenuItem[] })
   };
 
   return (
-    <div className="more-menu" ref={root} onKeyDown={onKeyDown}>
+    <div className={`more-menu${className ? ` ${className}` : ""}`} ref={root} onKeyDown={onKeyDown}>
       <button
         ref={button}
         type="button"
@@ -65,7 +88,7 @@ export function MoreMenu({ label, items }: { label: string; items: MenuItem[] })
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? id : undefined}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => setOpen(!open)}
       >
         <Icon name="more" size={16} />
       </button>

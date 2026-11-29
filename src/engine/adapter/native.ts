@@ -4,6 +4,7 @@
  */
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 
 /** Shape returned by the Rust `app_info` command (src-tauri/src/lib.rs). */
 export interface NativeAppInfo {
@@ -22,6 +23,14 @@ export function nativeAppInfo(): Promise<NativeAppInfo> {
 export async function nativeReportFirstPaint(epochMs: number, source: string): Promise<void> {
   await invoke("report_first_paint", { epochMs, source });
 }
+
+/** The macOS Dock badge: one dot, or none. Never a count (`setBadgeCount` stays unused). */
+export async function nativeSetDockDot(on: boolean): Promise<void> {
+  await getCurrentWindow().setBadgeLabel(on ? DOCK_DOT : undefined);
+}
+
+/** The Dock badge's only label: a dot. */
+export const DOCK_DOT = "•";
 
 // ---- the widget host (src-tauri/src/widget_host; main webview only) ----------------------
 

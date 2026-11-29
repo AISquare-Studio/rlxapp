@@ -13,4 +13,14 @@ export interface DemoControls {
   setClaudeState(state: ClaudeMock): void;
   /** Makes the next Slack fetch find `count` new messages, so it takes a model turn. */
   simulateNewSlack(count?: number): void;
+
+  // ---- "Pending on you" ----------------------------------------------------------------------
+  /** A new item arrives from one of rlx's sources (a board question, a release, a pane dialog, a blocked task). */
+  addPendingItem(): void;
+  /** Time passes for the list (a day by default): every item ages by `ms`, then the manager makes its pass. */
+  advancePendingClock(ms?: number): void;
+  /** The manager's pass: it assumes the first suggested answer of every due item that isn't owner-only; returns how many. */
+  assumeDue(): number;
+  /** Another device opens the Pending section: the shared last-seen marker moves to the newest item. */
+  openPendingElsewhere(): void;
 }

@@ -41,6 +41,8 @@ import {
   BRIEFING,
 } from "./data.ts";
 import { wantsBriefing } from "../runs.ts";
+import type { PendingItem } from "../../core/pending.ts";
+import { FakePending, seedPending } from "./pending.ts";
 
 export type { ClaudeMock } from "../demo.ts";
 
@@ -68,15 +70,19 @@ interface RunRecord {
 export interface FakeEngineOptions {
   /** Milliseconds between scripted steps of a task. */
   stepMs?: number;
-  /** Seed the task list with one run in each state. */
+  /** Seed the task list with one run in each state, and "Pending on you" with every source and status. */
   seed?: boolean;
+  /** "Pending on you"'s items, instead of the seed's. */
+  pending?: PendingItem[];
   now?: () => number;
 }
 
 const MAX_RUNNING_TASKS = 2;
 
 /** rlx's defaults: the service starts at login, and its tray icon is the colour '\'. */
-export const DEFAULT_HOST_SETTINGS: HostSettings = { startAtLogin: true, serviceTrayIcon: "color" };
+export const DEFAULT_HOST_SETTINGS: HostSettings = { startAtLogin: true, serviceTrayIcon: "color", pendingOn: true, pendingMuted: false };
+
+const DAY_MS = 24 * 3_600_000;
 
 export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
   private readonly records = new Map<RunId, RunRecord>();
@@ -91,11 +97,24 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
   private readonly hosts = new Map<string, HostSettings>([["local", { ...DEFAULT_HOST_SETTINGS }]]);
   private readonly host = "local";
   private readonly hostListeners = new Set<(settings: HostSettings) => void>();
+  /** The host's "Pending on you" list (rlxd's `pending.*`). */
+  readonly pending: FakePending;
 
   constructor(options: FakeEngineOptions = {}) {
     this.stepMs = options.stepMs ?? 1400;
     this.now = options.now ?? Date.now;
-    if (options.seed ?? true) this.seed();
+    const seed = options.seed ?? true;
+    this.pending = new FakePending(
+      {
+        now: () => this.now(),
+        resumeRun: (run, reply) => this.resume(run, reply),
+        setMuted: async (muted) => {
+          await this.updateHostSettings({ pendingMuted: muted });
+        },
+      },
+      options.pending ?? (seed ? seedPending(this.now()) : []),
+    );
+    if (seed) this.seed();
   }
 
   // ---- DemoControls ----------------------------------------------------------------------
@@ -112,6 +131,22 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
 
   claudeState(): ClaudeMock {
     return this.claude;
+  }
+
+  addPendingItem(): void {
+    void this.pending.addDemoItem();
+  }
+
+  advancePendingClock(ms = DAY_MS): void {
+    this.pending.advance(ms);
+  }
+
+  assumeDue(): number {
+    return this.pending.assumeDue();
+  }
+
+  openPendingElsewhere(): void {
+    this.pending.openElsewhere();
   }
 
   // ---- Engine --------------------------------------------------------------------------
@@ -229,6 +264,8 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
     }
     record.state = "queued";
     record.failureReason = undefined;
+    // Answered in the run itself: its question leaves the list as answered (a no-op when the list delivered it).
+    if (reply) this.pending.closeRun(run, reply);
     if (reply) this.emit(record, { type: "text", delta: `Got it: “${reply}”. Continuing.` });
     record.pending = ["Picking up where I left off.", "Applying your answer.", "Done."];
     this.schedule();
@@ -244,6 +281,8 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
     record.pending = [];
     record.state = "failed";
     record.failureReason = "cancelled";
+    // A cancelled run's questions are moot: dismissed, never answered.
+    this.pending.closeRun(run);
     this.emit(record, { type: "finished", status: "cancelled", reason: "cancelled" });
     this.schedule();
     this.changed();
@@ -319,6 +358,8 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
     if (event.type === "finished") record.finishedAt = this.now();
     const seq: Seq<RunEvent> = { seq: record.events.length + 1, event };
     record.events.push(seq);
+    // A run's question is one of rlxd's own sources for "Pending on you".
+    if (event.type === "question") this.pending.addRunQuestion(record.req.id, seq.seq, event.text, record.title, record.req.agentId ?? "Your task");
     for (const listener of record.listeners) listener(seq);
   }
 

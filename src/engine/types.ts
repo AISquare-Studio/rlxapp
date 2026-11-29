@@ -5,6 +5,7 @@
  * `RlxEngine` lives in the Rust core and talks to rlxd; the UI shell runs on `FakeEngine`
  * (./fake/), which implements the same shapes with scripted, mock data.
  */
+import type { NewPendingItem, PendingAnswer, PendingItem } from "../core/pending.ts";
 
 export type RunId = string;
 
@@ -161,6 +162,48 @@ export interface HostSettings {
   startAtLogin: boolean;
   /** The service's one menu-bar / tray icon: rlx's '\' in colour, or a monochrome template. */
   serviceTrayIcon: "color" | "template";
+  /** "Pending on you" is on (the default); off hides it on every surface. */
+  pendingOn: boolean;
+  /** No unread dot anywhere (the app, the TUI, the tray); the list still shows. */
+  pendingMuted: boolean;
+}
+
+/**
+ * "Pending on you": the host's one list of what waits on the owner, mirroring rlxd's planned
+ * `pending.*` (owner brief, pending-on-you.md; the 0.10.3 handoff addendum). rlxd's sources add
+ * to it on their own (board questions, blocked tasks, failed handovers, dialogs left open in
+ * panes, runs' questions, writes it denied while the app was away); a client adds what only it
+ * knows (the app's send gate: the drafts it holds).
+ */
+export interface PendingApi {
+  /** `pending.list`: every item, whatever its status. */
+  list(): Promise<PendingItem[]>;
+  /** `pending.show`: one item; null if the list doesn't have it. */
+  show(id: string): Promise<PendingItem | null>;
+  /** `pending.add`: a client's own source. Idempotent by `key`: the same key returns the item it added. */
+  add(item: NewPendingItem): Promise<PendingItem>;
+  /**
+   * `pending.answer`: records the answer and delivers it to the asker (a board answer, a pane
+   * reply, a run resumed, the gate's decision). An assumed item takes a new answer (changed: the
+   * manager redoes the dependent work) or the same one (confirmed). An approval is decided only
+   * by an explicit choice; free text on one is a note and never sends. Resolves with the item
+   * as it now is (unchanged if the answer didn't apply), or null for an unknown id.
+   */
+  answer(id: string, answer: PendingAnswer): Promise<PendingItem | null>;
+  /**
+   * `pending.dismiss`: closes an open item without the owner's answer: the owner dismissed it,
+   * or its asker withdrew it (`reason` says why, e.g. the gate sent the draft under Auto).
+   */
+  dismiss(id: string, reason?: string): Promise<PendingItem | null>;
+  /**
+   * `pending.seen`: the per-user last-seen marker (the newest item seq seen, on any device).
+   * With a seq it moves the marker forward to it (never back); resolves with the marker.
+   */
+  seen(seq?: number): Promise<number>;
+  /** `pending.mute`: the host's `pendingMuted` setting (fires the host-settings event). */
+  mute(muted: boolean): Promise<void>;
+  /** `pending.changed`: an item or the marker changed, from any client or source. */
+  onChanged(listener: () => void): Unsubscribe;
 }
 
 export interface Engine {
@@ -190,6 +233,8 @@ export interface Engine {
   updateHostSettings(patch: Partial<HostSettings>): Promise<HostSettings>;
   /** Fires when this host's settings change, from any client. */
   onHostSettingsChanged(listener: (settings: HostSettings) => void): Unsubscribe;
+  /** The host's "Pending on you" list and its unread marker. */
+  readonly pending: PendingApi;
 }
 
 /** Developer mode's reads (architecture §9): rlx's fleet, board and panes, through the engine. */

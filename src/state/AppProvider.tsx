@@ -19,9 +19,11 @@ export interface AppProviderProps {
 
 let toastCounter = 0;
 
-/** What a screen shows, for the core's unread counts. */
+/** What a screen shows, for the core's unread counts and the Pending dot's marker. */
 function surfaceOf(screen: Screen): Surface | null {
-  return screen.name === "channel" ? { kind: "channel", id: screen.id } : null;
+  if (screen.name === "channel") return { kind: "channel", id: screen.id };
+  if (screen.name === "pending") return { kind: "pending" };
+  return null;
 }
 
 export function AppProvider({ core, engine, developer, platform, now = Date.now, demo, children }: AppProviderProps) {

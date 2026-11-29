@@ -1,0 +1,432 @@
+/**
+ * FakePending: the FakeEngine's "Pending on you" list, standing in for rlxd's `pending` table in
+ * the rlx home and its `pending.*` API. It plays rlxd's parts: its sources add items (a run's
+ * question here; the seed and the demo add the rest), an answer is delivered to its asker, and
+ * the per-user last-seen marker is shared by every client. It also plays the manager, which
+ * assumes safe items once they wait past `assumeAfter`, and a second device opening the section.
+ */
+import { SLACK } from "../../core/connectors.ts";
+import {
+  APPROVE_CHOICE,
+  DISCARD_CHOICE,
+  canAssume,
+  isOwnerOnly,
+  newestSeq,
+  type NewPendingItem,
+  type PendingAnswer,
+  type PendingItem,
+} from "../../core/pending.ts";
+import type { PendingApi, Unsubscribe } from "../types.ts";
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+/** The manager assumes a safe item after this long, unless the item says otherwise (brief: 24 h). */
+export const DEFAULT_ASSUME_AFTER_MS = 24 * HOUR;
+
+export interface FakePendingHooks {
+  now: () => number;
+  /** Delivers an answer to the run that asked: rlxd resumes it with the reply. */
+  resumeRun: (runId: string, reply: string) => Promise<void>;
+  /** Writes the host's `pendingMuted` setting. */
+  setMuted: (muted: boolean) => Promise<void>;
+}
+
+/** Where an answer went, as the list records it. */
+function deliveryFor(item: PendingItem): string {
+  switch (item.kind) {
+    case "question":
+      return item.runId ? "Sent to the run, which picked up again" : `Posted on the board for ${item.asker}`;
+    case "blocked":
+      return `Unblocked: ${item.asker} has your answer`;
+    case "handover":
+      return `Passed to the manager, who tells ${item.asker}`;
+    case "dialog":
+      return `Answered in ${item.asker}'s pane; the dialog closed`;
+    case "approval":
+      return item.draft ? `Sent to ${item.draft.destination}` : "Sent";
+  }
+}
+
+export class FakePending implements PendingApi {
+  private items: PendingItem[];
+  private head: number;
+  private marker = 0;
+  private ids = 0;
+  private demoNext = 0;
+  private readonly listeners = new Set<() => void>();
+  private readonly hooks: FakePendingHooks;
+
+  constructor(hooks: FakePendingHooks, seed: PendingItem[] = []) {
+    this.hooks = hooks;
+    this.items = structuredClone(seed);
+    this.head = newestSeq(this.items);
+  }
+
+  // ---- pending.* ---------------------------------------------------------------------------
+
+  list(): Promise<PendingItem[]> {
+    return Promise.resolve(structuredClone([...this.items].sort((a, b) => a.seq - b.seq)));
+  }
+
+  show(id: string): Promise<PendingItem | null> {
+    const item = this.find(id);
+    return Promise.resolve(item ? structuredClone(item) : null);
+  }
+
+  add(input: NewPendingItem): Promise<PendingItem> {
+    const known = input.key ? this.items.find((i) => i.key === input.key) : undefined;
+    if (known) return Promise.resolve(structuredClone(known));
+    this.ids += 1;
+    const item: PendingItem = {
+      ...structuredClone(input),
+      id: `pnd-${this.ids}`,
+      seq: ++this.head,
+      // The list applies the owner-only rule itself, whatever the source said.
+      ownerOnly: isOwnerOnly(input),
+      status: "open",
+    };
+    this.items.push(item);
+    this.changed();
+    return Promise.resolve(structuredClone(item));
+  }
+
+  async answer(id: string, answer: PendingAnswer): Promise<PendingItem | null> {
+    const item = this.find(id);
+    if (!item) return null;
+    const text = answer.kind === "choice" ? answer.label : answer.text.trim();
+    const applies = text !== "" && (answer.kind === "text" || item.suggested.some((s) => s.label === answer.label));
+    if (!applies) return structuredClone(item);
+    const at = this.hooks.now();
+
+    if (item.status === "assumed") {
+      // The same answer keeps the manager's assumption; another one changes it, and the
+      // manager redoes the work that depended on it.
+      if (text === item.answer) return this.patch(id, { status: "answered", confirmed: true, answeredAt: at, delivery: "Kept: the manager carries on" });
+      return this.patch(id, {
+        status: "answered",
+        previousAnswer: item.answer,
+        answer: text,
+        answeredBy: "person",
+        answeredAt: at,
+        changed: true,
+        delivery: "The manager will redo the dependent work",
+      });
+    }
+    if (item.status !== "open") return structuredClone(item);
+
+    if (item.kind === "approval") {
+      // Only an explicit choice decides a send. Free text is a note for the asker; nothing sends.
+      if (answer.kind === "text") return this.patch(id, { note: text });
+      if (text === DISCARD_CHOICE) {
+        return this.patch(id, { status: "answered", answer: text, answeredBy: "person", answeredAt: at, delivery: "Discarded: nothing was sent" });
+      }
+      if (text !== APPROVE_CHOICE) return structuredClone(item);
+    }
+    const answered = this.patch(id, { status: "answered", answer: text, answeredBy: "person", answeredAt: at, delivery: deliveryFor(item) });
+    if (item.runId) await this.hooks.resumeRun(item.runId, text).catch(() => {});
+    return answered;
+  }
+
+  dismiss(id: string, reason?: string): Promise<PendingItem | null> {
+    const item = this.find(id);
+    if (!item) return Promise.resolve(null);
+    if (item.status !== "open") return Promise.resolve(structuredClone(item));
+    return Promise.resolve(this.patch(id, { status: "dismissed", answeredAt: this.hooks.now(), delivery: reason ?? `Dismissed: nothing went to ${item.asker}` }));
+  }
+
+  seen(seq?: number): Promise<number> {
+    if (seq !== undefined && seq > this.marker) {
+      this.marker = Math.min(seq, this.head);
+      this.changed();
+    }
+    return Promise.resolve(this.marker);
+  }
+
+  mute(muted: boolean): Promise<void> {
+    return this.hooks.setMuted(muted);
+  }
+
+  onChanged(listener: () => void): Unsubscribe {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  // ---- rlxd's own sources --------------------------------------------------------------------
+
+  /** A run asked the owner something (its `question` event): one item per question. */
+  addRunQuestion(runId: string, seq: number, text: string, title: string, asker: string): void {
+    void this.add({ key: `run:${runId}:${seq}`, kind: "question", asker, title, text, suggested: [], topic: "clarification", createdAt: this.hooks.now(), runId });
+  }
+
+  /**
+   * A run stopped waiting without an answer from the list: answered in the run itself (a reply),
+   * or cancelled (its questions are moot: dismissed, never "answered by the person").
+   */
+  closeRun(runId: string, reply?: string): void {
+    const at = this.hooks.now();
+    let touched = false;
+    this.items = this.items.map((item) => {
+      if (item.runId !== runId || item.status !== "open") return item;
+      touched = true;
+      return reply
+        ? { ...item, status: "answered", answer: reply, answeredBy: "person", answeredAt: at, delivery: "Answered in the run" }
+        : { ...item, status: "dismissed", answeredAt: at, delivery: "The run was stopped" };
+    });
+    if (touched) this.changed();
+  }
+
+  // ---- the manager and the demo --------------------------------------------------------------
+
+  /** The manager's pass: assumes the first suggested answer of every due item that isn't owner-only. */
+  assumeDue(): number {
+    const now = this.hooks.now();
+    const due = this.items.filter((item) => canAssume(item, now));
+    if (!due.length) return 0;
+    const ids = new Set(due.map((item) => item.id));
+    this.items = this.items.map((item) =>
+      ids.has(item.id)
+        ? { ...item, status: "assumed", answer: item.suggested[0]?.label, answeredBy: "manager-assumed", answeredAt: now, delivery: "The manager went ahead with this" }
+        : item,
+    );
+    this.changed();
+    return due.length;
+  }
+
+  /** Time passes for the list: every item is `ms` older, then the manager makes its pass. */
+  advance(ms: number): void {
+    const back = (t: number | undefined) => (t === undefined ? undefined : t - ms);
+    this.items = this.items.map((item) => ({ ...item, createdAt: item.createdAt - ms, assumeAfter: back(item.assumeAfter), answeredAt: back(item.answeredAt) }));
+    if (!this.assumeDue()) this.changed();
+  }
+
+  /** Another device opens the Pending section: the shared marker moves to the newest item. */
+  openElsewhere(): void {
+    void this.seen(this.head);
+  }
+
+  /** A new item arrives from one of rlx's sources, in turn. */
+  addDemoItem(): Promise<PendingItem> {
+    const make = DEMO_ITEMS[this.demoNext % DEMO_ITEMS.length] ?? DEMO_ITEMS[0];
+    this.demoNext += 1;
+    if (!make) throw new Error("no demo items");
+    return this.add({ ...make(this.hooks.now()), key: `demo:${this.demoNext}` });
+  }
+
+  // ---- internals -----------------------------------------------------------------------------
+
+  private find(id: string): PendingItem | undefined {
+    return this.items.find((item) => item.id === id);
+  }
+
+  private patch(id: string, patch: Partial<PendingItem>): PendingItem | null {
+    let next: PendingItem | null = null;
+    this.items = this.items.map((item) => {
+      if (item.id !== id) return item;
+      next = { ...item, ...patch };
+      return next;
+    });
+    this.changed();
+    return next ? structuredClone(next) : null;
+  }
+
+  private changed(): void {
+    for (const listener of this.listeners) listener();
+  }
+}
+
+/** What the demo's "a new item arrives" adds, in turn: each of rlx's sources. Every name is a placeholder. */
+const DEMO_ITEMS: ((now: number) => NewPendingItem)[] = [
+  (now) => ({
+    kind: "question",
+    project: "rlx-app",
+    asker: "coder-api",
+    title: "List pagination",
+    text: "Cursor or page-number pagination for the new list endpoint?",
+    suggested: [
+      { label: "Cursor", description: "Stable while items are added" },
+      { label: "Page numbers", description: "Simpler links" },
+    ],
+    topic: "clarification",
+    createdAt: now,
+    assumeAfter: now + DEFAULT_ASSUME_AFTER_MS,
+  }),
+  (now) => ({
+    kind: "question",
+    project: "rlx-app",
+    asker: "manager",
+    title: "Release 0.4.2",
+    text: "Everything planned for 0.4.2 is merged. Tag and publish the release?",
+    suggested: [{ label: "Publish" }, { label: "Not yet" }],
+    topic: "release",
+    createdAt: now,
+    assumeAfter: now + DEFAULT_ASSUME_AFTER_MS,
+  }),
+  (now) => ({
+    kind: "dialog",
+    project: "rlx-app",
+    asker: "coder-ui",
+    title: "Question in coder-ui's pane",
+    text: "Use the existing icon set for the new screen, or draw new icons?",
+    suggested: [{ label: "Existing icons" }, { label: "New icons" }],
+    topic: "preference",
+    createdAt: now,
+    assumeAfter: now + DEFAULT_ASSUME_AFTER_MS,
+  }),
+  (now) => ({
+    kind: "blocked",
+    project: "billing",
+    asker: "coder-billing",
+    title: "Invoice numbers",
+    text: "Restart invoice numbers every year, or keep counting?",
+    suggested: [{ label: "Keep counting" }, { label: "Restart yearly" }],
+    topic: "clarification",
+    createdAt: now,
+    assumeAfter: now + DEFAULT_ASSUME_AFTER_MS,
+  }),
+];
+
+/**
+ * The seed: every source and every status, owner-only items among them (one waits past its
+ * assume time, and stays open). Every name is a placeholder.
+ */
+export function seedPending(now: number): PendingItem[] {
+  const items: Omit<PendingItem, "seq">[] = [
+    {
+      id: "pnd-seed-board",
+      kind: "question",
+      project: "rlx-app",
+      asker: "coder-api",
+      title: "Scheduler date library",
+      text: "Which date library should the scheduler use?",
+      suggested: [
+        { label: "date-fns", description: "Small, and the web app already uses it" },
+        { label: "Temporal polyfill", description: "The coming standard; adds about 40 kB" },
+      ],
+      topic: "clarification",
+      ownerOnly: false,
+      createdAt: now - 2 * HOUR,
+      assumeAfter: now + 22 * HOUR,
+      status: "open",
+    },
+    {
+      id: "pnd-seed-merge",
+      kind: "question",
+      project: "rlx-app",
+      asker: "manager",
+      title: "Merge to main",
+      text: "PR 41 (the billing export) passed review and CI. Merge it into main?",
+      suggested: [{ label: "Merge" }, { label: "Wait" }],
+      topic: "merge-to-main",
+      ownerOnly: true,
+      createdAt: now - 30 * HOUR,
+      // Past its assume time, and still open: only the owner merges to main.
+      assumeAfter: now - 6 * HOUR,
+      status: "open",
+    },
+    {
+      id: "pnd-seed-blocked",
+      kind: "blocked",
+      project: "billing",
+      asker: "coder-billing",
+      title: "Billing export is blocked",
+      text: "Customers in the EU open the CSV in a spreadsheet. Comma or semicolon as the separator?",
+      suggested: [
+        { label: "Semicolon", description: "What spreadsheets expect in most EU locales" },
+        { label: "Comma", description: "The CSV default" },
+      ],
+      topic: "clarification",
+      ownerOnly: false,
+      createdAt: now - 5 * HOUR,
+      assumeAfter: now + 19 * HOUR,
+      status: "open",
+    },
+    {
+      id: "pnd-seed-permission",
+      kind: "dialog",
+      project: "rlx-app",
+      asker: "tester",
+      title: "Permission prompt in tester's pane",
+      text: "tester wants to run: rm -rf build/ e2e/.cache",
+      suggested: [{ label: "Allow once" }, { label: "Deny" }],
+      topic: "deleting",
+      ownerOnly: true,
+      createdAt: now - 40 * MINUTE,
+      status: "open",
+    },
+    {
+      id: "pnd-seed-absent-write",
+      kind: "approval",
+      asker: "Slack agent",
+      title: "Post in #launch",
+      text: "The Slack agent wanted to post while the app was closed, so rlx held it for you.",
+      suggested: [{ label: APPROVE_CHOICE }, { label: DISCARD_CHOICE }],
+      topic: "sending",
+      ownerOnly: true,
+      createdAt: now - 3 * HOUR,
+      status: "open",
+      draft: {
+        connector: SLACK,
+        tool: "mcp__claude_ai_Slack__slack_send_message",
+        destination: "#launch",
+        body: "Reminder: the launch checklist review is at 15:00 today.",
+        args: { channel_id: "C0LAUNCH", message: "Reminder: the launch checklist review is at 15:00 today." },
+      },
+    },
+    {
+      id: "pnd-seed-handover",
+      kind: "handover",
+      project: "rlx-app",
+      asker: "coder-ui",
+      title: "Handover failed",
+      text: "coder-ui hit its usage limit, and the handover failed: no other account has the Figma connector. What should it do?",
+      suggested: [
+        { label: "Wait for the reset", description: "About 2 hours" },
+        { label: "Hand over without Figma" },
+      ],
+      topic: "clarification",
+      ownerOnly: false,
+      createdAt: now - 8 * HOUR,
+      assumeAfter: now + 16 * HOUR,
+      status: "answered",
+      answer: "Wait for the reset",
+      answeredBy: "person",
+      answeredAt: now - 7 * HOUR,
+      delivery: "Passed to the manager, who tells coder-ui",
+    },
+    {
+      id: "pnd-seed-assumed",
+      kind: "dialog",
+      project: "rlx-app",
+      asker: "reviewer",
+      title: "Question in reviewer's pane",
+      text: "Squash the 6 commits into one, or keep them?",
+      suggested: [{ label: "Squash" }, { label: "Keep them" }],
+      topic: "preference",
+      ownerOnly: false,
+      createdAt: now - 28 * HOUR,
+      assumeAfter: now - 4 * HOUR,
+      status: "assumed",
+      answer: "Squash",
+      answeredBy: "manager-assumed",
+      answeredAt: now - 4 * HOUR,
+      delivery: "The manager went ahead with this",
+    },
+    {
+      id: "pnd-seed-dismissed",
+      kind: "blocked",
+      project: "docs",
+      asker: "coder-docs",
+      title: "Docs site URLs",
+      text: "Should the docs site keep the old URL scheme?",
+      suggested: [{ label: "Keep it" }, { label: "Switch" }],
+      topic: "preference",
+      ownerOnly: false,
+      createdAt: now - 26 * HOUR,
+      assumeAfter: now - 2 * HOUR,
+      status: "dismissed",
+      answeredAt: now - 20 * HOUR,
+      delivery: "Dismissed: nothing went to coder-docs",
+    },
+  ];
+  return items.map((item, i) => ({ ...item, seq: i + 1 }));
+}

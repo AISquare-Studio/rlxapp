@@ -44,6 +44,11 @@ test("every screen is reachable by clicking from Home, with no console errors", 
   await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
   await twoPanes();
 
+  await nav.getByRole("button", { name: /^Pending on you/ }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Pending on you" })).toBeVisible();
+  await expect(page.getByTestId("pending-card").first()).toBeVisible();
+  await twoPanes();
+
   await nav.getByRole("button", { name: /^Approvals/ }).click();
   await twoPanes();
   await page.getByRole("tab", { name: /Standing approvals/ }).click();

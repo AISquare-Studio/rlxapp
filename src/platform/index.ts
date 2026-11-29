@@ -6,10 +6,12 @@
  * are absent, so the adapter falls back to in-memory mocks and the UI still runs.
  */
 import { isTauri } from "@tauri-apps/api/core";
+import type { OsBadge } from "../core/pending.ts";
 import {
   nativeAppInfo,
   nativeOnWidgetAction,
   nativeReportFirstPaint,
+  nativeSetDockDot,
   nativeWidgetsHide,
   nativeWidgetsMount,
   nativeWidgetsPolicy,
@@ -60,6 +62,11 @@ export interface Platform {
    * webview draws above main's DOM, so it hides while covered (follow-up 7).
    */
   setWidgetsCovered(covered: boolean): void;
+  /**
+   * The OS badge for "Pending on you" (the macOS Dock): a dot, never a count. The tray's dot
+   * belongs to the rlx service; the app only moves the shared last-seen marker.
+   */
+  setOsBadge(badge: OsBadge): void;
 }
 
 const nativeWidgetHost = new WidgetHost({
@@ -72,6 +79,7 @@ const nativeWidgetHost = new WidgetHost({
 });
 
 let nativePolicy: Promise<WidgetPolicy> | null = null;
+let nativeOs: Promise<string> | null = null;
 
 /** The core's policy, read once: it can't change while the app runs. */
 function readNativePolicy(): Promise<WidgetPolicy> {
@@ -99,6 +107,13 @@ export const nativePlatform: Platform = {
   widgetHost: nativeWidgetHost,
   setWidgetsCovered(covered) {
     void nativeWidgetHost.setCovered(covered);
+  },
+  setOsBadge(badge) {
+    // macOS only: Windows' taskbar overlay needs an icon image, and Linux offers only a count.
+    nativeOs ??= nativeAppInfo().then((info) => info.os);
+    void nativeOs
+      .then((os) => (os === "macos" ? nativeSetDockDot(badge?.kind === "dot") : undefined))
+      .catch((error: unknown) => console.error("setOsBadge failed", error));
   },
 };
 
@@ -128,6 +143,10 @@ export const browserPlatform: Platform = {
   },
   setWidgetsCovered() {
     // The preview's widgets are main-window DOM, so an overlay already paints above them.
+  },
+  setOsBadge(badge) {
+    // No Dock in a browser: the preview marks the page instead, so its checks can read it.
+    document.documentElement.dataset.osBadge = badge ? badge.kind : "none";
   },
 };
 

@@ -1,0 +1,193 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it } from "vitest";
+import { App } from "../App.tsx";
+import { browserPlatform } from "../platform/index.ts";
+import { DEFAULT_SETTINGS } from "../state/model.ts";
+import { fakeServices } from "../test/fakeServices.ts";
+
+beforeEach(() => {
+  localStorage.clear();
+});
+
+/** The app past onboarding, on the seeded fake engine: 7 items open (5 from rlx's sources, a run's question, a draft). */
+async function openApp() {
+  const services = fakeServices({ settings: { ...DEFAULT_SETTINGS, onboarded: true }, stepMs: 50 });
+  render(<App platform={browserPlatform} {...services} />);
+  const nav = await screen.findByRole("navigation", { name: "Navigation" });
+  await waitFor(() => expect(count()).toBe("7"));
+  return { ...services, nav };
+}
+
+const pendingLink = (nav: HTMLElement) => within(nav).getByRole("button", { name: /^Pending on you/ });
+const count = () => screen.queryByTestId("pending-count")?.textContent ?? null;
+const dot = () => screen.queryByTestId("pending-dot");
+const osBadge = () => document.documentElement.dataset.osBadge;
+const card = (title: string) => screen.queryAllByTestId("pending-card").find((c) => within(c).queryByText(title, { selector: "strong" }));
+const cardOf = (title: string) => {
+  const found = card(title);
+  if (!found) throw new Error(`no open card "${title}"`);
+  return found;
+};
+
+async function openPending(nav: HTMLElement) {
+  fireEvent.click(pendingLink(nav));
+  await screen.findByRole("heading", { level: 1, name: "Pending on you" });
+}
+
+function answeredRows(): HTMLElement[] {
+  const fold = screen.getByTestId("pending-answered");
+  if (!fold.hasAttribute("open")) fireEvent.click(within(fold).getByText(/^Answered ·/));
+  return within(fold).getAllByTestId("answered-row");
+}
+
+describe("Pending on you", () => {
+  it("counts open items on the rail, and an answer by button or free text leaves Open with its delivery shown", async () => {
+    const { nav } = await openApp();
+    expect(pendingLink(nav).getAttribute("aria-label")).toMatch(/^Pending on you, 7 open/);
+    await openPending(nav);
+    expect(screen.getAllByTestId("pending-card")).toHaveLength(7);
+    // Each card names who asked, and how long ago.
+    expect(within(cardOf("Billing export is blocked")).getByTestId("pending-meta").textContent).toBe("coder-billing · 5 h ago");
+
+    fireEvent.click(within(cardOf("Billing export is blocked")).getByRole("button", { name: "Semicolon" }));
+    await waitFor(() => expect(count()).toBe("6"));
+    expect(card("Billing export is blocked")).toBeUndefined();
+
+    const board = cardOf("Scheduler date library");
+    fireEvent.change(within(board).getByRole("textbox", { name: "Your answer to: Scheduler date library" }), { target: { value: "Temporal, behind a flag" } });
+    fireEvent.click(within(board).getByRole("button", { name: "Reply" }));
+    await waitFor(() => expect(count()).toBe("5"));
+    expect(await screen.findByText("Posted on the board for coder-api", { selector: ".toast span" })).toBeTruthy();
+
+    const rows = answeredRows();
+    expect(rows.find((r) => r.textContent?.includes("Temporal, behind a flag"))?.textContent).toMatch(/Posted on the board for coder-api/);
+    expect(rows.find((r) => r.textContent?.includes("Semicolon"))?.textContent).toMatch(/Unblocked: coder-billing has your answer/);
+  });
+
+  it("shows every answer's free text, and badges owner-only items", async () => {
+    const { nav } = await openApp();
+    await openPending(nav);
+    for (const c of screen.getAllByTestId("pending-card")) expect(within(c).getByRole("textbox")).toBeTruthy();
+    for (const title of ["Merge to main", "Permission prompt in tester's pane", "Post in #launch", "To #launch"]) {
+      expect(within(cardOf(title)).getByText("Only you can decide")).toBeTruthy();
+    }
+    expect(within(cardOf("Billing export is blocked")).queryByText("Only you can decide")).toBeNull();
+  });
+
+  it("keeps a note on an approval without sending, and sends only on Approve and send", async () => {
+    const { nav, core } = await openApp();
+    await openPending(nav);
+    const write = cardOf("Post in #launch");
+    fireEvent.change(within(write).getByRole("textbox", { name: "Note on: Post in #launch" }), { target: { value: "yes, send it" } });
+    fireEvent.click(within(write).getByRole("button", { name: "Add note" }));
+    expect(await within(write).findByText(/Your note: “yes, send it”. Nothing was sent./)).toBeTruthy();
+    expect(count()).toBe("7");
+    expect(core.snapshot().activity.some((a) => a.destination === "#launch")).toBe(false);
+
+    fireEvent.click(within(write).getByRole("button", { name: "Approve and send" }));
+    await waitFor(() => expect(count()).toBe("6"));
+    expect(core.snapshot().activity[0]).toMatchObject({ destination: "#launch", approvedBy: "owner" });
+  });
+
+  it("lists what the manager assumed: Keep confirms it, Change records a new answer and the redo notice", async () => {
+    const { nav, core } = await openApp();
+    await openPending(nav);
+    const assumed = screen.getByTestId("pending-assumed");
+    expect(within(assumed).getByText("Squash")).toBeTruthy();
+    fireEvent.click(within(assumed).getByRole("button", { name: "Change" }));
+    fireEvent.click(within(assumed).getByRole("button", { name: "Keep them" }));
+    await waitFor(() => expect(screen.queryByTestId("pending-assumed")).toBeNull());
+    expect(await screen.findByText("The manager will redo the dependent work", { selector: ".toast span" })).toBeTruthy();
+    const row = answeredRows().find((r) => r.textContent?.includes("Question in reviewer's pane"));
+    expect(row?.textContent).toMatch(/Keep them \(changed from Squash\)/);
+    expect(row?.textContent).toMatch(/The manager will redo the dependent work/);
+    expect(core.snapshot().pending.find((i) => i.id === "pnd-seed-assumed")).toMatchObject({ changed: true, answeredBy: "person" });
+  });
+
+  it("keeps owner-only items open past their time while the manager assumes the safe ones (the demo clock)", async () => {
+    const { nav } = await openApp();
+    await openPending(nav);
+    fireEvent.click(screen.getByRole("button", { name: "More actions for Pending on you" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Skip ahead a day (demo)" }));
+    await waitFor(() => expect(count()).toBe("5"));
+    const assumed = screen.getByTestId("pending-assumed");
+    expect(within(assumed).getAllByTestId("assumed-card").map((c) => c.querySelector("strong")?.textContent)).toEqual(
+      expect.arrayContaining(["Scheduler date library", "Billing export is blocked", "Question in reviewer's pane"]),
+    );
+    // The merge waited 30 hours past its assume time, and still waits: only the owner merges.
+    expect(within(cardOf("Merge to main")).getByTestId("pending-meta").textContent).toBe("manager · 2 days ago");
+    for (const title of ["Merge to main", "Permission prompt in tester's pane", "Post in #launch", "To #launch"]) {
+      expect(card(title)).toBeTruthy();
+      expect(within(assumed).queryByText(title)).toBeNull();
+    }
+  });
+
+  it("hides the badge, the section and the cards with the off switch, and brings them back", async () => {
+    const { nav, engine } = await openApp();
+    await openPending(nav);
+    fireEvent.click(within(nav).getByRole("button", { name: "Settings" }));
+    const toggle = await screen.findByRole("switch", { name: /^Pending on you/ });
+    await waitFor(() => expect((toggle as HTMLInputElement).disabled).toBe(false));
+    fireEvent.click(toggle);
+    await waitFor(() => expect(within(nav).queryByRole("button", { name: /^Pending on you/ })).toBeNull());
+    await expect(engine.hostSettings()).resolves.toMatchObject({ pendingOn: false });
+    expect(count()).toBeNull();
+    expect(osBadge()).toBe("none");
+    // The drafts' dot comes back to Approvals, and Home has no Pending line.
+    expect(within(nav).getByRole("button", { name: "Approvals, 1 waiting" })).toBeTruthy();
+    fireEvent.click(within(nav).getByRole("button", { name: "Dashboard" }));
+    expect(screen.queryByRole("button", { name: /waiting on you$/ })).toBeNull();
+    expect(screen.queryAllByTestId("pending-card")).toHaveLength(0);
+
+    fireEvent.click(within(nav).getByRole("button", { name: "Settings" }));
+    fireEvent.click(await screen.findByRole("switch", { name: /^Pending on you/ }));
+    await waitFor(() => expect(count()).toBe("7"));
+    await openPending(nav);
+    expect(screen.getAllByTestId("pending-card")).toHaveLength(7);
+  });
+
+  it("lights the unread dot only for items added while the section is closed, and clears it for good on opening", async () => {
+    const { nav, demo } = await openApp();
+    // Nothing has been glanced at yet.
+    await waitFor(() => expect(dot()).toBeTruthy());
+    expect(osBadge()).toBe("dot");
+    await openPending(nav);
+    await waitFor(() => expect(dot()).toBeNull());
+    expect(osBadge()).toBe("none");
+    // Added while it's open: no dot.
+    act(() => demo?.addPendingItem());
+    await waitFor(() => expect(count()).toBe("8"));
+    expect(dot()).toBeNull();
+    // Leaving without answering anything keeps it clear.
+    fireEvent.click(within(nav).getByRole("button", { name: "Dashboard" }));
+    expect(dot()).toBeNull();
+    // Added while it's closed: the dot.
+    act(() => demo?.addPendingItem());
+    await waitFor(() => expect(dot()).toBeTruthy());
+    expect(pendingLink(nav).getAttribute("aria-label")).toMatch(/new since you looked/);
+    // Opened on another device: cleared here too.
+    act(() => demo?.openPendingElsewhere());
+    await waitFor(() => expect(dot()).toBeNull());
+  });
+
+  it("mutes the dot from a right-click on the entry, keeps the list, and unmutes for the next new item", async () => {
+    const { nav, demo, engine } = await openApp();
+    await openPending(nav);
+    fireEvent.click(within(nav).getByRole("button", { name: "Dashboard" }));
+    fireEvent.contextMenu(screen.getByTestId("pending-link"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Mute" }));
+    await waitFor(async () => expect(await engine.hostSettings()).toMatchObject({ pendingMuted: true }));
+    act(() => demo?.addPendingItem());
+    await waitFor(() => expect(count()).toBe("8"));
+    expect(dot()).toBeNull();
+    expect(osBadge()).toBe("none");
+    expect(pendingLink(nav).getAttribute("aria-label")).toMatch(/muted/);
+
+    // The ⋯ menu has Unmute; the next new item lights the dot again.
+    fireEvent.click(within(screen.getByTestId("pending-link")).getByRole("button", { name: "More for Pending on you" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Unmute" }));
+    act(() => demo?.addPendingItem());
+    await waitFor(() => expect(dot()).toBeTruthy());
+    expect(osBadge()).toBe("dot");
+  });
+});
