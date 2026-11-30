@@ -417,6 +417,26 @@ for (const theme of ["dark", "light"] as const) {
     await shot(page, `${label}-64-pending-pair-request`);
   });
 
+  // A narrow window (480 px): the re-pair headline is read whole, and Devices fits its lines.
+  test(`pairing: updated at 480 px in ${label}`, async ({ page }) => {
+    await page.setViewportSize({ width: 480, height: 800 });
+    await openShell(page, { theme, pairing: "updated" });
+    await page.getByTestId("pairing-code").waitFor();
+    await page.waitForTimeout(400);
+    await shot(page, `${label}-65-pairing-updated-480`);
+  });
+
+  test(`pairing: Settings › Devices at 480 px in ${label}`, async ({ page }) => {
+    await page.setViewportSize({ width: 480, height: 800 });
+    await openShell(page, { theme });
+    await page.getByRole("navigation", { name: "Navigation" }).getByRole("button", { name: "Settings" }).click();
+    const devices = page.locator("#devices");
+    await devices.scrollIntoViewIfNeeded();
+    await page.getByRole("main").evaluate((el) => el.scrollBy(0, -80));
+    await page.waitForTimeout(300);
+    await shot(page, `${label}-66-settings-devices-480`);
+  });
+
   test(`window chrome in ${label}`, async ({ page }) => {
     for (const [os, n] of [["windows", 32], ["linux", 33], ["macos", 34]] as const) {
       await openShell(page, { theme, chrome: os });
