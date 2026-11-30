@@ -832,6 +832,32 @@ describe("FakeCore: only a paired app device approves a send", () => {
     expect(decidedLine(byIdOf(core, "pnd-seed-absent-write")!, core.snapshot().gateDevices)).toBe("Not sent: Desk PC isn't a paired device");
   });
 
+  it("says a claimed send was approved, even once its device is unpaired or the device list can't be read", async () => {
+    const at = Date.now();
+    const carried = seedPending(at).map((i) =>
+      i.id === "pnd-seed-absent-write"
+        ? { ...i, status: "answered" as const, answer: APPROVE_CHOICE, answeredBy: "person" as const, answeredAt: at, answeredDevice: OTHER_DEVICE, carriedBy: { device: "Work laptop", at } }
+        : i,
+    );
+    // Desk PC was unpaired after its Approve went out.
+    const unpaired = new FakeEngine({ stepMs: 5, pending: carried, paired: ["Work laptop"] });
+    const first = make({ engine: unpaired }).core;
+    await vi.waitFor(() => expect(first.snapshot().gateDevices).toEqual(["Work laptop"]));
+    await vi.waitFor(() => expect(byIdOf(first, "pnd-seed-absent-write")?.status).toBe("answered"));
+    expect(decidedLine(byIdOf(first, "pnd-seed-absent-write")!, first.snapshot().gateDevices)).toBe("Approved on Desk PC");
+    // The host can't say who is paired (the first read fails): the list stays empty, the line holds.
+    const unreadable = new FakeEngine({ stepMs: 5, pending: carried });
+    vi.spyOn(unreadable, "gateDevices").mockRejectedValue(new Error("gate.devices unavailable"));
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    const second = make({ engine: unreadable }).core;
+    await vi.waitFor(() => expect(byIdOf(second, "pnd-seed-absent-write")?.status).toBe("answered"));
+    quiet.mockRestore();
+    expect(second.snapshot().gateDevices).toEqual([]);
+    expect(decidedLine(byIdOf(second, "pnd-seed-absent-write")!, second.snapshot().gateDevices)).toBe("Approved on Desk PC");
+    // It was sent once, before: neither window sends it again.
+    expect(sends(first, "pnd-seed-absent-write") + sends(second, "pnd-seed-absent-write")).toBe(0);
+  });
+
   it("(c) drops the draft and never sends on a Discard from the terminal, the CLI, Remote or another app device", async () => {
     const { core, engine } = make();
     const drafts = await Promise.all(["ops team", "design team", "sales team", "support team"].map((to) => core.createDraft(draftFor(to))));

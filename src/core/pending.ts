@@ -281,15 +281,18 @@ export function decidedWhere(device: PendingDevice): string {
  * A decided approval's one quiet line: the decision and where it was made ("Approved on Desk
  * PC", "Discarded in the terminal"), the same on every device. Null while it's open, and for a
  * close the person didn't make (the gate's own send under Auto: its delivery line says so).
- * `paired` is the host's paired app devices: only their Approve sends, so only theirs reads "Approved".
+ * `paired` is the host's paired app devices: only their Approve sends, so only theirs reads
+ * "Approved". A send that was claimed (`carriedBy`) went out: it reads "Approved" whatever the
+ * list says now, so a device unpaired since, or a list not read yet, never says "Not sent".
  */
 export function decidedLine(item: PendingItem, paired: readonly string[]): string | null {
   if (item.kind !== "approval") return null;
   const device = item.answeredDevice;
   const where = device ? ` ${decidedWhere(device)}` : "";
   if (item.status === "answered" && item.answer === APPROVE_CHOICE) {
-    // Never claims a send the gate refused: only a paired app device's Approve sends.
-    if (isGateDevice(device, paired)) return `Approved${where}`;
+    // Never claims a send the gate refused: only a paired app device's Approve sends. The host's
+    // claim says a paired device's Approve was carried out, whatever the pairing list says now.
+    if (item.carriedBy || isGateDevice(device, paired)) return `Approved${where}`;
     return device?.surface === "app" && device.name ? `Not sent: ${device.name} isn't a paired device` : "Not sent: only rlx.app approves a send";
   }
   if (item.status === "answered" && item.answer === DISCARD_CHOICE) return `Discarded${where}`;

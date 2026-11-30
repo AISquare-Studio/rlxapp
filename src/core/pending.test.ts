@@ -433,6 +433,12 @@ describe("who decides a send (rlx #691 6.3)", () => {
     // An app device that isn't paired (or no longer is) never reads as approved.
     expect(line(answered(APPROVE_CHOICE, { surface: "app", name: "Unpaired laptop" }))).toBe("Not sent: Unpaired laptop isn't a paired device");
     expect(decidedLine(answered(APPROVE_CHOICE, OTHER_DEVICE), [THIS_DEVICE.name ?? ""])).toBe("Not sent: Desk PC isn't a paired device");
+    // But a send that went out (claimed) reads as approved, whatever the list says now: Desk PC
+    // unpaired since, or a first gateDevices() read that failed (an empty list).
+    const carried = approval({ status: "answered", answer: APPROVE_CHOICE, answeredDevice: OTHER_DEVICE, carriedBy: { device: "Work laptop", at: 1 } });
+    expect(decidedLine(carried, [THIS_DEVICE.name ?? ""])).toBe("Approved on Desk PC");
+    expect(decidedLine(carried, [])).toBe("Approved on Desk PC");
+    expect(decidedLine(carried, PAIRED)).toBe("Approved on Desk PC");
     expect(line(approval({ status: "dismissed", dismissedBy: "asker", delivery: "Sent by Auto after its 10-second hold" }))).toBeNull();
     expect(line(approval({ status: "open" }))).toBeNull();
     expect(line(item({ status: "answered", answer: "date-fns", answeredDevice: TUI }))).toBeNull();
