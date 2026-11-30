@@ -1266,20 +1266,21 @@ export class FakeCore implements Core {
       this.holdBack(draftId);
       return;
     }
+    // This call is claiming it: a read that sees the claim land leaves the draft to this call.
+    this.executed.add(item.id);
     const claim = await this.engine.pending.carry(item.id, { rule }).catch((error: unknown) => {
       console.error("pending.carry() failed", error);
       return null;
     });
     if (claim?.ok) {
-      this.executed.add(item.id);
       this.sendDraft(draftId, rule === "auto" ? "auto" : "standing approval");
-    } else if (claim?.error === "stale_approval") {
-      this.staleRules.set(item.id, rule);
     } else if (claim?.error === "already_carried") {
-      this.executed.add(item.id);
       this.dropDraft(draftId);
-    } else if (claim?.item) {
-      await this.executeGate(claim.item);
+    } else {
+      // Not claimed: whatever comes next (the person's Send now, another decision) is new.
+      this.executed.delete(item.id);
+      if (claim?.error === "stale_approval") this.staleRules.set(item.id, rule);
+      else if (claim?.item) await this.executeGate(claim.item);
     }
     // Nothing was claimed here (the host refused, or didn't answer): a draft still held waits, unsent.
     if (this.state.drafts.find((d) => d.id === draftId)?.status === "held") this.patchDraft(draftId, { status: "pending" });

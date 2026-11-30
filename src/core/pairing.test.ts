@@ -249,27 +249,31 @@ describe("FakeCore: unsigned pairing, confirmed only from outside the app", () =
     await expect(core.send("d-seed-1")).resolves.toBe("refused");
   });
 
-  it("(c) re-checks right before it sends: an update landing while the gate's withdrawal is in flight sends nothing", async () => {
+  it("(c) re-checks right before it sends: an update landing while the gate's claim under its rule is in flight sends nothing", async () => {
     const { engine, core } = make({ seed: true }, { sendModes: { [SLACK]: "preapproved" } });
     await vi.waitFor(() => expect(pairing(core)?.state).toBe("paired"));
     const id = await core.createDraft({ origin: "widget", connector: SLACK, destination: "#dev", body: "CI is green.", context: "" });
-    // The update lands, and then the host confirms the withdrawal as asked (as an rlxd that hadn't
-    // seen it yet would): only the sink's own check is left to stop the send.
-    vi.spyOn(engine.pending, "dismiss").mockImplementation(async (itemId, reason) => {
-      if (engine.pairingScenario() === "updated") throw new Error("withdrawn twice");
-      engine.setPairingScenario("updated");
-      await leftGate(core);
-      const item = (await engine.pending.show(itemId))!;
-      return { ...item, status: "dismissed", dismissedBy: "asker", delivery: reason };
+    // The host grants the standing approval's claim, and then the update lands before the core
+    // sends: only the sink's own check is left to stop it.
+    const carry = engine.pending.carry.bind(engine.pending);
+    let claimed: Promise<PendingCall> | undefined;
+    vi.spyOn(engine.pending, "carry").mockImplementation((itemId, auto) => {
+      claimed ??= (async () => {
+        const claim = await carry(itemId, auto);
+        engine.setPairingScenario("updated");
+        await leftGate(core);
+        return claim;
+      })();
+      return claimed;
     });
     await expect(core.send(id)).resolves.toBe("refused");
+    await expect(claimed).resolves.toMatchObject({ ok: true, item: { carriedBy: { rule: "standing" } } });
     await core.markPendingSeen();
-    expect(engine.pending.dismiss).toHaveBeenCalledTimes(1);
     expect(core.snapshot().activity.some((a) => a.id === `act-${id}`)).toBe(false);
     expect(core.snapshot().drafts.find((d) => d.id === id)?.status).toBe("pending");
   });
 
-  it("(c) re-checks before it withdraws: an update landing while the draft's item is added tells the host nothing", async () => {
+  it("(c) re-checks before it claims: an update landing while the draft's item is added asks the host nothing", async () => {
     const { engine, core } = make({ seed: true }, { sendModes: { [SLACK]: "preapproved" } });
     await vi.waitFor(() => expect(pairing(core)?.state).toBe("paired"));
     const id = await core.createDraft({ origin: "widget", connector: SLACK, destination: "#dev", body: "CI is green.", context: "" });
@@ -285,9 +289,9 @@ describe("FakeCore: unsigned pairing, confirmed only from outside the app", () =
       }
       return added;
     });
-    const dismiss = vi.spyOn(engine.pending, "dismiss");
+    const claim = vi.spyOn(engine.pending, "carry");
     await expect(core.send(id)).resolves.toBe("refused");
-    expect(dismiss).not.toHaveBeenCalled();
+    expect(claim).not.toHaveBeenCalled();
     expect(core.snapshot().activity.some((a) => a.id === `act-${id}`)).toBe(false);
   });
 
@@ -315,7 +319,7 @@ describe("FakeCore: unsigned pairing, confirmed only from outside the app", () =
     expect(core.snapshot().activity.some((a) => a.id === "act-pnd-seed-absent-write")).toBe(false);
   });
 
-  it("(c) the host refuses the gate's withdrawal and claim from an app that lost the gate role", async () => {
+  it("(c) the host refuses the gate's withdrawal and claims, a rule's included, from an app that lost the gate role", async () => {
     const { engine, core } = make({ seed: true });
     await vi.waitFor(() => expect(pairing(core)?.state).toBe("paired"));
     await vi.waitFor(() => expect(core.snapshot().pending.find((i) => i.draftId === "d-seed-1")?.status).toBe("open"));
@@ -323,6 +327,7 @@ describe("FakeCore: unsigned pairing, confirmed only from outside the app", () =
     await engine.pending.answerFrom(OTHER_DEVICE, "pnd-seed-absent-write", { kind: "choice", label: APPROVE_CHOICE });
     engine.setPairingScenario("updated");
     await expect(engine.pending.carry("pnd-seed-absent-write")).resolves.toMatchObject({ ok: false, error: "not_gate" });
+    await expect(engine.pending.carry(item.id, { rule: "auto" })).resolves.toMatchObject({ ok: false, error: "not_gate" });
     await expect(engine.pending.dismiss(item.id, "Sent by Auto after its 10-second hold")).resolves.toMatchObject({ status: "open" });
     // The person's Discard still works from here: it never sends.
     await expect(engine.pending.dismiss(item.id)).resolves.toMatchObject({ status: "dismissed", dismissedBy: "person" });
