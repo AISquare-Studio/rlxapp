@@ -46,6 +46,48 @@ export interface SuggestedAnswer {
   description?: string;
 }
 
+/** Where an answer or a dismissal came from: rlxd's `hello` role, as rlx's pending API names it (`answered_device.surface`). */
+export type PendingSurface = "app" | "tui" | "remote" | "cli" | "claude_code" | "manager";
+
+/**
+ * Who decided an item: rlx's `answered_device {surface, name, route, client}`. For the app,
+ * `name` is the paired gate device's name (rlxd's per-device gate).
+ */
+export interface PendingDevice {
+  surface: PendingSurface;
+  name?: string;
+  route?: "local" | "ssh";
+  client?: string;
+}
+
+/**
+ * Only a paired app device approves a send (decided 2026-11-30). rlxd refuses every other role's
+ * answer to a gate item with `not_gate`; the app checks it again before it sends, failing closed:
+ * an answer that names no device among the host's paired app devices (`paired`, rlxd's
+ * `gate.devices`) never sends.
+ */
+export function isGateDevice(device: PendingDevice | undefined, paired: readonly string[]): boolean {
+  return device?.surface === "app" && Boolean(device.name) && paired.includes(device.name ?? "");
+}
+
+/** What rlxd answers a client whose call didn't apply (rlx's pending API error codes). */
+export type PendingRefusal =
+  /** A gate item answered from a role other than `app`, or from an app device that isn't paired. */
+  | "not_gate"
+  /** Another answer committed first: the item shows who won and from which device. */
+  | "already_answered"
+  /** The item is closed: nothing to dismiss. */
+  | "not_open"
+  /** `pending.carry`: another device claimed this send first (rlx #691, 6.3). */
+  | "already_carried"
+  /** `pending.carry` of an item that wasn't approved. */
+  | "not_approved"
+  /** An answer that doesn't fit the item: a choice that isn't one of its suggestions, or empty text. */
+  | "bad_answer"
+  | "not_found";
+
+export type PendingCall = { ok: true; item: PendingItem } | { ok: false; error: PendingRefusal; item?: PendingItem };
+
 /**
  * What an approval would send. A draft the app's gate holds has a `draftId` too; a write rlxd
  * denied while the app was away (app-absent policy (b)) has only this: the drafted content and
@@ -87,6 +129,15 @@ export interface PendingItem {
   answer?: string;
   answeredBy?: "person" | "manager-assumed";
   answeredAt?: number;
+  /**
+   * Who decided it, and from where. On an answer, rlxd's `answered_device`; on a dismissal, the
+   * device of its `pending.dismissed` history row (the item itself names none).
+   */
+  answeredDevice?: PendingDevice;
+  /** Who closed it unanswered (`dismissed_by`): the person, its asker withdrawing it, or its source. */
+  dismissedBy?: "person" | "asker" | "source";
+  /** The device whose app claimed an approved send (`pending.carry`, rlx #691 6.3): it is sent once, by that one device. */
+  carriedBy?: { device: string; at: number };
   /** What the answer did: where it was delivered ("Posted on the board for coder-api"). */
   delivery?: string;
   /** The owner kept the manager's assumed answer. */
@@ -108,7 +159,21 @@ export interface PendingItem {
 /** What a source hands the list; the list gives it an id, a seq and its status. */
 export type NewPendingItem = Omit<
   PendingItem,
-  "id" | "seq" | "status" | "answer" | "answeredBy" | "answeredAt" | "delivery" | "confirmed" | "changed" | "previousAnswer" | "note" | "ownerOnly"
+  | "id"
+  | "seq"
+  | "status"
+  | "answer"
+  | "answeredBy"
+  | "answeredAt"
+  | "answeredDevice"
+  | "dismissedBy"
+  | "carriedBy"
+  | "delivery"
+  | "confirmed"
+  | "changed"
+  | "previousAnswer"
+  | "note"
+  | "ownerOnly"
 > & {
   /** The asker marked it owner-only. */
   ownerOnly?: boolean;
@@ -192,4 +257,45 @@ export type OsBadge = { kind: "dot" } | null;
 
 export function osBadge(items: PendingItem[], marker: PendingMarker): OsBadge {
   return pendingUnread(items, marker) ? { kind: "dot" } : null;
+}
+
+/** Where a surface decided, in words: "on Desk PC", "in the terminal". */
+export function decidedWhere(device: PendingDevice): string {
+  switch (device.surface) {
+    case "app":
+      return device.name ? `on ${device.name}` : "in rlx.app";
+    case "tui":
+      return "in the terminal";
+    case "cli":
+      return "from the command line";
+    case "remote":
+      return device.name ? `on ${device.name}` : "from Remote";
+    case "claude_code":
+      return "in Claude Code";
+    case "manager":
+      return "by the manager";
+  }
+}
+
+/**
+ * A decided approval's one quiet line: the decision and where it was made ("Approved on Desk
+ * PC", "Discarded in the terminal"), the same on every device. Null while it's open, and for a
+ * close the person didn't make (the gate's own send under Auto: its delivery line says so).
+ * `paired` is the host's paired app devices: only their Approve sends, so only theirs reads
+ * "Approved". A send that was claimed (`carriedBy`) went out: it reads "Approved" whatever the
+ * list says now, so a device unpaired since, or a list not read yet, never says "Not sent".
+ */
+export function decidedLine(item: PendingItem, paired: readonly string[]): string | null {
+  if (item.kind !== "approval") return null;
+  const device = item.answeredDevice;
+  const where = device ? ` ${decidedWhere(device)}` : "";
+  if (item.status === "answered" && item.answer === APPROVE_CHOICE) {
+    // Never claims a send the gate refused: only a paired app device's Approve sends. The host's
+    // claim says a paired device's Approve was carried out, whatever the pairing list says now.
+    if (item.carriedBy || isGateDevice(device, paired)) return `Approved${where}`;
+    return device?.surface === "app" && device.name ? `Not sent: ${device.name} isn't a paired device` : "Not sent: only rlx.app approves a send";
+  }
+  if (item.status === "answered" && item.answer === DISCARD_CHOICE) return `Discarded${where}`;
+  if (item.status === "dismissed" && item.dismissedBy === "person") return `Discarded${where}`;
+  return null;
 }

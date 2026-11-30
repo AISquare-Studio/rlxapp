@@ -10,13 +10,37 @@ import {
   APPROVE_CHOICE,
   DISCARD_CHOICE,
   canAssume,
+  isGateDevice,
   isOwnerOnly,
   newestSeq,
   type NewPendingItem,
   type PendingAnswer,
+  type PendingCall,
+  type PendingDevice,
   type PendingItem,
 } from "../../core/pending.ts";
 import type { PendingApi, Unsubscribe } from "../types.ts";
+
+/** This preview's paired gate device: the app's own connection. Every name is a placeholder. */
+export const THIS_DEVICE: PendingDevice = { surface: "app", name: "Work laptop", route: "local", client: "rlx.app" };
+/** Another paired app device on the same host, which the demo and the tests play. */
+export const OTHER_DEVICE: PendingDevice = { surface: "app", name: "Desk PC", route: "ssh", client: "rlx.app" };
+
+/** The surfaces the demo decides from: another paired app device, or rlx's TUI in a terminal. */
+export const ELSEWHERE = {
+  device: OTHER_DEVICE,
+  terminal: { surface: "tui", client: "rlx" },
+} as const satisfies Record<string, PendingDevice>;
+
+/**
+ * What a source may say about a new item (`pending.add`). Everything else (status, answer, who
+ * decided, a claim) is the list's to set. Every field of NewPendingItem is listed or excluded on
+ * purpose: the check below fails to compile when one is added.
+ */
+const SOURCE_FIELDS = ["key", "project", "asker", "kind", "title", "text", "suggested", "topic", "createdAt", "assumeAfter", "runId", "draftId", "draft"] as const;
+type Unlisted = Exclude<keyof NewPendingItem, (typeof SOURCE_FIELDS)[number] | "ownerOnly">;
+const everyFieldDecided: [Unlisted] extends [never] ? true : never = true;
+void everyFieldDecided;
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -25,6 +49,10 @@ export const DEFAULT_ASSUME_AFTER_MS = 24 * HOUR;
 
 export interface FakePendingHooks {
   now: () => number;
+  /** This app's connection: its paired gate device. Its answers and dismissals are recorded as this device's. */
+  device: PendingDevice;
+  /** The host's paired app devices (`rlxd gate devices`), this one among them. */
+  paired: readonly string[];
   /** Delivers an answer to the run that asked: rlxd resumes it with the reply. */
   resumeRun: (runId: string, reply: string) => Promise<void>;
   /** Writes the host's `pendingMuted` setting. */
@@ -78,8 +106,14 @@ export class FakePending implements PendingApi {
     const known = input.key ? this.items.find((i) => i.key === input.key) : undefined;
     if (known) return Promise.resolve(structuredClone(known));
     this.ids += 1;
+    // Only what a source may say, field by field: never a status, an answer, who decided or a
+    // claim, whatever the input carries. A forged item can't arrive decided.
+    const said: Partial<NewPendingItem> = {};
+    for (const field of SOURCE_FIELDS) {
+      if (input[field] !== undefined) Object.assign(said, { [field]: structuredClone(input[field]) });
+    }
     const item: PendingItem = {
-      ...structuredClone(input),
+      ...(said as Omit<NewPendingItem, "ownerOnly">),
       id: `pnd-${this.ids}`,
       seq: ++this.head,
       // The list applies the owner-only rule itself, whatever the source said.
@@ -92,47 +126,95 @@ export class FakePending implements PendingApi {
   }
 
   async answer(id: string, answer: PendingAnswer): Promise<PendingItem | null> {
+    const result = await this.answerFrom(this.hooks.device, id, answer);
+    return result.ok ? result.item : (result.item ?? null);
+  }
+
+  dismiss(id: string, reason?: string): Promise<PendingItem | null> {
+    const result = this.dismissFrom(this.hooks.device, id, reason);
+    return Promise.resolve(result.ok ? result.item : (result.item ?? null));
+  }
+
+  carry(id: string): Promise<PendingCall> {
     const item = this.find(id);
-    if (!item) return null;
+    if (!item) return Promise.resolve({ ok: false, error: "not_found" });
+    if (item.carriedBy) return Promise.resolve({ ok: false, error: "already_carried", item: structuredClone(item) });
+    const approved = item.kind === "approval" && item.status === "answered" && item.answer === APPROVE_CHOICE && this.isPairedApp(item.answeredDevice);
+    if (!approved) return Promise.resolve({ ok: false, error: "not_approved", item: structuredClone(item) });
+    const carried = this.patch(id, { carriedBy: { device: this.hooks.device.name ?? "", at: this.hooks.now() } });
+    return Promise.resolve(carried ? { ok: true, item: carried } : { ok: false, error: "not_found" });
+  }
+
+  /**
+   * An answer from any client: this app (`answer`), or another surface the demo and the tests
+   * play. rlxd's rules apply in its order: the caller first (only a paired
+   * app device answers an approval: `not_gate`), then the status (the first answer wins:
+   * `already_answered`), then the answer itself (`bad_answer`).
+   */
+  async answerFrom(device: PendingDevice, id: string, answer: PendingAnswer): Promise<PendingCall> {
+    const item = this.find(id);
+    if (!item) return { ok: false, error: "not_found" };
+    const refuse = (error: "not_gate" | "already_answered" | "bad_answer"): PendingCall => ({ ok: false, error, item: structuredClone(item) });
+    if (item.kind === "approval" && !this.isPairedApp(device)) return refuse("not_gate");
+    if (item.status !== "open" && item.status !== "assumed") return refuse("already_answered");
     const text = answer.kind === "choice" ? answer.label : answer.text.trim();
     const applies = text !== "" && (answer.kind === "text" || item.suggested.some((s) => s.label === answer.label));
-    if (!applies) return structuredClone(item);
+    if (!applies) return refuse("bad_answer");
     const at = this.hooks.now();
+    const done = (patch: Partial<PendingItem>): PendingCall => {
+      const next = this.patch(id, patch);
+      return next ? { ok: true, item: next } : { ok: false, error: "not_found" };
+    };
 
     if (item.status === "assumed") {
       // The same answer keeps the manager's assumption; another one changes it, and the
       // manager redoes the work that depended on it.
-      if (text === item.answer) return this.patch(id, { status: "answered", confirmed: true, answeredAt: at, delivery: "Kept: the manager carries on" });
-      return this.patch(id, {
+      if (text === item.answer) return done({ status: "answered", confirmed: true, answeredAt: at, answeredDevice: device, delivery: "Kept: the manager carries on" });
+      return done({
         status: "answered",
         previousAnswer: item.answer,
         answer: text,
         answeredBy: "person",
         answeredAt: at,
+        answeredDevice: device,
         changed: true,
         delivery: "The manager will redo the dependent work",
       });
     }
-    if (item.status !== "open") return structuredClone(item);
 
     if (item.kind === "approval") {
       // Only an explicit choice decides a send. Free text is a note for the asker; nothing sends.
-      if (answer.kind === "text") return this.patch(id, { note: text });
+      if (answer.kind === "text") return done({ note: text });
       if (text === DISCARD_CHOICE) {
-        return this.patch(id, { status: "answered", answer: text, answeredBy: "person", answeredAt: at, delivery: "Discarded: nothing was sent" });
+        return done({ status: "answered", answer: text, answeredBy: "person", answeredAt: at, answeredDevice: device, delivery: "Discarded: nothing was sent" });
       }
-      if (text !== APPROVE_CHOICE) return structuredClone(item);
+      if (text !== APPROVE_CHOICE) return refuse("bad_answer");
     }
-    const answered = this.patch(id, { status: "answered", answer: text, answeredBy: "person", answeredAt: at, delivery: deliveryFor(item) });
+    const answered = done({ status: "answered", answer: text, answeredBy: "person", answeredAt: at, answeredDevice: device, delivery: deliveryFor(item) });
     if (item.runId) await this.hooks.resumeRun(item.runId, text).catch(() => {});
     return answered;
   }
 
-  dismiss(id: string, reason?: string): Promise<PendingItem | null> {
+  /**
+   * A dismissal from any client. The person may dismiss from every surface, so an
+   * approval's Discard works from the TUI, the CLI and Remote too: a dismissal never sends. With
+   * a `reason`, the item's asker withdraws it (the app's gate, sending under Auto).
+   */
+  dismissFrom(device: PendingDevice, id: string, reason?: string): PendingCall {
     const item = this.find(id);
-    if (!item) return Promise.resolve(null);
-    if (item.status !== "open") return Promise.resolve(structuredClone(item));
-    return Promise.resolve(this.patch(id, { status: "dismissed", answeredAt: this.hooks.now(), delivery: reason ?? `Dismissed: nothing went to ${item.asker}` }));
+    if (!item) return { ok: false, error: "not_found" };
+    if (item.status !== "open") return { ok: false, error: "not_open", item: structuredClone(item) };
+    const at = this.hooks.now();
+    const next = reason
+      ? this.patch(id, { status: "dismissed", dismissedBy: "asker", answeredAt: at, delivery: reason })
+      : this.patch(id, {
+          status: "dismissed",
+          dismissedBy: "person",
+          answeredAt: at,
+          answeredDevice: device,
+          delivery: item.kind === "approval" ? "Discarded: nothing was sent" : `Dismissed: nothing went to ${item.asker}`,
+        });
+    return next ? { ok: true, item: next } : { ok: false, error: "not_found" };
   }
 
   seen(seq?: number): Promise<number> {
@@ -169,11 +251,12 @@ export class FakePending implements PendingApi {
     const at = this.hooks.now();
     let touched = false;
     this.items = this.items.map((item) => {
-      if (item.runId !== runId || item.status !== "open") return item;
+      // An approval is decided only by an explicit Approve or Discard, never by a run's reply.
+      if (item.runId !== runId || item.status !== "open" || item.kind === "approval") return item;
       touched = true;
       return reply
         ? { ...item, status: "answered", answer: reply, answeredBy: "person", answeredAt: at, delivery: "Answered in the run" }
-        : { ...item, status: "dismissed", answeredAt: at, delivery: "The run was stopped" };
+        : { ...item, status: "dismissed", dismissedBy: "source", answeredAt: at, delivery: "The run was stopped" };
     });
     if (touched) this.changed();
   }
@@ -207,6 +290,19 @@ export class FakePending implements PendingApi {
     void this.seen(this.head);
   }
 
+  /**
+   * Another surface decides the oldest open approval. A paired app device answers Approve or
+   * Discard. Any other surface's Discard is a dismissal, since only the app answers a gate item;
+   * its Approve gets `not_gate`, and nothing changes. Null when no approval is open.
+   */
+  async decideElsewhere(from: keyof typeof ELSEWHERE, decision: "approve" | "discard"): Promise<PendingCall | null> {
+    const item = this.items.filter((i) => i.kind === "approval" && i.status === "open").sort((a, b) => a.createdAt - b.createdAt)[0];
+    if (!item) return null;
+    const device: PendingDevice = ELSEWHERE[from];
+    if (decision === "approve") return this.answerFrom(device, item.id, { kind: "choice", label: APPROVE_CHOICE });
+    return device.surface === "app" ? this.answerFrom(device, item.id, { kind: "choice", label: DISCARD_CHOICE }) : this.dismissFrom(device, item.id);
+  }
+
   /** A new item arrives from one of rlx's sources, in turn. */
   addDemoItem(): Promise<PendingItem> {
     const make = DEMO_ITEMS[this.demoNext % DEMO_ITEMS.length] ?? DEMO_ITEMS[0];
@@ -216,6 +312,11 @@ export class FakePending implements PendingApi {
   }
 
   // ---- internals -----------------------------------------------------------------------------
+
+  /** A paired app device: the gate role, holding one of the host's per-device credentials. */
+  private isPairedApp(device: PendingDevice | undefined): boolean {
+    return isGateDevice(device, this.hooks.paired);
+  }
 
   private find(id: string): PendingItem | undefined {
     return this.items.find((item) => item.id === id);
@@ -435,6 +536,7 @@ export function seedPending(now: number): PendingItem[] {
       createdAt: now - 26 * HOUR,
       assumeAfter: now - 2 * HOUR,
       status: "dismissed",
+      dismissedBy: "person",
       answeredAt: now - 20 * HOUR,
       delivery: "Dismissed: nothing went to coder-docs",
     },

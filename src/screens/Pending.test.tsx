@@ -130,6 +130,43 @@ describe("Pending on you", () => {
     expect(screen.getByRole("menuitem", { name: "Dismiss" })).toBeTruthy();
   });
 
+  it("follows another device's Approve, never the terminal's, and shows who decided in one quiet line", async () => {
+    const { nav, core } = await openApp();
+    await openPending(nav);
+    const demo = (name: string) => {
+      fireEvent.click(screen.getByRole("button", { name: "More actions for Pending on you" }));
+      fireEvent.click(screen.getByRole("menuitem", { name }));
+    };
+    // The terminal's Approve gets rlxd's not_gate: nothing changes here.
+    demo("Approve in the terminal (demo)");
+    expect(await screen.findByText("The terminal was told to approve in rlx.app. Nothing was sent.")).toBeTruthy();
+    expect(count()).toBe("7");
+    expect(card("Post in #launch")).toBeTruthy();
+    expect(core.snapshot().activity.some((a) => a.destination === "#launch")).toBe(false);
+
+    // Another paired app device approves the oldest approval: this app sends it, once.
+    demo("Approve on another device (demo)");
+    await waitFor(() => expect(count()).toBe("6"));
+    expect(card("Post in #launch")).toBeUndefined();
+    expect(core.snapshot().activity.filter((a) => a.id === "act-pnd-seed-absent-write")).toHaveLength(1);
+    // The terminal discards the next one: nothing is sent, and the held draft goes.
+    demo("Discard in the terminal (demo)");
+    await waitFor(() => expect(count()).toBe("5"));
+    expect(core.snapshot().drafts.some((d) => d.id === "d-seed-1")).toBe(false);
+    expect(core.snapshot().activity.some((a) => a.id === "act-d-seed-1")).toBe(false);
+
+    const decided = answeredRows().filter((r) => within(r).queryByTestId("answered-decided"));
+    expect(decided.map((r) => [r.querySelector(".answered-row__title")?.textContent, within(r).getByTestId("answered-decided").textContent])).toEqual([
+      ["To #launch", "Discarded in the terminal"],
+      ["Post in #launch", "Approved on Desk PC"],
+    ]);
+    // One quiet line each: no answer label and no delivery line beside it.
+    for (const row of decided) {
+      expect(within(row).queryByTestId("answered-delivery")).toBeNull();
+      expect(row.querySelector(".answered-row__answer")).toBeNull();
+    }
+  });
+
   it("lists what the manager assumed: Keep confirms it, Change records a new answer and the redo notice", async () => {
     const { nav, core } = await openApp();
     await openPending(nav);

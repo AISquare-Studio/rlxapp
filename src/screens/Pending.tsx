@@ -1,6 +1,6 @@
 import { useId, useRef, useState, type FormEvent } from "react";
 import { connectorLabel } from "../core/connectors.ts";
-import { APPROVE_CHOICE, DISCARD_CHOICE, assumedItems, closedItems, openItems, type PendingAnswer, type PendingItem, type SuggestedAnswer } from "../core/pending.ts";
+import { APPROVE_CHOICE, assumedItems, closedItems, decidedLine, openItems, type PendingAnswer, type PendingItem, type SuggestedAnswer } from "../core/pending.ts";
 import { useNow } from "../engine/hooks.ts";
 import { useApp } from "../state/context.ts";
 import { CenterNav } from "../ui/CenterNav.tsx";
@@ -50,6 +50,18 @@ export function Pending() {
           },
         },
         { label: "A new item arrives (demo)", onSelect: () => demo.addPendingItem() },
+        // Another surface decides the oldest open approval. Only a paired app device's Approve
+        // sends; the terminal's gets rlxd's not_gate, which the terminal shows, not the app.
+        ...(["device", "terminal"] as const).flatMap((from) =>
+          (["approve", "discard"] as const).map((decision) => ({
+            label: `${decision === "approve" ? "Approve" : "Discard"} ${from === "device" ? "on another device" : "in the terminal"} (demo)`,
+            onSelect: () =>
+              void demo.decideApprovalElsewhere(from, decision).then((result) => {
+                if (!result) toast("No approval is waiting.", "info");
+                else if (!result.ok && result.error === "not_gate") toast("The terminal was told to approve in rlx.app. Nothing was sent.", "info");
+              }),
+          })),
+        ),
       ]
     : [];
 
@@ -93,7 +105,7 @@ export function Pending() {
           <summary>Answered · {closed.length}</summary>
           <ul className="answered-list">
             {closed.map((item) => (
-              <AnsweredRow key={item.id} item={item} now={now} />
+              <AnsweredRow key={item.id} item={item} now={now} paired={state.gateDevices} />
             ))}
           </ul>
         </details>
@@ -321,16 +333,28 @@ function AssumedCard({ item, now }: { item: PendingItem; now: number }) {
   );
 }
 
-function AnsweredRow({ item, now }: { item: PendingItem; now: number }) {
+function AnsweredRow({ item, now, paired }: { item: PendingItem; now: number; paired: readonly string[] }) {
+  const when = <span className="muted answered-row__when reveal">{item.answeredAt !== undefined ? ago(now, item.answeredAt) : ""}</span>;
+  // A decided approval: one quiet line, what was decided and where, the same on every device.
+  const decided = decidedLine(item, paired);
+  if (decided) {
+    return (
+      <li className="answered-row reveal-host" data-testid="answered-row">
+        <span className="answered-row__title">{item.title}</span>
+        <span className="muted answered-row__delivery" data-testid="answered-decided">
+          {decided}
+        </span>
+        {when}
+      </li>
+    );
+  }
   // A dismissed item had no answer: its delivery line says what became of it.
   const what =
     item.status === "dismissed"
       ? null
       : item.changed
         ? `${item.answer ?? ""} (changed from ${item.previousAnswer ?? "the manager's answer"})`
-        : item.kind === "approval" && item.answer === DISCARD_CHOICE
-          ? "Discarded"
-          : (item.answer ?? "Answered");
+        : (item.answer ?? "Answered");
   return (
     <li className="answered-row reveal-host" data-testid="answered-row">
       <span className="answered-row__title">{item.title}</span>
@@ -339,7 +363,7 @@ function AnsweredRow({ item, now }: { item: PendingItem; now: number }) {
         {item.delivery}
         {item.answeredBy === "manager-assumed" && !item.changed ? " · the manager's answer" : ""}
       </span>
-      <span className="muted answered-row__when reveal">{item.answeredAt !== undefined ? ago(now, item.answeredAt) : ""}</span>
+      {when}
     </li>
   );
 }

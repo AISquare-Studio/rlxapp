@@ -104,3 +104,43 @@ test("the off switch hides the badge, the section and the cards, and brings them
   await nav(page).getByRole("button", { name: /^Pending on you/ }).click();
   await expect(page.getByTestId("pending-card")).toHaveCount(7);
 });
+
+test("follows a send approval only from another paired app device; the terminal's Approve sends nothing, nor does its Discard", async ({ page }) => {
+  await openShell(page);
+  await nav(page).getByRole("button", { name: /^Pending on you/ }).click();
+  await expect(count(page)).toHaveText("7");
+  const demo = async (name: string) => {
+    await page.getByRole("button", { name: "More actions for Pending on you" }).click();
+    await page.getByRole("menuitem", { name }).click();
+  };
+  const card = (title: string) => page.getByTestId("pending-card").filter({ has: page.locator("strong", { hasText: new RegExp(`^${title}$`) }) });
+  const sentTo = (destination: string) => page.getByTestId("activity").locator("strong", { hasText: new RegExp(`^To ${destination}$`) });
+
+  // (b) The terminal's Approve gets rlxd's not_gate: the card stays, and nothing is sent.
+  await demo("Approve in the terminal (demo)");
+  await expect(page.getByText("The terminal was told to approve in rlx.app. Nothing was sent.")).toBeVisible();
+  await expect(count(page)).toHaveText("7");
+  await expect(card("Post in #launch")).toHaveCount(1);
+
+  // (a) Another paired app device approves it: this app sends it.
+  await demo("Approve on another device (demo)");
+  await expect(count(page)).toHaveText("6");
+  await expect(card("Post in #launch")).toHaveCount(0);
+
+  // (c) The terminal discards the held draft: it goes, unsent.
+  await demo("Discard in the terminal (demo)");
+  await expect(count(page)).toHaveText("5");
+  await expect(card("To #launch")).toHaveCount(0);
+
+  // Who decided: one quiet line on each decided approval.
+  await page.getByTestId("pending-answered").locator("summary").click();
+  await expect(page.getByTestId("answered-decided")).toHaveText(["Discarded in the terminal", "Approved on Desk PC"]);
+
+  // Sent exactly once: the approved post, and never the discarded draft.
+  await nav(page).getByRole("button", { name: "Approvals" }).click();
+  await page.getByRole("tab", { name: "Activity" }).click();
+  await expect(sentTo("#launch")).toHaveCount(1);
+  await expect(page.getByTestId("activity")).toContainText("launch checklist");
+  await page.getByRole("tab", { name: "Drafts" }).click();
+  await expect(page.getByTestId("drafts").getByText("#launch")).toHaveCount(0);
+});

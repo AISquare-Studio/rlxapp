@@ -418,6 +418,14 @@ type Draft = {
 
 Writes from `WidgetRefresh`, `Watch`, `Check`, `ParseInstruction` and `WidgetAuthor` runs are denied and logged, with no Draft. Auto is labelled risky, enabled per connector in a native dialog and rate-limited (10/hour/connector by default). Tools without a send adapter (§4) get neither standing approvals nor Auto.
 
+**Who decides a send** (decided 2026-11-30; rlx's pending API `answer_roles`, and rlx #691 §6.3). A held draft and a write rlxd denied while the app was away both wait in "Pending on you" as approval items:
+- Only a paired app device approves a send. That is the gate role: this app, or another device paired with the host, locally or over SSH. rlxd answers an Approve from the TUI, the CLI or Remote with `not_gate`, and the item stays open. Those surfaces say "Approve in rlx.app"; the app shows nothing new.
+- Any surface may Discard. From the TUI, the CLI or Remote, a Discard is the person's `pending.dismiss`, and a dismissal never sends.
+- The first decision wins: a later one gets `already_answered`. Every device shows the decision and who made it, from the item's `answered_device`, in one quiet line: "Approved on Desk PC", "Discarded in the terminal".
+- The app records its own decision at the host first (`pending.answer`), and acts only on what the host returns. Before it sends an approved item, it claims the send with `pending.carry`. Only the first claim wins, so with several devices, and across relaunches, a send happens once. At launch, it carries what a paired device approved and nobody claimed.
+- A window claims only what it can send: a draft it holds, or a denied write's drafted content. A draft held in another window is that window's to claim, so a window without it never wins the claim and sends nothing.
+- The core checks `answered_device` again before it claims, against the host's paired devices (`gate.devices`, read with the list), failing closed: an Approve that names no paired app device never sends, nor reads as approved. A device unpaired since it decided counts as unpaired. A send that was claimed went out, so it reads "Approved on <device>" whatever the list says now.
+
 **Sending.** A `SendExecutor` run whose only allowed call is the draft's tool gets the exact payload, and the gate allows only a call whose input hash matches. A mismatch is denied before anything runs, so it is retried once, then raises needs-you. **Undo:** the Auto hold, then **Delete** where the adapter names a delete tool (Slack's is unconfirmed).
 
 ### 8.2 Standing approvals: data model
