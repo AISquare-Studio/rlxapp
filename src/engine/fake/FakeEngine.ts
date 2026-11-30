@@ -48,9 +48,11 @@ import type { PendingCall, PendingDevice, PendingItem } from "../../core/pending
 import { FakeGate, INSTALL_TRUST, binaryPin } from "./gate.ts";
 import { FakePending, OTHER_DEVICE, THIS_DEVICE, seedPending, type ELSEWHERE } from "./pending.ts";
 import { FakeRouting, ROUTING_ACTORS } from "./routing.ts";
+import { FakePolicy } from "./policy.ts";
 import type { ConnectorPreferences } from "../../core/accounts.ts";
 import { accountRef, sendAccount } from "../../core/routing.ts";
-import type { RoutingSet, SettingsActor } from "../types.ts";
+import { CURRENT_SPACE, withMemory } from "../../core/claudeMemory.ts";
+import type { PolicySet, RoutingSet, SettingsActor } from "../types.ts";
 import { PIPELINE_NOTES, exampleFor, htmlFor, pinnedResult } from "./widgetData.ts";
 
 export type { AccountScenario, ClaudeMock } from "../demo.ts";
@@ -144,6 +146,8 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls, Previe
   readonly gate: FakeGate;
   /** The host's routing preferences (`routing.*`), with who changed each. */
   readonly routing: FakeRouting;
+  /** The host's protected policy keys (`policy.claude_memory`): gate-only, with who changed each. */
+  readonly policy: FakePolicy;
   private scenario: AccountScenario = "measured";
   /** Every Claude account rlx has, with its connectors: the brief's measured map at first. */
   private claudeAccounts: ClaudeAccount[];
@@ -193,6 +197,13 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls, Previe
       devices,
       scenario: options.pairing,
       install: options.install,
+    });
+    // `policy.claude_memory` is gate-only: a write is allowed only from a paired app device, whose
+    // vouched by_device is one of the host's paired devices now. Every other surface gets not_gate.
+    this.policy = new FakePolicy({
+      now: () => this.now(),
+      me: self,
+      isGate: (by) => by.by_role === "app" && by.by_device !== undefined && this.gate.names().includes(by.by_device),
     });
     if (options.hostSettings) this.hosts.set(this.host, { ...DEFAULT_HOST_SETTINGS, ...options.hostSettings });
     const now = this.now();
@@ -303,6 +314,17 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls, Previe
     const by: SettingsActor = who === "device" ? { by_role: "app", by_client: "rlx.app", by_device: OTHER_DEVICE.name ?? "" } : ROUTING_ACTORS[who];
     const { [space]: _was, ...rest } = this.routing.current("routing.spaces");
     return this.routing.setFrom(by, "routing.spaces", account ? { ...rest, [space]: { account } } : rest);
+  }
+
+  /**
+   * Another surface turns the current space's Claude Code memory on or off (`policy.claude_memory`).
+   * `device` is another paired app device ("Desk PC"), the only outside surface that may: its change
+   * shows in one quiet vouched-first line. The manager agent, the terminal and the CLI are not the
+   * gate: their write gets `not_gate` and changes nothing. This key never sends anything.
+   */
+  changeMemoryElsewhere(who: RoutingWriter, on: boolean): PolicySet {
+    const by: SettingsActor = who === "device" ? { by_role: "app", by_client: "rlx.app", by_device: OTHER_DEVICE.name ?? "" } : ROUTING_ACTORS[who];
+    return this.policy.setFrom(by, withMemory(this.policy.current(), CURRENT_SPACE, on));
   }
 
   accountScenario(): AccountScenario {

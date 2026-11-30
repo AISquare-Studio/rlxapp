@@ -13,7 +13,7 @@
  * handoff addendum §4), so every device on that host sees them; device-local settings stay in
  * this device's `DeviceStore`. `FakeCore` (./fake/) implements this over any `Engine`.
  */
-import type { AccountChoice, ClaudeAccount, HostSettings, PairedDevice, RoutingChange, RoutingKey, SettingsActor, SpacePreference, Unsubscribe } from "../engine/types.ts";
+import type { AccountChoice, ClaudeAccount, HostSettings, PairedDevice, PolicyChange, RoutingChange, RoutingKey, SettingsActor, SpacePreference, Unsubscribe } from "../engine/types.ts";
 import type { WidgetPolicy } from "../platform/widgetHost.ts";
 import type { Agent } from "../state/agents.ts";
 import type { ActivityItem, Card, Draft, Message, Notice, Proposal, SendMode, Settings, StandingApproval, WidgetInstance } from "../state/model.ts";
@@ -122,6 +122,13 @@ export interface CoreSnapshot {
    * this app's own connection, so a change made elsewhere can be told apart. Empty until read.
    */
   routing: { versions: Record<RoutingKey, number>; spaces: Record<string, SpacePreference>; changes: RoutingChange[]; self: SettingsActor | null };
+  /**
+   * The host's protected `policy.claude_memory` (rlxd #68): the spaces where Claude Code may keep
+   * its own memory, the key's version as this device last read it, the recent changes with who made
+   * each, and this app's own connection (so a change made elsewhere can be told apart). Empty until
+   * read; an absent space means off (the default).
+   */
+  claudeMemory: { version: number; spaces: Record<string, "on">; changes: PolicyChange[]; self: SettingsActor | null };
   /** The rlx service's settings (start at login, its tray icon, Custom HTML widgets), from the engine; null until read. */
   service: HostSettings | null;
   /** This device's widget policy from the core (where widgets render, Custom HTML eligibility); null until read. */
@@ -261,6 +268,13 @@ export interface Core {
    * the history any more. It never sends anything.
    */
   revertRoutingChange(version: number): Promise<RevertResult>;
+  /**
+   * Turns "Let Claude Code keep its own memory" on or off for a space, the protected
+   * `policy.claude_memory`. It writes through the settings API with the version this device read:
+   * a conflict reloads and the change is made again, once. Only a paired app device (the gate) may;
+   * it never writes any other `policy.*` key, and never sends anything.
+   */
+  setClaudeMemory(space: string, on: boolean): Promise<void>;
   /** The owner chose to wait for a limited account: its held work runs when the limit resets. */
   waitFor(account: string): Promise<void>;
 

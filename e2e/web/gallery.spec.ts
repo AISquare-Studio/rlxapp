@@ -757,4 +757,32 @@ for (const theme of ["dark", "light"] as const) {
     await page.waitForTimeout(300);
     await shot(page, `${label}-47-settings-this-device`);
   });
+
+  // The per-space "Let Claude Code keep its own memory" switch (policy.claude_memory, default OFF,
+  // gate-only): off, on with its one-line note, and disabled on an unpaired device.
+  test(`settings: Claude Code memory in ${label}`, async ({ page }) => {
+    await openShell(page, { theme });
+    const nav = page.getByRole("navigation", { name: "Navigation" });
+    await nav.getByRole("button", { name: "Settings" }).click();
+    const space = page.locator("#space");
+    await space.scrollIntoViewIfNeeded();
+    const toggle = page.getByRole("switch", { name: "Let Claude Code keep its own memory" });
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(300);
+    await space.screenshot({ path: `docs/gallery/${label}-78-claude-memory-off.png` });
+
+    await toggle.check();
+    await page.getByTestId("claude-memory-note").waitFor();
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(300);
+    await space.screenshot({ path: `docs/gallery/${label}-79-claude-memory-on.png` });
+
+    await openShell(page, { theme, pairing: "new" });
+    await nav.getByRole("button", { name: "Settings" }).click();
+    await space.scrollIntoViewIfNeeded();
+    await page.getByTestId("claude-memory-locked").waitFor();
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(300);
+    await space.screenshot({ path: `docs/gallery/${label}-80-claude-memory-unpaired.png` });
+  });
 }

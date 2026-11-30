@@ -1490,6 +1490,19 @@ input[type="color"] {
   font-size: var(--rlx-text-lg);
 }
 
+/* A section heading with its (preview-only) ⋯ beside it; the menu button has no bottom margin. */
+.settings__section-head {
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-2);
+}
+
+/* The ⋯ sits just after a short heading near the left, so its menu opens left-aligned, not off-screen. */
+.settings__demo-menu .more-menu__list {
+  right: auto;
+  left: 0;
+}
+
 .send-mode {
   border: 0;
   margin: var(--rlx-space-3) 0;
