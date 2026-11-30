@@ -50,7 +50,7 @@ describe("Auto: an account where ALL the connectors are connected, then the most
     const r = route(measured, [LINEAR], AUTO_ACCOUNT, none, NOW);
     expect(r).toMatchObject({ kind: "none", missing: [LINEAR] });
     expect(r.kind === "none" && r.fixes.map((f) => `${f.connector} on ${f.account.id}`)).toEqual([`${LINEAR} on slot-2`, `${LINEAR} on slot-3`, `${LINEAR} on slot-1`]);
-    expect(holdReason(r)).toBe("no account has Linear connected");
+    expect(holdReason(r, NOW)).toBe("no account has Linear connected");
   });
 
   it("can use slot 2 for Slack once Slack is connected there, by headroom", () => {
@@ -93,7 +93,7 @@ describe("limits: nothing moves silently", () => {
     expect(r).toMatchObject({ kind: "limited", pinned: false, only: true, until: FIVE_PM, blocking: [SLACK] });
     expect(r.kind === "limited" && r.account.id).toBe("slot-1");
     expect(r.kind === "limited" && r.fixes[0]?.account.id).toBe("slot-2");
-    expect(holdReason(r)).toBe("Slack is only connected on slot 1, limited until 17:00");
+    expect(holdReason(r, NOW)).toBe("Slack is only connected on slot 1, limited until 17:00");
   });
 
   it("still routes Gmail around the limited account: other accounts have it connected", () => {
