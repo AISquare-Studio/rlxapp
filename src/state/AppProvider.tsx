@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useMemo, useReducer, useSyncExternalStore, type ReactNode } from "react";
+import type { Sessions } from "../core/sessions.ts";
 import type { Core, SettingsPatch, Surface } from "../core/types.ts";
 import type { DemoControls } from "../engine/demo.ts";
 import type { DeveloperEngine, Engine } from "../engine/types.ts";
@@ -14,6 +15,8 @@ export interface AppProviderProps {
   platform: Platform;
   now?: () => number;
   demo?: DemoControls;
+  /** Which host this window shows; absent when it shows one host only (tests). */
+  sessions?: Sessions;
   children: ReactNode;
 }
 
@@ -36,7 +39,7 @@ function surfaceOf(screen: Screen): Surface | null {
   return null;
 }
 
-export function AppProvider({ core, engine, developer, platform, now = Date.now, demo, children }: AppProviderProps) {
+export function AppProvider({ core, engine, developer, platform, now = Date.now, demo, sessions, children }: AppProviderProps) {
   const snapshot = useSyncExternalStore(core.subscribe, core.snapshot);
   const [ui, dispatch] = useReducer(reducer, undefined, initialUiState);
   const screen = useMemo<Screen>(() => ui.history[ui.index] ?? { name: "home" }, [ui.history, ui.index]);
@@ -75,8 +78,9 @@ export function AppProvider({ core, engine, developer, platform, now = Date.now,
       signOff: signOffText(snapshot.settings.agentName, snapshot.settings.ownerName),
       now,
       demo,
+      sessions,
     }),
-    [snapshot, ui, screen, core, engine, developer, platform, navigate, updateSettings, toast, now, demo],
+    [snapshot, ui, screen, core, engine, developer, platform, navigate, updateSettings, toast, now, demo, sessions],
   );
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

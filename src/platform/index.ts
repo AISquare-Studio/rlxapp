@@ -9,6 +9,11 @@ import { isTauri } from "@tauri-apps/api/core";
 import type { OsBadge } from "../core/pending.ts";
 import {
   nativeAppInfo,
+  nativeClose,
+  nativeIsMaximized,
+  nativeMinimize,
+  nativeOnMaximizedChange,
+  nativeToggleMaximize,
   nativeOnWidgetAction,
   nativeReportFirstPaint,
   nativeSetDockDot,
@@ -19,6 +24,7 @@ import {
   nativeWidgetsRegister,
   nativeWidgetsShow,
 } from "../engine/adapter/native.ts";
+import { chromeFor, previewWindow, type WindowControls } from "./chrome.ts";
 import { WidgetHost, parsePolicy, type WidgetPolicy } from "./widgetHost.ts";
 
 export type Runtime = "native" | "browser";
@@ -62,6 +68,8 @@ export interface Platform {
    * webview draws above main's DOM, so it hides while covered (follow-up 7).
    */
   setWidgetsCovered(covered: boolean): void;
+  /** The window the app draws its own title bar for; absent where there's none to control. */
+  readonly window?: WindowControls;
   /**
    * The OS badge for "Pending on you" (the macOS Dock): a dot, never a count. The tray's dot
    * belongs to the rlx service; the app only moves the shared last-seen marker.
@@ -108,6 +116,17 @@ export const nativePlatform: Platform = {
   setWidgetsCovered(covered) {
     void nativeWidgetHost.setCovered(covered);
   },
+  window: {
+    chrome: () => nativeAppInfo().then((info) => chromeFor(info.os)),
+    minimize: nativeMinimize,
+    toggleMaximize: nativeToggleMaximize,
+    close: nativeClose,
+    isMaximized: nativeIsMaximized,
+    onMaximizedChange(listener) {
+      const off = nativeOnMaximizedChange(listener);
+      return () => void off.then((stop) => stop());
+    },
+  },
   setOsBadge(badge) {
     // macOS only: Windows' taskbar overlay needs an icon image, and Linux offers only a count.
     nativeOs ??= nativeAppInfo().then((info) => info.os);
@@ -144,6 +163,7 @@ export const browserPlatform: Platform = {
   setWidgetsCovered() {
     // The preview's widgets are main-window DOM, so an overlay already paints above them.
   },
+  window: previewWindow(),
   setOsBadge(badge) {
     // No Dock in a browser: the preview marks the page instead, so its checks can read it.
     document.documentElement.dataset.osBadge = badge ? badge.kind : "none";

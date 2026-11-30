@@ -13,6 +13,8 @@
   --gap: var(--rlx-space-2);
   --brand-width: 60px;
   --titlebar: 44px;
+  /* macOS: the native traffic lights' space at the bar's left (src-tauri/src/chrome.rs). */
+  --traffic-lights: 80px;
 }
 
 html,
@@ -115,6 +117,9 @@ a {
 }
 
 .titlebar {
+  position: relative;
+  /* Above a dialog's scrim (.modal-backdrop): the window's own buttons and drag region stay live. */
+  z-index: 25;
   height: var(--titlebar);
   flex: none;
   display: flex;
@@ -123,7 +128,8 @@ a {
 }
 
 .titlebar__brand {
-  width: var(--brand-width);
+  flex: 0 1 var(--brand-width);
+  min-width: 0;
   display: flex;
   justify-content: center;
 }
@@ -135,11 +141,13 @@ a {
 }
 
 .titlebar__nav {
+  flex: none;
   display: flex;
   gap: var(--rlx-space-1);
 }
 
 .titlebar__tools {
+  flex: none;
   display: flex;
   gap: var(--rlx-space-1);
 }
@@ -1553,20 +1561,25 @@ input[type="color"] {
 }
 
 /* ---- overlays -------------------------------------------------------------------------- */
+/* The scrim spans the window, but dialogs center below the title bar, which stays above it. */
 .modal-backdrop {
   position: fixed;
   inset: 0;
   z-index: 20;
   display: grid;
   place-items: center;
+  padding-top: var(--titlebar);
   background: var(--rlx-scrim);
   animation: fade-in var(--rlx-motion);
 }
 
+/* Header and footer stay put; only the body scrolls, so a dialog's actions are always on screen. */
 .modal {
   width: min(560px, calc(100% - 32px));
   max-height: calc(100% - 64px);
-  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   background: var(--rlx-surface);
   border: var(--rlx-border-width) solid var(--rlx-border-color);
   border-radius: var(--rlx-radius-lg);
@@ -1580,6 +1593,7 @@ input[type="color"] {
 }
 
 .modal__header {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1592,10 +1606,14 @@ input[type="color"] {
 }
 
 .modal__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
   padding: var(--rlx-space-4);
 }
 
 .modal__footer {
+  flex: none;
   display: flex;
   justify-content: flex-end;
   gap: var(--rlx-space-2);
@@ -2523,7 +2541,8 @@ input[type="color"] {
 
 /* ---- 2-way split: the centre's slim navigation line ------------------------------------- */
 .titlebar__spacer {
-  flex: 1;
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 .center-nav {
@@ -2631,6 +2650,295 @@ input[type="color"] {
 
 .run-meta p {
   margin: 0;
+}
+
+/* ---- the window's own chrome (owner brief §2; src/shell/WindowChrome.tsx) ------------------ */
+.window {
+  position: relative;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.window > .shell,
+.window > .onboarding {
+  flex: 1;
+  min-height: 0;
+  height: auto;
+}
+
+/* Linux: a compositor may draw an undecorated window no shadow, so the window draws its edge. */
+.window--framed {
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+}
+
+/* macOS: the traffic lights sit over the bar's left; keep their space clear. */
+.titlebar--overlay {
+  padding-left: calc(var(--traffic-lights) - var(--gap));
+}
+
+.titlebar--overlay .titlebar__brand {
+  width: auto;
+}
+
+.titlebar--bare {
+  padding: 0 var(--gap);
+}
+
+/* The window's own buttons never shrink or move: the middle of the bar gives way first. */
+.window-buttons {
+  flex: none;
+  display: flex;
+  align-self: stretch;
+  align-items: center;
+  gap: var(--rlx-space-1);
+  margin-left: var(--rlx-space-2);
+}
+
+.window-button {
+  width: 36px;
+  height: 28px;
+  display: inline-grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--rlx-radius-xs);
+  background: transparent;
+  color: var(--rlx-muted);
+  cursor: pointer;
+}
+
+.window-button:hover {
+  background: var(--rlx-hover-bg);
+  color: var(--rlx-foreground);
+}
+
+.window-button--close:hover {
+  background: var(--rlx-close-hover-bg);
+  color: var(--rlx-foreground);
+}
+
+/* ---- sessions: where this window is, and "+ New session" (src/sessions/) ------------------- */
+.session-controls {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-3);
+  margin-left: var(--rlx-space-2);
+}
+
+.session-controls__actions {
+  flex: none;
+}
+
+/* While a dialog is open, the bar's app controls wait (inert), and look it. */
+.titlebar [inert] {
+  opacity: 0.45;
+}
+
+.titlebar__session {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--rlx-space-2);
+  max-width: 220px;
+  color: var(--rlx-muted);
+  font-size: var(--rlx-text-sm);
+  white-space: nowrap;
+}
+
+.titlebar__session > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.split-button {
+  position: relative;
+  display: inline-flex;
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  border-radius: var(--rlx-radius-sm);
+}
+
+.split-button__main,
+.split-button__toggle {
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--rlx-space-1);
+  border: 0;
+  background: transparent;
+  color: var(--rlx-foreground);
+  font-size: var(--rlx-text-sm);
+  cursor: pointer;
+}
+
+.split-button__main {
+  padding: 0 var(--rlx-space-3) 0 var(--rlx-space-2);
+  border-top-left-radius: var(--rlx-radius-sm);
+  border-bottom-left-radius: var(--rlx-radius-sm);
+}
+
+.split-button__toggle {
+  padding: 0 var(--rlx-space-2);
+  border-top-right-radius: var(--rlx-radius-sm);
+  border-bottom-right-radius: var(--rlx-radius-sm);
+  color: var(--rlx-muted);
+}
+
+.split-button__main:hover,
+.split-button__toggle:hover,
+.split-button__toggle[aria-expanded="true"] {
+  background: var(--rlx-hover-bg);
+}
+
+.split-button__menu {
+  left: 0;
+  right: auto;
+}
+
+.split-button__menu .more-menu__item {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--rlx-space-4);
+}
+
+.menu-group__label {
+  padding: var(--rlx-space-2) var(--rlx-space-3) var(--rlx-space-1);
+  color: var(--rlx-muted);
+  font-size: var(--rlx-text-sm);
+}
+
+.ssh {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-6);
+  min-width: min(440px, 80vw);
+}
+
+.ssh__heading {
+  margin: 0 0 var(--rlx-space-2);
+  color: var(--rlx-muted);
+  font-size: var(--rlx-text-sm);
+  font-weight: 500;
+}
+
+.ssh__items {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ssh__item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-2);
+}
+
+.ssh__pick {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: var(--rlx-space-3);
+  padding: var(--rlx-space-2) var(--rlx-space-3);
+  border: var(--rlx-border-width) solid transparent;
+  border-radius: var(--rlx-radius-sm);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ssh__pick:hover {
+  border-color: var(--rlx-border-strong);
+  background: var(--rlx-hover-bg);
+}
+
+.ssh__pick .reveal {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--rlx-text-sm);
+}
+
+.ssh__new {
+  align-self: flex-start;
+}
+
+.ssh__form .field {
+  margin: 0 0 var(--rlx-space-4);
+}
+
+.ssh__row {
+  display: flex;
+  gap: var(--rlx-space-3);
+}
+
+.ssh__host {
+  flex: 1;
+}
+
+.ssh__port {
+  width: 96px;
+}
+
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--rlx-space-2);
+  margin-bottom: var(--rlx-space-4);
+  cursor: pointer;
+}
+
+.ssh__working {
+  min-width: min(360px, 70vw);
+}
+
+.progress--determinate .progress__bar {
+  animation: none;
+  transition: width var(--rlx-motion);
+}
+
+.ssh__hostkey {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-3);
+  max-width: 480px;
+}
+
+.ssh__hostkey p {
+  margin: 0;
+}
+
+.fingerprint {
+  display: block;
+  padding: var(--rlx-space-2) var(--rlx-space-3);
+  border-radius: var(--rlx-radius-sm);
+  background: var(--rlx-chip-bg);
+  font-family: var(--rlx-font-mono);
+  font-size: var(--rlx-text-sm);
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.ssh__details summary {
+  color: var(--rlx-muted);
+  font-size: var(--rlx-text-sm);
+  cursor: pointer;
+}
+
+.ssh__details .fingerprint {
+  margin-top: var(--rlx-space-2);
+}
+
+.settings__host {
+  margin: 0 0 var(--rlx-space-6);
 }
 
 /* ---- Pending on you ------------------------------------------------------------------------ */
@@ -2965,4 +3273,29 @@ label.account-option,
 
 .agent-row__hold:empty {
   display: none;
+}
+
+/* A narrow window (the app's minimum is 480 px): "+ New session" shows its + alone, and the bar
+   tightens, so the window's own buttons always fit. The session label ellipsizes as needed. */
+@media (max-width: 720px) {
+  .titlebar {
+    gap: var(--rlx-space-2);
+  }
+
+  .split-button__label {
+    display: none;
+  }
+
+  .split-button__main {
+    padding: 0 var(--rlx-space-2);
+  }
+
+  .session-controls {
+    gap: var(--rlx-space-2);
+    margin-left: 0;
+  }
+
+  .window-buttons {
+    margin-left: 0;
+  }
 }

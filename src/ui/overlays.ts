@@ -33,3 +33,31 @@ export function useOverlayCount(): number {
     () => open,
   );
 }
+
+// Dialogs alone (not menus): while one is open, the title bar's own controls are inert, and
+// only the window's chrome (its buttons and drag region) stays live above the scrim.
+let modals = 0;
+const modalListeners = new Set<() => void>();
+
+/** Marks one dialog open; call the result when it closes. */
+export function openModal(): () => void {
+  modals += 1;
+  for (const listener of modalListeners) listener();
+  let closed = false;
+  return () => {
+    if (closed) return;
+    closed = true;
+    modals = Math.max(0, modals - 1);
+    for (const listener of modalListeners) listener();
+  };
+}
+
+export function useModalOpen(): boolean {
+  return useSyncExternalStore(
+    (listener) => {
+      modalListeners.add(listener);
+      return () => modalListeners.delete(listener);
+    },
+    () => modals > 0,
+  );
+}

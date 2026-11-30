@@ -1,23 +1,28 @@
 /**
- * Device-local settings: the only app state kept in this device's storage (localStorage).
- * Everything else lives with the host and comes through the core.
+ * Device-local state: the only app state kept in this device's storage (localStorage). That is
+ * this device's settings, and its SSH profiles and recent sessions (owner brief §4). Everything
+ * else lives with the host and comes through the core.
  *
- * `DeviceStore` is the single writer of that storage key. The composition root makes one per
- * window and hands it to whatever needs it: the core today, sessions (switching hosts) next, so
- * the device's settings exist before any core does and outlive a host switch.
+ * `DeviceStore` is the single writer of those storage keys. The composition root makes one per
+ * window and hands it to the sessions and to every host's core, so the device's settings exist
+ * before any core does and outlive a host switch.
  */
 import type { Unsubscribe } from "../engine/types.ts";
 import { connectorId } from "./connectors.ts";
 import { pickHost, type HostData, type HostStore } from "./host.ts";
+import { DEFAULT_SSH_PORT, RECENT_LIMIT, type DeviceSessions, type RecentSession, type SshProfile } from "./sessions.ts";
 import { jobIdFor, type Agent } from "../state/agents.ts";
 import { DEVICE_SETTING_KEYS, type AppSettings, type DeviceSettings, type WidgetInstance } from "../state/model.ts";
 
 export const DEVICE_STORAGE_KEY = "rlx.device.v1";
 
+/** SSH profiles and recent sessions. Never a password: only the fields `cleanSessions` keeps. */
+export const DEVICE_SESSIONS_KEY = "rlx.device.sessions.v1";
+
 /** Before the core seam, the app kept every setting here, agents included. Migrated once, then removed. */
 export const LEGACY_SETTINGS_KEY = "rlx.settings.v1";
 
-export const DEFAULT_DEVICE_SETTINGS: DeviceSettings = { onboarded: false, devMode: false, engineHome: "" };
+export const DEFAULT_DEVICE_SETTINGS: DeviceSettings = { onboarded: false, devMode: false, engineHome: "", notifications: true };
 
 export type DeviceStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
@@ -37,6 +42,27 @@ export function pickDevice(value: Partial<Record<string, unknown>>): Partial<Dev
   return out as Partial<DeviceSettings>;
 }
 
+const text = (value: unknown): string => (typeof value === "string" ? value : "");
+const port = (value: unknown): number => (Number.isInteger(value) && (value as number) > 0 && (value as number) < 65536 ? (value as number) : DEFAULT_SSH_PORT);
+
+/**
+ * Profiles and recent sessions, field by field: only host, port, username, a name or label, an
+ * id and a time get through. Whatever else a caller hands in (a password) is dropped here, the
+ * one place that writes them.
+ */
+export function cleanSessions(value: unknown): DeviceSessions {
+  const v = (value ?? {}) as Partial<Record<keyof DeviceSessions, unknown>>;
+  const list = (x: unknown) => (Array.isArray(x) ? (x as Record<string, unknown>[]).filter((e) => e && typeof e === "object") : []);
+  const profiles: SshProfile[] = list(v.profiles)
+    .map((p) => ({ id: text(p.id), name: text(p.name), host: text(p.host), port: port(p.port), username: text(p.username) }))
+    .filter((p) => p.id && p.host && p.username);
+  const recent: RecentSession[] = list(v.recent)
+    .map((r) => ({ label: text(r.label), host: text(r.host), port: port(r.port), username: text(r.username), at: typeof r.at === "number" ? r.at : 0 }))
+    .filter((r) => r.host && r.username)
+    .slice(0, RECENT_LIMIT);
+  return { profiles, recent };
+}
+
 function read(storage: DeviceStorage | null, key: string): Record<string, unknown> | null {
   try {
     const raw = storage?.getItem(key);
@@ -51,6 +77,8 @@ export class DeviceStore {
   private stored: boolean;
   private readonly storage: DeviceStorage | null;
   private readonly listeners = new Set<(settings: DeviceSettings) => void>();
+  /** What `saveSessions` last wrote, so a failed write still lasts for the session. */
+  private sessionData: DeviceSessions | null = null;
 
   /** `seed` overrides what's stored for this window only (tests); it isn't written. */
   constructor(storage: DeviceStorage | null, seed: Partial<DeviceSettings> = {}) {
@@ -87,6 +115,23 @@ export class DeviceStore {
   subscribe(listener: (settings: DeviceSettings) => void): Unsubscribe {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  /** This device's SSH profiles and recent sessions. */
+  sessions(): DeviceSessions {
+    return this.sessionData ?? cleanSessions(read(this.storage, DEVICE_SESSIONS_KEY));
+  }
+
+  /** Replaces them; returns whether they reached this device's storage. */
+  saveSessions(next: DeviceSessions): boolean {
+    this.sessionData = cleanSessions(next);
+    try {
+      this.storage?.setItem(DEVICE_SESSIONS_KEY, JSON.stringify(this.sessionData));
+      return this.storage !== null;
+    } catch {
+      // No storage: they last for the session.
+      return false;
+    }
   }
 }
 

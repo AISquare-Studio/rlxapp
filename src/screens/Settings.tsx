@@ -8,6 +8,7 @@ import { CONNECTOR_NAMES, type Density, type SendMode, type ThemeMode } from "..
 import { ACCENT_PRESETS, FAMILIES, fitAccent, resolveTheme, type ThemeFamily } from "../theme/themes.ts";
 import { CenterNav } from "../ui/CenterNav.tsx";
 import { Modal } from "../ui/Modal.tsx";
+import { useSessions } from "../sessions/useSessions.ts";
 
 const MODES: { id: SendMode; label: string; help: string }[] = [
   { id: "draft", label: "Draft", help: "You approve every send (default)" },
@@ -26,6 +27,22 @@ const THEME_MODES: { id: ThemeMode; label: string }[] = [
   { id: "light", label: "Light" },
   { id: "system", label: "Match system" },
 ];
+
+/** Where the settings above "This device" live: the host this window shows (owner brief §4). */
+function HostNote() {
+  const current = useSessions()?.snapshot.current;
+  return (
+    <p className="muted settings__host" data-testid="settings-host">
+      {current && current.target.kind === "ssh" ? (
+        <>
+          Saved with the rlx on <strong>{current.label}</strong>, so every device connected to it sees them.
+        </>
+      ) : (
+        "Saved with your local rlx, so every device connected to it sees them."
+      )}
+    </p>
+  );
+}
 
 export function Settings({ osDark }: { osDark: boolean }) {
   const { state, updateSettings, dispatch, navigate, core } = useApp();
@@ -54,10 +71,13 @@ export function Settings({ osDark }: { osDark: boolean }) {
           { id: "agent", label: "Your agent" },
           { id: "pending", label: "Pending on you" },
           { id: "service", label: "rlx service" },
+          { id: "device", label: "This device" },
           { id: "developer", label: "Developer" },
           { id: "about", label: "About" },
         ]}
       />
+
+      <HostNote />
 
       <section className="settings__section" id="send-safety" aria-labelledby="send-safety-title">
         <h2 id="send-safety-title">Send safety</h2>
@@ -192,6 +212,16 @@ export function Settings({ osDark }: { osDark: boolean }) {
       <PendingSection />
 
       <ServiceSection />
+
+      <section className="settings__section" id="device" aria-labelledby="device-title">
+        <h2 id="device-title">This device</h2>
+        <p className="muted">Only here, whichever rlx this window shows: notifications and saved SSH sessions.</p>
+        <label className="switch">
+          <input type="checkbox" role="switch" checked={s.notifications} onChange={(e) => updateSettings({ notifications: e.target.checked })} />
+          <span className="switch__track" aria-hidden="true" />
+          Show notifications on this device
+        </label>
+      </section>
 
       <section className="settings__section" id="developer" aria-labelledby="developer-title">
         <h2 id="developer-title">Developer</h2>

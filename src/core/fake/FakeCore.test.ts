@@ -70,7 +70,7 @@ describe("FakeCore storage: the host's settings and this device's", () => {
     expect([...storage.items.keys()]).toEqual([DEVICE_STORAGE_KEY]);
     const stored = JSON.parse(storage.getItem(DEVICE_STORAGE_KEY) ?? "{}") as Record<string, unknown>;
     expect(Object.keys(stored).sort()).toEqual([...DEVICE_SETTING_KEYS].sort());
-    expect(stored).toEqual({ onboarded: true, devMode: true, engineHome: "/tmp/rlx-sandbox-test" });
+    expect(stored).toEqual({ onboarded: true, devMode: true, engineHome: "/tmp/rlx-sandbox-test", notifications: true });
     // The host has the rest.
     expect(host.load()?.settings).toMatchObject({ mode: "light", agentName: "Atlas", sendModes: { [SLACK]: "preapproved" } });
     expect(host.load()?.settings).not.toHaveProperty("devMode");
@@ -156,7 +156,7 @@ describe("FakeCore storage: the host's settings and this device's", () => {
     const device = new DeviceStore(storage);
     expect(migrateLegacySettings(storage, device, host)).toBe(true);
     expect(storage.getItem(LEGACY_SETTINGS_KEY)).toBeNull();
-    expect(JSON.parse(storage.getItem(DEVICE_STORAGE_KEY) ?? "{}")).toEqual({ onboarded: true, devMode: true, engineHome: "~/.rlx-sandbox-2" });
+    expect(JSON.parse(storage.getItem(DEVICE_STORAGE_KEY) ?? "{}")).toEqual({ onboarded: true, devMode: true, engineHome: "~/.rlx-sandbox-2", notifications: true });
     expect(host.load()?.settings).not.toHaveProperty("devMode");
 
     const { core } = make({ storage, device, host });
@@ -265,7 +265,7 @@ describe("FakeCore storage: the host's settings and this device's", () => {
     expect(migrateLegacySettings(storage, device, host)).toBe(true);
     expect(host.load()?.settings).toMatchObject({ agentName: "Kai", mode: "light" });
     // The device's own settings since then are kept, not overwritten by rc's.
-    expect(device.get()).toEqual({ onboarded: true, devMode: false, engineHome: "" });
+    expect(device.get()).toEqual({ onboarded: true, devMode: false, engineHome: "", notifications: true });
     expect(storage.getItem(LEGACY_SETTINGS_KEY)).toBeNull();
   });
 

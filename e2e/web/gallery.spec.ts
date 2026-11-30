@@ -279,4 +279,146 @@ for (const theme of ["dark", "light"] as const) {
     await page.waitForTimeout(300);
     await shot(page, `${label}-29-settings-service-developer-off`);
   });
+
+  // Task #21: the window chrome per OS, "+ New session", and every step of an SSH session.
+  test(`window chrome in ${label}`, async ({ page }) => {
+    for (const [os, n] of [["windows", 32], ["linux", 33], ["macos", 34]] as const) {
+      await openShell(page, { theme, chrome: os });
+      await page.locator('iframe[title="Open pull requests"]').waitFor();
+      await page.waitForTimeout(600);
+      await shot(page, `${label}-${n}-chrome-${os}`);
+    }
+    await openShell(page, { theme, chrome: "windows", onboarded: false });
+    await page.getByRole("button", { name: "Get started" }).waitFor();
+    await shot(page, `${label}-35-chrome-windows-setup`);
+  });
+
+  test(`the title bar at the 480 px minimum in ${label}`, async ({ page }) => {
+    await page.setViewportSize({ width: 480, height: 360 });
+    for (const os of ["windows", "linux"] as const) {
+      await openShell(page, { theme, chrome: os });
+      await page.waitForTimeout(400);
+      await shot(page, `${label}-${os === "windows" ? 51 : 52}-chrome-480-${os}`);
+    }
+  });
+
+  test(`sessions in ${label}`, async ({ page }) => {
+    test.setTimeout(120_000);
+    // Dialogs fade in; shoot them once they're still.
+    const settle = () => page.waitForTimeout(350);
+    await openShell(page, { theme, chrome: "windows" });
+    const group = page.getByRole("group", { name: "New session" });
+    await group.getByRole("button", { name: "More kinds of session" }).click();
+    await shot(page, `${label}-36-new-session-menu`);
+    await page.getByRole("menuitem", { name: "SSH…" }).click();
+    const form = page.getByRole("dialog", { name: "SSH session" });
+    await form.waitFor();
+    await settle();
+    await shot(page, `${label}-37-ssh-form`);
+
+    await form.getByLabel("Host").fill("newbox");
+    await form.getByLabel("Username").fill("sam");
+    await page.getByRole("dialog").getByRole("button", { name: "Connect", exact: true }).click();
+    await page.getByRole("dialog", { name: "New host" }).waitFor();
+    await settle();
+    await shot(page, `${label}-38-host-key-new`);
+    await page.getByRole("button", { name: "Trust and connect" }).click();
+    await page.getByRole("dialog", { name: "Password" }).waitFor();
+    await page.keyboard.type("wrong");
+    await page.keyboard.press("Enter");
+    await page.getByText("That password didn't work. Try again.").waitFor();
+    await settle();
+    await shot(page, `${label}-39-password-retry`);
+    await page.keyboard.type("correct horse");
+    await page.keyboard.press("Enter");
+    await page.getByTestId("session-label").getByText("sam@newbox").waitFor();
+    await page.waitForTimeout(400);
+    await shot(page, `${label}-40-connected-newbox`);
+
+    const ssh = async () => {
+      await group.getByRole("button", { name: "More kinds of session" }).click();
+      await page.getByRole("menuitem", { name: "SSH…" }).click();
+      return page.getByRole("dialog", { name: "SSH session" });
+    };
+    const connect = async (host: string) => {
+      const dialog = await ssh();
+      const more = dialog.getByRole("button", { name: "New connection…" });
+      if (await more.isVisible()) await more.click();
+      await dialog.getByLabel("Host").fill(host);
+      await dialog.getByLabel("Username").fill("sam");
+      await dialog.getByLabel("Save as profile").uncheck();
+      await page.getByRole("dialog").getByRole("button", { name: "Connect", exact: true }).click();
+    };
+    await connect("devbox");
+    await page.getByTestId("session-label").getByText("sam@devbox").waitFor();
+    // devbox keeps its own theme (Catppuccin): the host's settings follow the session.
+    await page.waitForTimeout(600);
+    await shot(page, `${label}-48-connected-devbox-own-theme`);
+    await ssh();
+    await page.waitForTimeout(200);
+    await shot(page, `${label}-41-ssh-saved-recent`);
+    await page.getByRole("button", { name: "Cancel" }).click();
+
+    await connect("rekeyed");
+    await page.getByRole("dialog", { name: "Host key changed" }).waitFor();
+    await settle();
+    await shot(page, `${label}-42-host-key-changed`);
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await page.getByRole("button", { name: "Cancel" }).click();
+
+    await connect("sleepy");
+    await page.getByRole("dialog", { name: "Starting rlx" }).waitFor();
+    await page.waitForTimeout(700);
+    await shot(page, `${label}-43-starting-rlx`);
+    await page.getByTestId("session-label").getByText("sam@sleepy").waitFor();
+
+    await connect("legacy");
+    await page.getByRole("dialog", { name: "rlx needs an upgrade" }).waitFor();
+    await settle();
+    await shot(page, `${label}-44-unsupported`);
+    await page.getByRole("button", { name: "Upgrade on host" }).click();
+    await page.getByRole("dialog", { name: "Upgrade rlx on the host?" }).waitFor();
+    await settle();
+    await shot(page, `${label}-45-upgrade-confirm`);
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await page.getByRole("dialog", { name: "rlx needs an upgrade" }).getByRole("button", { name: "Close" }).last().click();
+    await page.getByRole("button", { name: "Cancel" }).click();
+
+    await connect("bare");
+    await page.getByRole("dialog", { name: "No rlx found" }).waitFor();
+    await settle();
+    await shot(page, `${label}-46-not-found`);
+  });
+
+  test(`the SSH dialog at 960x640 with 2 saved + 5 recent in ${label}`, async ({ page }) => {
+    await page.setViewportSize({ width: 960, height: 640 });
+    const at = Date.UTC(2026, 10, 29, 9, 0);
+    await page.addInitScript((sessions) => {
+      if (window !== window.parent) return;
+      localStorage.setItem("rlx.device.sessions.v1", JSON.stringify(sessions));
+    }, {
+      profiles: [
+        { id: "p-devbox", name: "Dev box", host: "devbox", port: 22, username: "sam" },
+        { id: "p-legacy", name: "Old server", host: "legacy", port: 22, username: "sam" },
+      ],
+      recent: ["alpha", "bravo", "charlie", "delta", "echo"].map((name, i) => ({ host: name, port: 22, username: "sam", label: `sam@${name}`, at: at - i * 60_000 })),
+    });
+    await openShell(page, { theme, chrome: "linux" });
+    await page.getByRole("group", { name: "New session" }).getByRole("button", { name: "More kinds of session" }).click();
+    await page.getByRole("menuitem", { name: "SSH…" }).click();
+    await page.getByRole("dialog", { name: "SSH session" }).waitFor();
+    await page.waitForTimeout(350);
+    await shot(page, `${label}-49-ssh-960x640-lists`);
+    await page.getByRole("button", { name: "New connection…" }).click();
+    await page.waitForTimeout(200);
+    await shot(page, `${label}-50-ssh-960x640-new-connection`);
+  });
+
+  test(`settings: this device in ${label}`, async ({ page }) => {
+    await openShell(page, { theme });
+    await page.getByRole("navigation", { name: "Navigation" }).getByRole("button", { name: "Settings" }).click();
+    await page.locator("#device").scrollIntoViewIfNeeded();
+    await page.waitForTimeout(300);
+    await shot(page, `${label}-47-settings-this-device`);
+  });
 }

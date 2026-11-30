@@ -27,6 +27,12 @@ const PATHS = {
   more: "M5 12h.01M12 12h.01M19 12h.01",
   bell: "M6 16v-5a6 6 0 0 1 12 0v5l2 2H4zM10 21a2 2 0 0 0 4 0",
   moon: "M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z",
+  "chevron-down": "M7 10l5 5 5-5",
+  minimize: "M6 12h12",
+  maximize: "M6 6h12v12H6z",
+  restore: "M8 8h10v10H8zM6 16V6h10",
+  server: "M4 5h16v6H4zM4 13h16v6H4zM8 8h.01M8 16h.01",
+  laptop: "M5 6h14v9H5zM3 18h18",
 } as const;
 
 export type IconName = keyof typeof PATHS;

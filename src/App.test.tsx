@@ -284,7 +284,7 @@ describe("this device's storage (core seam)", () => {
 
     expect(document.documentElement.dataset.theme).toBe("rlx-light");
     expect(Object.keys(localStorage)).toEqual(["rlx.device.v1"]);
-    expect(JSON.parse(localStorage.getItem("rlx.device.v1") ?? "{}")).toEqual({ onboarded: true, devMode: true, engineHome: "~/.rlx-sandbox-2" });
+    expect(JSON.parse(localStorage.getItem("rlx.device.v1") ?? "{}")).toEqual({ onboarded: true, devMode: true, engineHome: "~/.rlx-sandbox-2", notifications: true });
     expect(storageDump()).not.toMatch(/Atlas|light|press kit|agentName|agents|sendModes|widgets|family|mode"/);
   });
 });

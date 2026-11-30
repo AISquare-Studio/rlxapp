@@ -1,5 +1,6 @@
 import { useEffect, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { APP_HOMEPAGE_URL } from "../brand/homepage.ts";
+import { protocolRangeLabel } from "../core/sessions.ts";
 import { RlxMark } from "../brand/RlxMark.tsx";
 import { useRunningAgents } from "../agents/useAgents.ts";
 import { openItems, osBadge, pendingUnread } from "../core/pending.ts";
@@ -11,6 +12,10 @@ import { screenTitle, type Screen, type ScreenName } from "../state/model.ts";
 import { Avatar } from "../ui/Avatar.tsx";
 import { Icon, type IconName } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
+import { useModalOpen } from "../ui/overlays.ts";
+import { SessionControls } from "../sessions/NewSession.tsx";
+import { useChrome } from "./useChrome.ts";
+import { WindowButtons } from "./WindowChrome.tsx";
 import { MoreMenu, type MenuItem } from "../ui/MoreMenu.tsx";
 
 const DEV_SCREENS = new Set<ScreenName>(["runs", "fleet", "board", "panes"]);
@@ -91,15 +96,22 @@ export function Shell({ children }: { children: ReactNode }) {
   );
 }
 
-/** The window's top strip: the mark, back/forward and About. Where-you-are lives in the centre. */
+/**
+ * The window's top strip, and its title bar (owner brief §2): the mark, back/forward, which rlx
+ * this window shows with "+ New session", and About; on Windows and Linux the window's own
+ * minimize, maximize and close at the right end. Its empty parts drag the window.
+ */
 function TitleBar() {
   const { state, dispatch } = useApp();
+  const chrome = useChrome();
+  // The bar stays above a dialog's scrim; its app controls wait until the dialog closes.
+  const modal = useModalOpen();
   return (
-    <header className="titlebar">
-      <div className="titlebar__brand">
+    <header className={`titlebar titlebar--${chrome.kind}`} data-tauri-drag-region>
+      <div className="titlebar__brand" data-tauri-drag-region>
         <RlxMark className="titlebar__mark" />
       </div>
-      <div className="titlebar__nav">
+      <div className="titlebar__nav" inert={modal}>
         <button type="button" className="icon-button" aria-label="Back" disabled={state.index === 0} onClick={() => dispatch({ type: "back" })}>
           <Icon name="back" />
         </button>
@@ -107,12 +119,14 @@ function TitleBar() {
           <Icon name="forward" />
         </button>
       </div>
-      <div className="titlebar__spacer" />
-      <div className="titlebar__tools">
+      <SessionControls inert={modal} />
+      <div className="titlebar__spacer" data-tauri-drag-region />
+      <div className="titlebar__tools" inert={modal}>
         <button type="button" className="icon-button" aria-label="About rlx" onClick={() => dispatch({ type: "about", open: true })}>
           <Icon name="info" />
         </button>
       </div>
+      {chrome.kind === "custom" ? <WindowButtons /> : null}
     </header>
   );
 }
@@ -335,7 +349,8 @@ function AgentPanel() {
 /** Mock system notifications, as a loud run fires them. */
 function Notices() {
   const { state, core, navigate } = useApp();
-  if (!state.notices.length) return null;
+  // Notifications are this device's choice (Settings › This device).
+  if (!state.notices.length || !state.settings.notifications) return null;
   return (
     <div className="notices" aria-live="assertive">
       {state.notices.map((n) => (
@@ -395,6 +410,9 @@ function AboutDialog() {
         <p className="about__name">rlx</p>
         <p className="muted" data-testid="about-version">
           Version {version}
+        </p>
+        <p className="muted" data-testid="about-protocols">
+          Works with {protocolRangeLabel()}
         </p>
         <p>Your AI agent, running in the background on rlx and Claude Code.</p>
         <p>

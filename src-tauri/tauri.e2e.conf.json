@@ -4,6 +4,7 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "rlx",
         "width": 960,
         "height": 640,

@@ -150,6 +150,8 @@
   --rlx-selection-bg: color-mix(in srgb, var(--rlx-accent) 12%, transparent);
   --rlx-selection-border: color-mix(in srgb, var(--rlx-accent) 45%, var(--rlx-border));
   --rlx-chip-bg: color-mix(in srgb, var(--rlx-foreground) 7%, transparent);
+  /* The window's own close button (Windows, Linux): a soft error tint on hover, never solid red. */
+  --rlx-close-hover-bg: color-mix(in srgb, var(--rlx-error) 18%, transparent);
   --rlx-focus-width: 2px;
   --rlx-focus-color: var(--rlx-primary);
   --rlx-scrim: rgb(0 0 0 / 0.45);
