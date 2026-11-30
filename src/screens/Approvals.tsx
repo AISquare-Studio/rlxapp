@@ -63,7 +63,8 @@ function Drafts() {
       {state.drafts.map((draft) => {
         // The account it goes out on, the one Auto routes it to; while that can't be named, it can't be approved.
         const sent = sendAccount(state.accounts.list, draft.connector, state.settings.connectorAccounts, now);
-        // It didn't go out because of its account: one quiet line, until Approve and send names the one above.
+        // It didn't go out because of its account: one quiet line once an account can be named,
+        // until Approve and send names the one above. While it can't, the account line alone says so.
         const note = accountNote(state.pending.find((i) => i.draftId === draft.id), draft);
         return (
         <li key={draft.id} className="card draft reveal-host">
@@ -76,7 +77,7 @@ function Drafts() {
           </div>
           {draft.subject ? <div className="draft__subject">{draft.subject}</div> : null}
           <SendAccountLine connector={draft.connector} sent={sent} />
-          {note ? (
+          {note && sent ? (
             <p className="muted send-account" data-testid="draft-account-changed">
               {note}
             </p>

@@ -511,7 +511,7 @@ describe("in the app", () => {
     await waitFor(() => expect(services.core.snapshot().settings.connectorAccounts[SLACK]).toBeUndefined());
   });
 
-  it("a stale approval's card names its account too, and Send now waits while it can't be named", async () => {
+  it("a stale approval whose account can't be named shows one account line, no 'confirm to send now', and Send now waits", async () => {
     const now = Date.now();
     // The held post, approved on Desk PC over a day ago, on an account rlx no longer has.
     const pending = seedPending(now).map((i) =>
@@ -526,10 +526,11 @@ describe("in the app", () => {
     render(<App platform={browserPlatform} {...services} engine={engine} demo={engine} developer={engine} core={core} />);
     const nav = await screen.findByRole("navigation", { name: "Navigation" });
     fireEvent.click(within(nav).getByRole("button", { name: /^Pending on you/ }));
-    const stale = await screen.findByTestId("pending-stale");
-    const card = stale.closest<HTMLElement>("[data-testid='pending-card']")!;
-    expect(stale.textContent).toMatch(/^Approved .* on Desk PC · confirm to send now$/);
-    expect(within(card).getByTestId("send-account").textContent).toBe("Account unknown · it can be approved once rlx can say which account sends it");
+    const account = await screen.findByText("Account unknown · it can be approved once rlx can say which account sends it", { selector: "[data-testid='send-account']" });
+    const card = account.closest<HTMLElement>("[data-testid='pending-card']")!;
+    // While the account can't be named, the account line alone carries it: no second "confirm to
+    // send now" line stacked over a Send now that can't fire yet.
+    expect(within(card).queryByTestId("pending-stale")).toBeNull();
     expect(within(card).getByRole<HTMLButtonElement>("button", { name: /^Send now/ }).disabled).toBe(true);
     expect(core.snapshot().activity.some((a) => a.id === "act-pnd-seed-absent-write")).toBe(false);
   });

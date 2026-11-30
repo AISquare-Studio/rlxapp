@@ -247,6 +247,10 @@ function PendingCard({ item, now, onAnswered }: { item: PendingItem; now: number
   // A send names the account it goes out on; while that can't be said, Approve waits (it fails closed).
   const send = approval && item.draft && !item.pairing ? item.draft : undefined;
   const sent = useSendAccount(send?.connector, send?.account);
+  // While rlx can't name the account, the account line above carries it in one calm, present-tense
+  // line: we don't also stack a "confirm to send now" over a Send now that can't fire yet (held).
+  // The stale/changed line returns once an account can be named, where "confirm to send now" fits.
+  const accountUnknown = Boolean(send) && !sent;
   // A send (or a pairing) is decided only by its two answers, never dismissed from a menu.
   const more: MenuItem[] = approval
     ? item.draftId
@@ -271,7 +275,7 @@ function PendingCard({ item, now, onAnswered }: { item: PendingItem; now: number
       </div>
       <p className="pending-card__text">{item.text}</p>
       {send ? <SendAccountLine connector={send.connector} sent={sent} /> : null}
-      {stale ? (
+      {stale && !accountUnknown ? (
         <p className="muted pending-card__note" data-testid="pending-stale">
           {stale}
         </p>

@@ -126,7 +126,8 @@ function EmailDraftCard({ draftId }: { draftId: string }) {
   // Auto's hold (or a standing approval) found it over a day old: one quiet line says where to confirm it.
   const heldOverADay = heldOverADayLine(item);
   // It didn't go out because of its account (routing moved it during Auto's hold, or rlx couldn't
-  // name one): one quiet line, and Send now is the one primary, on the account the card names now.
+  // name one): Send now is the one primary, on the account the card names now. When an account can
+  // be named it also shows one quiet line below; while it can't, the account line alone carries it.
   const accountChanged = draft.status === "held" ? null : accountNote(item, draft);
   const hint =
     draft.status === "held"
@@ -238,7 +239,7 @@ function EmailDraftCard({ draftId }: { draftId: string }) {
           </>
         )}
       </div>
-      {accountChanged ? (
+      {accountChanged && account ? (
         <p className="muted card-msg__hint draft__held-over" data-testid="draft-account-changed">
           {accountChanged}
         </p>
