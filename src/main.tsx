@@ -8,6 +8,7 @@ import { fakeHosts } from "./core/fake/hosts.ts";
 import { SessionController } from "./core/sessions.ts";
 import { whenFirstPaint } from "./platform/firstPaint.ts";
 import { detectPlatform } from "./platform/index.ts";
+import type { PairingDecider, PairingScenario, PreviewOutside } from "./engine/demo.ts";
 import type { HostSettings } from "./engine/types.ts";
 import type { Settings } from "./state/model.ts";
 
@@ -23,12 +24,25 @@ const device = new DeviceStore(storage);
 const seed = (globalThis as { rlxFakeHost?: Partial<Settings> }).rlxFakeHost;
 // The browser checks seed the rlx service's settings (Custom HTML widgets) through this.
 const service = (globalThis as { rlxFakeService?: Partial<HostSettings> }).rlxFakeService;
+// The browser checks start this device in a pairing scenario through this (new, updated, signed).
+const pairing = (globalThis as { rlxFakePairing?: PairingScenario }).rlxFakePairing;
 const ssh = new FakeSsh();
 // The local host migrates rc's old settings key first; a migration that can't finish keeps that
 // launch's host in memory. The widget policy is this device's, whichever host the window shows:
 // the core's (the Rust `widgets_policy`, or the preview's mirror of it).
-const hosts = fakeHosts({ storage, device, ssh, seed, engine: { hostSettings: service }, widgetPolicy: () => platform.widgetPolicy() });
+const hosts = fakeHosts({ storage, device, ssh, seed, engine: { hostSettings: service, pairing }, widgetPolicy: () => platform.widgetPolicy() });
 const sessions = new SessionController({ device, transport: ssh, open: hosts });
+// The browser checks play the outside world on this device's own pairing request (another paired
+// device, the user at `rlxd gate approve`) through this hook, only when they ask for it. The
+// window itself never has a way to confirm this device.
+const outsideHook = globalThis as { rlxPreviewOutside?: unknown };
+if (outsideHook.rlxPreviewOutside === true) {
+  outsideHook.rlxPreviewOutside = {
+    decideOwnPairing: (from: PairingDecider, decision: "approve" | "deny") => hosts.outside()?.decideOwnPairing(from, decision) ?? Promise.resolve(null),
+    enterOwnPairingCode: (code: string) => hosts.outside()?.enterOwnPairingCode(code) ?? null,
+    expireOwnPairing: () => hosts.outside()?.expireOwnPairing() ?? false,
+  } satisfies PreviewOutside;
+}
 
 const root = document.getElementById("root");
 if (!root) {

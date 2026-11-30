@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Splash } from "./brand/Splash.tsx";
 import type { HostServices, Sessions, SessionsSnapshot } from "./core/sessions.ts";
 import type { Platform } from "./platform/index.ts";
@@ -8,6 +8,7 @@ import { Channel } from "./screens/Channel.tsx";
 import { Board, Fleet, Panes } from "./screens/Developer.tsx";
 import { Home } from "./screens/Home.tsx";
 import { Onboarding } from "./screens/Onboarding.tsx";
+import { Pairing } from "./screens/Pairing.tsx";
 import { Pending } from "./screens/Pending.tsx";
 import { Runs } from "./screens/Runs.tsx";
 import { Settings } from "./screens/Settings.tsx";
@@ -89,6 +90,16 @@ function Root({ measuring }: { measuring: boolean }) {
     if (screen.name === "pending" && !pendingOn) navigate({ name: "home" });
   }, [screen.name, pendingOn, navigate]);
 
+  // When this device isn't paired at launch, or stops being paired (an update changed its
+  // binary), the window opens on what's happening and how to confirm it outside the app.
+  const pairingState = state.pairing?.state;
+  const lastPairing = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const before = lastPairing.current;
+    lastPairing.current = pairingState;
+    if (pairingState && pairingState !== "paired" && (before === undefined || before === "paired")) navigate({ name: "pairing" });
+  }, [pairingState, navigate]);
+
   if (!onboarded && !measuring) {
     return (
       <WindowFrame>
@@ -106,6 +117,7 @@ function Root({ measuring }: { measuring: boolean }) {
       {screen.name === "channel" ? <Channel key={screen.id} id={screen.id} /> : null}
       {screen.name === "approvals" ? <Approvals /> : null}
       {pendingOn && screen.name === "pending" ? <Pending /> : null}
+      {screen.name === "pairing" ? <Pairing /> : null}
       {devMode && screen.name === "runs" ? <Runs /> : null}
       {screen.name === "settings" ? <Settings osDark={osDark} /> : null}
       {devMode && screen.name === "fleet" ? <Fleet /> : null}

@@ -10,6 +10,7 @@ import { ACCENT_PRESETS, FAMILIES, fitAccent, resolveTheme, type ThemeFamily } f
 import { CenterNav } from "../ui/CenterNav.tsx";
 import { Modal } from "../ui/Modal.tsx";
 import { useSessions } from "../sessions/useSessions.ts";
+import { DevicesSection } from "./Devices.tsx";
 
 const MODES: { id: SendMode; label: string; help: string }[] = [
   { id: "draft", label: "Draft", help: "You approve every send (default)" },
@@ -73,6 +74,7 @@ export function Settings({ osDark }: { osDark: boolean }) {
           { id: "pending", label: "Pending on you" },
           { id: "widgets", label: "Widgets" },
           { id: "service", label: "rlx service" },
+          { id: "devices", label: "Devices" },
           { id: "device", label: "This device" },
           { id: "developer", label: "Developer" },
           { id: "about", label: "About" },
@@ -215,6 +217,7 @@ export function Settings({ osDark }: { osDark: boolean }) {
       <WidgetsSection />
 
       <ServiceSection />
+      <DevicesSection />
 
       <section className="settings__section" id="device" aria-labelledby="device-title">
         <h2 id="device-title">This device</h2>

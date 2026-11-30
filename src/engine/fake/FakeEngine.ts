@@ -4,7 +4,7 @@
  * rlx or a connector.
  */
 import { GMAIL as GMAIL_ID, GOOGLE_CALENDAR, GOOGLE_DRIVE, LINEAR, SLACK, connectorLabel, type ConnectorId } from "../../core/connectors.ts";
-import type { AccountScenario, ClaudeMock, DemoControls } from "../demo.ts";
+import type { AccountScenario, ClaudeMock, DemoControls, InstallKind, PairingDecider, PairingOutcome, PairingScenario, PreviewOutside } from "../demo.ts";
 import type {
   BoardTask,
   ClaudeAccount,
@@ -23,6 +23,7 @@ import type {
   RunState,
   RunSummary,
   HostSettings,
+  PairedDevice,
   Seq,
   SignInStep,
   Unsubscribe,
@@ -44,6 +45,7 @@ import {
 } from "./data.ts";
 import { offersHtml, wantsBriefing } from "../runs.ts";
 import type { PendingCall, PendingDevice, PendingItem } from "../../core/pending.ts";
+import { FakeGate, INSTALL_TRUST, binaryPin } from "./gate.ts";
 import { FakePending, OTHER_DEVICE, THIS_DEVICE, seedPending, type ELSEWHERE } from "./pending.ts";
 import { PIPELINE_NOTES, exampleFor, htmlFor, pinnedResult } from "./widgetData.ts";
 
@@ -79,8 +81,14 @@ export interface FakeEngineOptions {
   pending?: PendingItem[];
   /** This app's paired gate device (its connection's `answered_device`); a placeholder name by default. */
   gateDevice?: PendingDevice;
-  /** The host's paired app devices; by default this one and one other ("Desk PC"). */
+  /** The host's paired app devices, by name; by default this one and one other ("Desk PC"). */
   paired?: string[];
+  /** The host's paired app devices with their trust, instead of `paired`. */
+  devices?: PairedDevice[];
+  /** This device's pairing to start in (the preview's browser checks); paired by default. */
+  pairing?: PairingScenario;
+  /** How this app was installed; a user-writable install (the weaker pin) by default. */
+  install?: InstallKind;
   now?: () => number;
   /** The host's service settings to start from (tests; the preview's browser checks). */
   hostSettings?: Partial<HostSettings>;
@@ -108,7 +116,7 @@ export const DEFAULT_HOST_SETTINGS: HostSettings = {
 
 const DAY_MS = 24 * 3_600_000;
 
-export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
+export class FakeEngine implements Engine, DeveloperEngine, DemoControls, PreviewOutside {
   private readonly records = new Map<RunId, RunRecord>();
   private readonly changeListeners = new Set<() => void>();
   private claude: ClaudeMock = "signed-in";
@@ -126,8 +134,8 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
   private readonly hostListeners = new Set<(settings: HostSettings) => void>();
   /** The host's "Pending on you" list (rlxd's `pending.*`). */
   readonly pending: FakePending;
-  /** The host's paired app devices (`gate.devices`). */
-  private readonly paired: string[];
+  /** rlxd's per-device gate: this device's pairing and the host's paired devices (`gate.*`). */
+  readonly gate: FakeGate;
   private scenario: AccountScenario = "measured";
   /** Every Claude account rlx has, with its connectors: the brief's measured map at first. */
   private claudeAccounts: ClaudeAccount[];
@@ -137,12 +145,22 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
     this.stepMs = options.stepMs ?? 1400;
     this.now = options.now ?? Date.now;
     const seed = options.seed ?? true;
-    this.paired = options.paired ?? [options.gateDevice?.name ?? THIS_DEVICE.name ?? "", OTHER_DEVICE.name ?? ""];
+    const me = options.gateDevice?.name ?? THIS_DEVICE.name ?? "";
+    const other = OTHER_DEVICE.name ?? "";
+    const trust = INSTALL_TRUST[options.install ?? "user"];
+    const devices: PairedDevice[] =
+      options.devices ??
+      (options.paired ?? [me, other]).map((device): PairedDevice =>
+        // The preview's own build is unsigned: pinned to its binary in a user-writable install.
+        // Desk PC runs a signed one.
+        device === other ? { device, trust: "signed", route: "ssh" } : { device, trust, route: "local", ...(trust === "unsigned_user" ? { pin: binaryPin(1) } : {}) },
+      );
     this.pending = new FakePending(
       {
         now: () => this.now(),
         device: options.gateDevice ?? THIS_DEVICE,
-        paired: this.paired,
+        paired: () => this.gate.names(),
+        pairingDecided: (item, approved) => this.gate.decided(item, approved),
         resumeRun: (run, reply) => this.resume(run, reply),
         setMuted: async (muted) => {
           await this.updateHostSettings({ pendingMuted: muted });
@@ -150,6 +168,15 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
       },
       options.pending ?? (seed ? seedPending(this.now()) : []),
     );
+    this.gate = new FakeGate({
+      now: () => this.now(),
+      pending: this.pending,
+      device: me,
+      other: OTHER_DEVICE,
+      devices,
+      scenario: options.pairing,
+      install: options.install,
+    });
     if (options.hostSettings) this.hosts.set(this.host, { ...DEFAULT_HOST_SETTINGS, ...options.hostSettings });
     const now = this.now();
     // Checked a little while ago, as a stored map would be.
@@ -196,6 +223,53 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
 
   decideApprovalElsewhere(from: keyof typeof ELSEWHERE, decision: "approve" | "discard"): Promise<PendingCall | null> {
     return this.pending.decideElsewhere(from, decision);
+  }
+
+  pairingScenario(): PairingScenario {
+    return this.gate.scenario();
+  }
+
+  setPairingScenario(scenario: PairingScenario): void {
+    this.gate.setScenario(scenario);
+  }
+
+  installKind(): InstallKind {
+    return this.gate.installKind();
+  }
+
+  reinstall(kind: InstallKind): void {
+    this.gate.reinstall(kind);
+  }
+
+  requestPairingElsewhere(options?: { sameCode?: boolean }): void {
+    this.gate.requestElsewhere(options);
+  }
+
+  // The window's demo menu acts on another device's request only, never this app's own.
+  decidePairing(from: PairingDecider, decision: "approve" | "deny"): Promise<PairingOutcome | null> {
+    return this.gate.decide(from, decision, "other");
+  }
+
+  enterPairingCode(code: string): PairingOutcome | null {
+    return this.gate.enterCode(code, "other");
+  }
+
+  expirePairing(): boolean {
+    return this.gate.expire("other");
+  }
+
+  // ---- PreviewOutside: the outside world, on this app's own request ------------------------------
+
+  decideOwnPairing(from: PairingDecider, decision: "approve" | "deny"): Promise<PairingOutcome | null> {
+    return this.gate.decide(from, decision, "own");
+  }
+
+  enterOwnPairingCode(code: string): PairingOutcome | null {
+    return this.gate.enterCode(code, "own");
+  }
+
+  expireOwnPairing(): boolean {
+    return this.gate.expire("own");
   }
 
   accountScenario(): AccountScenario {
@@ -406,7 +480,7 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
   }
 
   gateDevices(): Promise<string[]> {
-    return Promise.resolve([...this.paired]);
+    return Promise.resolve(this.gate.names());
   }
 
   hostSettings(): Promise<HostSettings> {

@@ -17,6 +17,9 @@ import {
   type AccountChoice,
   type Engine,
   type HostSettings,
+  type GatePaired,
+  type GateRefusal,
+  type PairedDevice,
   type RunEvent,
   type RunId,
   type RunStatus,
@@ -31,6 +34,7 @@ import type { WidgetPolicy } from "../../platform/widgetHost.ts";
 import type { ConnectorId } from "../connectors.ts";
 import { CUSTOM_HTML_DEFAULT, customHtmlOn, customHtmlStatus } from "../customHtml.ts";
 import { pickDevice, type DeviceStore } from "../device.ts";
+import { isConfirmed, isOwnPairingRequest, pairingDevice, type Pairing } from "../pairing.ts";
 import { HOLD_MS, sendCheck, type SendResult } from "../gate.ts";
 import { DEFAULT_APP_SETTINGS, MemoryHostStore, pickHost, type HostStore } from "../host.ts";
 import { newRunId, nextId } from "../ids.ts";
@@ -38,6 +42,8 @@ import {
   APPROVE_CHOICE,
   DEFAULT_PENDING_MARKER,
   DISCARD_CHOICE,
+  PAIR_APPROVE,
+  PAIR_DENY,
   isGateDevice,
   newestSeq,
   normalisePending,
@@ -118,6 +124,9 @@ interface WidgetJob {
   held: boolean;
 }
 
+/** How soon a failed first read of this device's pairing is tried again. */
+const GATE_RETRY_MS = 5_000;
+
 export class FakeCore implements Core {
   private state: CoreSnapshot;
   private readonly engine: Engine;
@@ -154,6 +163,17 @@ export class FakeCore implements Core {
   private readonly policy: Promise<WidgetPolicy>;
   /** Running timers' and pomodoros' end timeouts, by "timer:<id>" / "pomodoro:<id>". */
   private readonly countdowns = new Map<string, ReturnType<typeof setTimeout>>();
+  /** The first read of this device's pairing: every send and answer waits for it, failing closed. */
+  private readonly gateRead: Promise<void>;
+  /** hello reads, numbered like runs() reads. */
+  private gateReadsIssued = 0;
+  private gateReadsApplied = 0;
+  /** A retry of a failed first read of this device's pairing, while it is still unknown. */
+  private gateRetry: ReturnType<typeof setTimeout> | null = null;
+  /** A `gate.pair` this core made is in flight. */
+  private asking = false;
+  /** The request this core waits on (`gate.pair_wait`); an older wait's answer is ignored. */
+  private waitingOn: string | null = null;
 
   constructor(options: FakeCoreOptions) {
     this.engine = options.engine;
@@ -182,6 +202,9 @@ export class FakeCore implements Core {
       pending: [],
       pendingMarker: { ...DEFAULT_PENDING_MARKER },
       gateDevices: [],
+      pairing: null,
+      devices: [],
+      selfConfirmRefused: [],
       service: null,
       accounts: { list: null, refreshing: false, connecting: null, waitingFor: [] },
       widgetPolicy: null,
@@ -195,6 +218,8 @@ export class FakeCore implements Core {
     this.offs.push(this.engine.onHostSettingsChanged((service) => this.setService(service)));
     this.offs.push(this.engine.pending.onChanged(() => void this.readPending()));
     this.offs.push(this.engine.onAccountsChanged(() => this.readAccounts()));
+    this.offs.push(this.engine.gate.onChanged(() => void this.readGate()));
+    this.gateRead = this.readGate();
     this.readRuns();
     void this.readPending();
     this.readAccounts();
@@ -250,6 +275,7 @@ export class FakeCore implements Core {
     for (const timer of this.waits.values()) clearTimeout(timer);
     for (const job of this.jobs.values()) this.stopJob(job);
     for (const timer of this.countdowns.values()) clearTimeout(timer);
+    if (this.gateRetry !== null) clearTimeout(this.gateRetry);
     this.holds.clear();
     this.waits.clear();
     this.jobs.clear();
@@ -788,6 +814,9 @@ export class FakeCore implements Core {
   }
 
   async wake(agentId: string): Promise<void> {
+    // Read-only until this device is paired: no run starts.
+    const paired = this.pairedNow();
+    if (paired !== true && !(await paired)) return;
     const agent = this.state.agents.find((a) => a.id === agentId);
     if (!agent || this.state.runningAgents.includes(agent.id)) return;
     const account = agent.account ?? AUTO_ACCOUNT;
@@ -992,6 +1021,9 @@ export class FakeCore implements Core {
   async sendMessage(channel: string, text: string): Promise<void> {
     const body = text.trim();
     if (!body) return;
+    // Read-only until this device is paired: nothing is sent, not even to an agent.
+    const paired = this.pairedNow();
+    if (paired !== true && !(await paired)) return;
     this.post(channel, "owner", { text: body });
     if (channel === MANAGER_ID) {
       // The manager turns what the owner said into a proposal card (a parse_instruction run).
@@ -1137,6 +1169,9 @@ export class FakeCore implements Core {
   }
 
   async send(id: string): Promise<SendResult> {
+    // Never a send while this device is unconfirmed (new, waiting, or updated since its pin).
+    const paired = this.pairedNow();
+    if (paired !== true && !(await paired)) return "refused";
     const draft = this.state.drafts.find((d) => d.id === id);
     if (!draft || draft.status === "held") return "refused";
     const { mode, covered } = sendCheck(draft, this.state.settings, this.state.approvals);
@@ -1185,6 +1220,9 @@ export class FakeCore implements Core {
 
   /** The owner decides a draft: the host records it, then the gate acts on what the host confirmed. */
   private async decide(draftId: string, label: typeof APPROVE_CHOICE | typeof DISCARD_CHOICE): Promise<void> {
+    // An unconfirmed device decides nothing: it isn't in the gate role.
+    const paired = this.pairedNow();
+    if (paired !== true && !(await paired)) return;
     const draft = this.state.drafts.find((d) => d.id === draftId);
     if (!draft) return;
     const item = await this.itemFor(draft);
@@ -1202,8 +1240,21 @@ export class FakeCore implements Core {
   private async withdrawAndSend(draftId: string, by: "auto" | "standing approval"): Promise<void> {
     const draft = this.state.drafts.find((d) => d.id === draftId);
     if (!draft) return;
+    // Auto's hold ended, or a standing approval covers it, while this device is unconfirmed:
+    // nothing sends, and the draft waits for the owner again.
+    const paired = this.pairedNow();
+    if (paired !== true && !(await paired)) {
+      if (draft.status === "held") this.patchDraft(draftId, { status: "pending" });
+      return;
+    }
     const item = await this.itemFor(draft);
     if (!item) return;
+    // Checked again after that wait: the host is never told "Sent by Auto…" about a send this
+    // device, unpaired or updated meanwhile, won't make.
+    if (!isConfirmed(this.state.pairing)) {
+      this.holdBack(draftId);
+      return;
+    }
     const reason = by === "auto" ? "Sent by Auto after its 10-second hold" : "Sent under your standing approval";
     this.withdrawals.set(item.id, { by, reason });
     const confirmed = await this.engine.pending.dismiss(item.id, reason).catch(() => null);
@@ -1225,7 +1276,8 @@ export class FakeCore implements Core {
    * to claim, so a window without it never burns the claim and sends nothing.
    */
   private async executeGate(item: PendingItem): Promise<void> {
-    if (item.kind !== "approval" || item.status === "open" || item.status === "assumed" || this.executed.has(item.id)) return;
+    // A pairing request is rlxd's gate's to carry out, never a send.
+    if (item.kind !== "approval" || item.pairing || item.status === "open" || item.status === "assumed" || this.executed.has(item.id)) return;
     const own = this.withdrawals.get(item.id);
     if (item.status === "dismissed" && own && item.delivery === own.reason) {
       this.executed.add(item.id);
@@ -1239,6 +1291,9 @@ export class FakeCore implements Core {
     }
     if (item.answer !== APPROVE_CHOICE || !isGateDevice(item.answeredDevice, this.state.gateDevices)) return;
     if (!this.canDeliver(item)) return;
+    // An unconfirmed device claims nothing and sends nothing; once it is paired again, the next
+    // read carries what is still unclaimed.
+    if (!isConfirmed(this.state.pairing)) return;
     this.executed.add(item.id);
     const claim = await this.engine.pending.carry(item.id).catch((error: unknown) => {
       console.error("pending.carry() failed", error);
@@ -1258,8 +1313,16 @@ export class FakeCore implements Core {
     return item.draftId ? this.state.drafts.some((d) => d.id === item.draftId) : item.draft !== undefined;
   }
 
-  /** Sends what an approval is about: the draft the gate holds, or a denied write's drafted content. */
+  /**
+   * Sends what an approval is about: the draft the gate holds, or a denied write's drafted content.
+   * The sink checks the pairing itself, right before the send: an unpair or an update can land
+   * while a claim or a withdrawal is in flight, and then nothing is sent.
+   */
   private deliver(item: PendingItem, by: ActivityItem["approvedBy"]): void {
+    if (!isConfirmed(this.state.pairing)) {
+      if (item.draftId) this.holdBack(item.draftId);
+      return;
+    }
     if (item.draftId) this.sendDraft(item.draftId, by);
     // A write rlxd denied while the app was away: the gate is back, and it sends the drafted content.
     else if (item.draft) this.set({ activity: [this.activityFor(item.id, item.draft, by), ...this.state.activity] });
@@ -1280,10 +1343,20 @@ export class FakeCore implements Core {
     };
   }
 
-  /** Sends a draft: it leaves the queue and enters the activity log with the sign-off. */
+  /** A send that won't happen now: Auto's hold ends, and the draft waits for the owner again. */
+  private holdBack(draftId: string): void {
+    this.clearHold(draftId);
+    if (this.state.drafts.find((d) => d.id === draftId)?.status === "held") this.patchDraft(draftId, { status: "pending" });
+  }
+
+  /** Sends a draft: it leaves the queue and enters the activity log with the sign-off. Never while this device is unconfirmed. */
   private sendDraft(id: string, approvedBy: ActivityItem["approvedBy"]): void {
     const draft = this.state.drafts.find((d) => d.id === id);
     if (!draft) return;
+    if (!isConfirmed(this.state.pairing)) {
+      this.holdBack(id);
+      return;
+    }
     this.clearHold(id);
     this.setDrafts(
       this.state.drafts.filter((d) => d.id !== id),
@@ -1325,8 +1398,11 @@ export class FakeCore implements Core {
   }
 
   private applyPending(hostItems: PendingItem[], seen: number, gateDevices: string[]): void {
-    // The owner-only rule holds whatever the host says (it fails closed).
-    const items = hostItems.map(normalisePending);
+    // The owner-only rule holds whatever the host says (it fails closed). This device never shows
+    // a request to pair itself (it can't vouch for itself), nor any pairing request before it
+    // knows which device it is.
+    const self = pairingDevice(this.state.pairing);
+    const items = hostItems.filter((item) => !item.pairing || (self !== undefined && !isOwnPairingRequest(item, self))).map(normalisePending);
     // While the section is on screen here (a visible window), what arrives counts as seen, on every device.
     const newest = newestSeq(items);
     const open = this.viewing?.kind === "pending";
@@ -1346,7 +1422,7 @@ export class FakeCore implements Core {
    */
   private followGateDecisions(items: PendingItem[]): void {
     for (const item of items) {
-      if (item.kind !== "approval" || item.status === "open" || this.executed.has(item.id)) continue;
+      if (item.kind !== "approval" || item.pairing || item.status === "open" || this.executed.has(item.id)) continue;
       if (item.carriedBy) {
         this.executed.add(item.id);
         if (item.draftId) this.dropDraft(item.draftId);
@@ -1379,6 +1455,24 @@ export class FakeCore implements Core {
   async answerPending(id: string, answer: PendingAnswer): Promise<void> {
     const item = this.state.pending.find((i) => i.id === id);
     if (!item) return;
+    // Read-only until this device is paired: it answers nothing.
+    const paired = this.pairedNow();
+    if (paired !== true && !(await paired)) return;
+    if (item.pairing) {
+      // Another device's request: only Approve or Deny, through `gate.pair_answer`, and never one
+      // about this device (it isn't listed here anyway; rlxd answers it self_confirm).
+      if (isOwnPairingRequest(item, pairingDevice(this.state.pairing))) return;
+      if (answer.kind !== "choice" || (answer.label !== PAIR_APPROVE && answer.label !== PAIR_DENY)) return;
+      const { requestId } = item.pairing;
+      const result = await this.engine.gate.pairAnswer(requestId, answer.label === PAIR_APPROVE).catch(() => null);
+      // rlx #713: on one host, a device pinned to the asker's own code can't answer it. The card
+      // then says calmly that the host's CLI decides it; the request stays open for that.
+      if (result && "error" in result && result.error === "not_gate" && result.detail?.reason === "self_confirm" && !this.state.selfConfirmRefused.includes(requestId)) {
+        this.set({ selfConfirmRefused: [...this.state.selfConfirmRefused, requestId] });
+      }
+      await Promise.all([this.readGate(), this.readPending()]);
+      return;
+    }
     // The gate's decisions: only an explicit Approve or Discard, recorded by the host first.
     // Any other choice decides nothing; free text goes to the list as a note and never sends.
     if (item.kind === "approval" && answer.kind === "choice" && answer.label !== APPROVE_CHOICE && answer.label !== DISCARD_CHOICE) return;
@@ -1390,6 +1484,8 @@ export class FakeCore implements Core {
   async confirmAssumed(id: string): Promise<void> {
     const item = this.state.pending.find((i) => i.id === id);
     if (item?.status !== "assumed" || item.answer === undefined) return;
+    const paired = this.pairedNow();
+    if (paired !== true && !(await paired)) return;
     const kept: PendingAnswer = item.suggested.some((s) => s.label === item.answer) ? { kind: "choice", label: item.answer } : { kind: "text", text: item.answer };
     await this.engine.pending.answer(id, kept);
     await this.readPending();
@@ -1399,6 +1495,8 @@ export class FakeCore implements Core {
   async dismissPending(id: string): Promise<void> {
     const item = this.state.pending.find((i) => i.id === id);
     if (!item || item.status !== "open" || item.kind === "approval") return;
+    const paired = this.pairedNow();
+    if (paired !== true && !(await paired)) return;
     await this.engine.pending.dismiss(id);
     await this.readPending();
   }
@@ -1422,5 +1520,133 @@ export class FakeCore implements Core {
 
   async setPendingEnabled(enabled: boolean): Promise<void> {
     await this.updateServiceSettings({ pendingOn: enabled });
+  }
+
+  // ---- pairing this device -------------------------------------------------------------------
+
+  /**
+   * Whether this device is paired, failing closed: synchronous once the pairing has been read,
+   * else after the first read. Every send, decision and answer checks it first.
+   */
+  private pairedNow(): boolean | Promise<boolean> {
+    if (this.state.pairing !== null) return isConfirmed(this.state.pairing);
+    return this.gateRead.then(() => isConfirmed(this.state.pairing));
+  }
+
+  private setPairing(pairing: Pairing): void {
+    const was = this.state.pairing;
+    this.set({ pairing });
+    // Who is in the gate role, and which requests this device may see, follow the pairing.
+    if (was?.state !== pairing.state || pairingDevice(was) !== pairingDevice(pairing)) void this.readPending();
+  }
+
+  private paired(reply: GatePaired): Pairing {
+    return { state: "paired", device: reply.device, trust: reply.trust, ...(reply.pin ? { pin: reply.pin } : {}) };
+  }
+
+  /**
+   * Connects as the app role (`hello`) and reads the paired devices; a slow older read never
+   * overwrites a newer one. Without a working credential it asks to pair once, at first connect;
+   * after an update (`app_changed`) it re-pairs. A credential revoked since (`rlxd gate unpair`)
+   * waits for the person to ask again.
+   */
+  private async readGate(): Promise<void> {
+    const read = ++this.gateReadsIssued;
+    let hello: GatePaired | GateRefusal | null;
+    let devices: PairedDevice[];
+    try {
+      [hello, devices] = await Promise.all([this.engine.gate.hello(), this.engine.gate.devices()]);
+    } catch (error: unknown) {
+      // The pairing stays as last read (null: unconfirmed): nothing sends on a guess. While it
+      // has never been read, the window says it is checking, and the core tries again.
+      console.error("gate hello failed", error);
+      if (this.state.pairing === null && !this.disposed && this.gateRetry === null) {
+        this.gateRetry = setTimeout(() => {
+          this.gateRetry = null;
+          void this.readGate();
+        }, GATE_RETRY_MS);
+      }
+      return;
+    }
+    if (this.disposed || read < this.gateReadsApplied) return;
+    this.gateReadsApplied = read;
+    this.set({ devices });
+    const now = this.state.pairing;
+    if (hello === null) {
+      if (now === null) {
+        this.setPairing({ state: "not_paired" });
+        void this.askToPair();
+      } else if (now.state === "paired") this.setPairing({ state: "not_paired", reason: "unpaired" });
+      return;
+    }
+    if (!("error" in hello)) this.setPairing(this.paired(hello));
+    else if (now?.state !== "pending" && now?.state !== "app_changed") this.refused(hello);
+  }
+
+  /** A gate refusal, as this device's pairing: re-pair after an update, the signature message, or why it isn't paired. */
+  private refused(refusal: GateRefusal): void {
+    const reason = refusal.error === "not_gate" ? refusal.detail?.reason : undefined;
+    if (refusal.error === "not_gate" && refusal.detail?.reason === "app_changed") {
+      const { device, pinned, now } = refusal.detail;
+      this.setPairing({ state: "app_changed", device, pinned, now });
+      void this.askToPair();
+      return;
+    }
+    if (reason === "signature_required") this.setPairing({ state: "signature_required" });
+    else if (reason === "denied" || reason === "expired" || reason === "too_many_tries" || reason === "not_the_requester") this.setPairing({ state: "not_paired", reason });
+    // Anything else (self_confirm, wrong_code, a request rlxd lost, no reason at all) still fails
+    // closed, said neutrally: nothing was paired. Never "denied": nobody denied it.
+    else this.setPairing({ state: "not_paired", reason: "refused" });
+  }
+
+  async askToPair(): Promise<void> {
+    if (this.asking) return;
+    this.asking = true;
+    let reply: Awaited<ReturnType<Engine["gate"]["pair"]>> | null;
+    try {
+      // `gate.pair` only asks. A paired device or the host's CLI confirms it; nothing here does.
+      reply = await this.engine.gate.pair().catch((error: unknown) => {
+        console.error("gate.pair failed", error);
+        return null;
+      });
+    } finally {
+      this.asking = false;
+    }
+    if (!reply || this.disposed) return;
+    if ("error" in reply) this.refused(reply);
+    else if (reply.status === "paired") this.setPairing(this.paired(reply));
+    else {
+      this.setPairing({ state: "pending", request: reply });
+      void this.waitOn(reply.requestId);
+    }
+  }
+
+  /** `gate.pair_wait` on this connection: the request's outcome becomes this device's pairing. */
+  private async waitOn(requestId: string): Promise<void> {
+    this.waitingOn = requestId;
+    const result = await this.engine.gate.pairWait(requestId).catch((error: unknown) => {
+      console.error("gate.pair_wait failed", error);
+      return null;
+    });
+    // A newer request replaced this one: its answer is moot.
+    if (this.disposed || this.waitingOn !== requestId || !result) return;
+    this.waitingOn = null;
+    if ("error" in result) this.refused(result);
+    else this.setPairing(this.paired(result));
+    await this.readGate();
+  }
+
+  async unpairDevice(name: string): Promise<boolean> {
+    const paired = this.pairedNow();
+    if (paired !== true && !(await paired)) return false;
+    const self = name === pairingDevice(this.state.pairing);
+    const before = this.state.pairing;
+    // Unpairing itself: it stops being the gate at once, and waits for the person to ask again.
+    if (self) this.setPairing({ state: "not_paired", reason: "unpaired" });
+    const result = await this.engine.gate.unpair(name).catch(() => null);
+    const ok = result !== null && "ok" in result;
+    if (self && !ok && before) this.setPairing(before);
+    await Promise.all([this.readGate(), this.readPending()]);
+    return ok;
   }
 }

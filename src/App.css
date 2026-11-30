@@ -2597,6 +2597,14 @@ input[type="color"] {
   white-space: nowrap;
 }
 
+/* A title that must be read whole (the pairing view's): it wraps, never cut. */
+.center-nav--wrap .center-nav__heading h1 {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .center-nav__crumbs {
   display: flex;
   list-style: none;
@@ -3046,6 +3054,14 @@ input[type="color"] {
 
 .pending-card__note {
   font-size: var(--rlx-text-sm);
+}
+
+/* rlxd won't take this device's answer (the same code on one host): the way, said once. */
+.pending-card__self-confirm {
+  margin: 0;
+  max-width: 60ch;
+  font-size: var(--rlx-text-sm);
+  overflow-wrap: anywhere;
 }
 
 /* What an approval would send: a quiet inset, no border of its own. */
@@ -3804,4 +3820,149 @@ label.account-option,
   align-items: center;
   gap: var(--rlx-space-2);
   margin-top: var(--rlx-space-4);
+}
+
+/* ---- pairing this device (unsigned builds: the weaker pin) --------------------------------- */
+/* What's happening, and the three ways to confirm outside the app. Text only: no control here
+   confirms this device's own pairing. */
+.pairing__body {
+  max-width: 560px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-3);
+}
+
+.pairing__device,
+.pairing__line,
+.pairing__lead {
+  margin: 0;
+}
+
+.pairing__device {
+  font-weight: 600;
+}
+
+.pairing__ways ul {
+  margin: var(--rlx-space-2) 0 0;
+  padding-left: var(--rlx-space-6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-2);
+}
+
+.pairing__ways code,
+.pending-card__self-confirm code {
+  padding: 0 var(--rlx-space-1);
+  border-radius: var(--rlx-radius-xs);
+  background: var(--rlx-chip-bg);
+  font-family: var(--rlx-font-mono);
+  font-size: var(--rlx-text-sm);
+}
+
+/* Copies the command, never the code: the user types the code. */
+.pairing__copy {
+  padding: 0 var(--rlx-space-1);
+  border: 0;
+  background: transparent;
+  color: var(--rlx-muted);
+  font: inherit;
+  font-size: var(--rlx-text-sm);
+  cursor: pointer;
+}
+
+.pairing__copy:hover {
+  color: var(--rlx-foreground);
+}
+
+.pairing__code {
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+.pairing__why p {
+  margin: 0;
+  max-width: 60ch;
+}
+
+/* The sidebar's one quiet line while read-only: it opens the pairing view. */
+.agent-panel__status {
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-1);
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+/* ---- Settings › Devices --------------------------------------------------------------------- */
+.settings__heading-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--rlx-space-2);
+  max-width: 720px;
+}
+
+.device-list {
+  list-style: none;
+  margin: var(--rlx-space-3) 0 0;
+  padding: 0;
+  max-width: 720px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-2);
+}
+
+/* Narrow windows: the tag and the actions wrap under the line, never past its edge. */
+.device-row__line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--rlx-space-1) var(--rlx-space-3);
+  min-height: 32px;
+}
+
+.device-row__name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.device-row__tag {
+  font-size: var(--rlx-text-sm);
+}
+
+.device-row__end {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-1);
+}
+
+/* Why and Details: quiet text toggles, like a fold's summary. */
+.device-row__toggle {
+  padding: var(--rlx-space-1);
+  border: 0;
+  background: transparent;
+  color: var(--rlx-muted);
+  font: inherit;
+  font-size: var(--rlx-text-sm);
+  cursor: pointer;
+}
+
+.device-row__toggle:hover,
+.device-row__toggle[aria-expanded="true"] {
+  color: var(--rlx-foreground);
+}
+
+.device-row__why {
+  margin: 0 0 var(--rlx-space-2);
+  max-width: 60ch;
+  font-size: var(--rlx-text-sm);
 }

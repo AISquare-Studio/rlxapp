@@ -3,6 +3,7 @@ import { APP_HOMEPAGE_URL } from "../brand/homepage.ts";
 import { protocolRangeLabel } from "../core/sessions.ts";
 import { RlxMark } from "../brand/RlxMark.tsx";
 import { useRunningAgents } from "../agents/useAgents.ts";
+import { isReadOnly } from "../core/pairing.ts";
 import { openItems, osBadge, pendingUnread } from "../core/pending.ts";
 import { useNow } from "../engine/hooks.ts";
 import type { EngineStatus } from "../engine/types.ts";
@@ -328,6 +329,9 @@ function AgentPanel() {
     };
   }, [engine]);
   const ready = status?.kind === "ready";
+  // Until this device is paired, the window is read-only: one quiet line says so, and opens
+  // what's happening (never a banner).
+  const readOnly = isReadOnly(state.pairing);
   return (
     <div className="agent-panel" aria-label="Your agent">
       <div className="agent-panel__avatar" aria-hidden="true">
@@ -335,9 +339,15 @@ function AgentPanel() {
       </div>
       <div className="agent-panel__text">
         <strong>{state.settings.agentName}</strong>
-        <span className="muted">
-          <span className={`dot ${ready ? "dot--live" : "dot--warn"}`} aria-hidden="true" /> {ready ? `Working for ${state.settings.ownerName}` : "Claude Code not ready"}
-        </span>
+        {readOnly ? (
+          <button type="button" className="agent-panel__status muted" data-testid="read-only-status" onClick={() => navigate({ name: "pairing" })}>
+            <span className="dot dot--warn" aria-hidden="true" /> {state.pairing === null ? "Checking this device…" : "Read-only until paired"}
+          </button>
+        ) : (
+          <span className="muted">
+            <span className={`dot ${ready ? "dot--live" : "dot--warn"}`} aria-hidden="true" /> {ready ? `Working for ${state.settings.ownerName}` : "Claude Code not ready"}
+          </span>
+        )}
       </div>
       <button type="button" className="icon-button" aria-label="Agent settings" onClick={() => navigate({ name: "settings", section: "agent" })}>
         <Icon name="gear" />

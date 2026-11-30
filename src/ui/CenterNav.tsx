@@ -20,6 +20,7 @@ export function CenterNav({
   tabsLabel,
   sections,
   actions,
+  wrap = false,
 }: {
   crumbs?: { label: string; onSelect: () => void }[];
   title: ReactNode;
@@ -29,9 +30,11 @@ export function CenterNav({
   /** In-page sections (links that scroll), when the item is one long page. */
   sections?: { id: string; label: string }[];
   actions?: ReactNode;
+  /** The title wraps instead of being cut with an ellipsis: for a title that must be read whole. */
+  wrap?: boolean;
 }) {
   return (
-    <header className="center-nav" data-testid="center-nav">
+    <header className={`center-nav${wrap ? " center-nav--wrap" : ""}`} data-testid="center-nav">
       <div className="center-nav__title">
         {lead}
         <div className="center-nav__heading">

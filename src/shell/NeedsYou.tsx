@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { isReadOnly } from "../core/pairing.ts";
 import { openItems, type PendingItem } from "../core/pending.ts";
 import { useApp } from "../state/context.ts";
 
@@ -45,7 +46,9 @@ export function NeedsYou() {
 }
 
 function RunQuestion({ item }: { item: PendingItem }) {
-  const { core, toast } = useApp();
+  const { state, core, toast } = useApp();
+  // Until this device is paired it answers nothing.
+  const readOnly = isReadOnly(state.pairing);
   const [answer, setAnswer] = useState("");
   return (
     <div className="card-msg needs-context" data-testid="run-question">
@@ -64,8 +67,8 @@ function RunQuestion({ item }: { item: PendingItem }) {
           setAnswer("");
         }}
       >
-        <input value={answer} onChange={(e) => setAnswer(e.target.value)} placeholder="Your answer" aria-label={`Answer: ${item.text}`} />
-        <button type="submit" className="button button--sm button--primary" disabled={!answer.trim()}>
+        <input value={answer} disabled={readOnly} onChange={(e) => setAnswer(e.target.value)} placeholder="Your answer" aria-label={`Answer: ${item.text}`} />
+        <button type="submit" className="button button--sm button--primary" disabled={readOnly || !answer.trim()}>
           Reply
         </button>
       </form>

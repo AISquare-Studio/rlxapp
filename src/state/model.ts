@@ -21,9 +21,11 @@ export type Screen =
   | { name: "agents" }
   | { name: "channel"; id: string }
   | { name: "approvals"; tab: "drafts" | "standing" | "activity" }
-  | { name: "settings"; section?: "send-safety" | "appearance" | "agent" | "device" | "developer" | "about" }
+  | { name: "settings"; section?: "send-safety" | "appearance" | "agent" | "devices" | "device" | "developer" | "about" }
   /** "Pending on you": everything that waits on the owner, in one list. */
   | { name: "pending" }
+  /** This device's pairing: what's happening, and the ways to confirm it outside the app. */
+  | { name: "pairing" }
   | { name: "settings"; section?: "send-safety" | "appearance" | "agent" | "widgets" | "developer" | "about" }
   | { name: "runs"; runId?: string }
   | { name: "fleet" }
@@ -277,6 +279,8 @@ export function screenTitle(screen: Screen): string {
       return "Approvals";
     case "pending":
       return "Pending on you";
+    case "pairing":
+      return "This device";
     case "runs":
       return "Runs";
     case "settings":

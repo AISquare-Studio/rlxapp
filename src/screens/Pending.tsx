@@ -1,6 +1,8 @@
 import { useId, useRef, useState, type FormEvent } from "react";
 import { connectorLabel } from "../core/connectors.ts";
-import { APPROVE_CHOICE, assumedItems, closedItems, decidedLine, openItems, type PendingAnswer, type PendingItem, type SuggestedAnswer } from "../core/pending.ts";
+import { isReadOnly, requestWhy } from "../core/pairing.ts";
+import { APPROVE_CHOICE, PAIR_APPROVE, assumedItems, closedItems, decidedLine, openItems, type PendingAnswer, type PendingItem, type SuggestedAnswer } from "../core/pending.ts";
+import type { PairingDecider } from "../engine/demo.ts";
 import { useNow } from "../engine/hooks.ts";
 import { useApp } from "../state/context.ts";
 import { CenterNav } from "../ui/CenterNav.tsx";
@@ -62,6 +64,30 @@ export function Pending() {
               }),
           })),
         ),
+        // Pairing: another device asks, and outsiders decide its request: another paired device,
+        // the user at the host's CLI (`rlxd gate approve` with the code), and rlx's TUI (not_gate).
+        // They act on another device's request only, never this device's own: nothing in the
+        // window confirms this device, even in the preview.
+        { label: "A device asks to pair (demo)", onSelect: () => demo.requestPairingElsewhere() },
+        // rlx #713: a second copy of this build on this computer: this device can't confirm it.
+        { label: "A copy of rlx on this computer asks to pair (demo)", onSelect: () => demo.requestPairingElsewhere({ sameCode: true }) },
+        ...PAIRING_DEMO.map(({ from, decision, label }) => ({
+          label,
+          onSelect: () =>
+            void demo.decidePairing(from, decision).then((result) => {
+              if (!result) toast("No other device is waiting to pair.", "info");
+              else if (!result.ok && result.error === "not_gate") toast("The terminal was told to answer on a paired device. Nothing was paired.", "info");
+            }),
+        })),
+        {
+          label: "Enter a wrong code at rlxd gate approve (demo)",
+          onSelect: () => {
+            const result = demo.enterPairingCode("0000-0000");
+            if (!result) toast("No other device is waiting to pair.", "info");
+            else if (!result.ok) toast(result.error === "wrong_code" ? `rlxd: wrong code, ${result.triesLeft ?? 0} tries left` : "rlxd: too many wrong codes. Nothing was paired.", "info");
+          },
+        },
+        { label: "Let the pairing request expire (demo)", onSelect: () => void (demo.expirePairing() || toast("No other device is waiting to pair.", "info")) },
       ]
     : [];
 
@@ -114,13 +140,29 @@ export function Pending() {
   );
 }
 
+/** The demo's outsiders for a pairing request, in the Pending ⋯ menu. */
+const PAIRING_DEMO: { from: PairingDecider; decision: "approve" | "deny"; label: string }[] = [
+  { from: "device", decision: "approve", label: "Approve pairing on another device (demo)" },
+  { from: "device", decision: "deny", label: "Deny pairing on another device (demo)" },
+  { from: "host", decision: "approve", label: "Approve pairing with rlxd gate approve and its code (demo)" },
+  { from: "host", decision: "deny", label: "Deny pairing with rlxd gate deny (demo)" },
+  { from: "tui", decision: "approve", label: "Approve pairing in rlx's TUI (demo)" },
+];
+
 /** Answers an item and says where the answer went. */
 function useAnswer(item: PendingItem, onDone?: () => void) {
   const { core, toast } = useApp();
   return (answer: PendingAnswer) => {
     void core.answerPending(item.id, answer).then(() => {
       const after = core.snapshot().pending.find((i) => i.id === item.id);
-      if (after?.status === "open" && after.note) toast(`Note passed to ${item.asker}. Nothing was sent.`, "info");
+      // rlxd refused this device's answer to a pairing request. Same code on one host
+      // (`self_confirm`): the card itself says the way, so no toast. Otherwise (it lost the gate
+      // role meanwhile): say so, quietly.
+      const sameCode = item.pairing && core.snapshot().selfConfirmRefused.includes(item.pairing.requestId);
+      if (item.pairing && answer.kind === "choice" && after?.status === "open") {
+        if (!sameCode) toast("That answer wasn't taken: this device can't decide pairings right now. Nothing was paired.", "info");
+      }
+      else if (after?.status === "open" && after.note) toast(`Note passed to ${item.asker}. Nothing was sent.`, "info");
       else if (after && after.status !== "open" && after.status !== "assumed") toast(after.delivery ?? "Answered", "success");
       if (after?.status !== "open") onDone?.();
     });
@@ -128,16 +170,20 @@ function useAnswer(item: PendingItem, onDone?: () => void) {
 }
 
 function PendingCard({ item, now, onAnswered }: { item: PendingItem; now: number; onAnswered: () => void }) {
-  const { core, navigate } = useApp();
+  const { state, core, navigate } = useApp();
   const titleId = useId();
   const answer = useAnswer(item, onAnswered);
   const approval = item.kind === "approval";
-  // A send is decided only by Approve or Discard, never dismissed from a menu.
+  // Until this device is paired it answers nothing: the card shows, its answers wait.
+  const readOnly = isReadOnly(state.pairing);
+  // A send (or a pairing) is decided only by its two answers, never dismissed from a menu.
   const more: MenuItem[] = approval
     ? item.draftId
       ? [{ label: "Edit in Approvals", onSelect: () => navigate({ name: "approvals", tab: "drafts" }) }]
       : []
-    : [{ label: "Dismiss", onSelect: () => void core.dismissPending(item.id).then(onAnswered) }];
+    : readOnly
+      ? []
+      : [{ label: "Dismiss", onSelect: () => void core.dismissPending(item.id).then(onAnswered) }];
   return (
     <li className="card pending-card reveal-host" data-testid="pending-card" aria-labelledby={titleId}>
       <div className="pending-card__head">
@@ -154,7 +200,22 @@ function PendingCard({ item, now, onAnswered }: { item: PendingItem; now: number
       </div>
       <p className="pending-card__text">{item.text}</p>
       {item.draft ? <DraftPreview item={item} /> : null}
-      <Answers item={item} primary={approval ? APPROVE_CHOICE : undefined} onAnswer={answer} />
+      {item.pairing ? (
+        <details className="fold" data-testid="pairing-request-why">
+          <summary>Why</summary>
+          <p className="muted">{requestWhy(item.pairing.device, item.pairing.pin)}</p>
+        </details>
+      ) : null}
+      {item.pairing && state.selfConfirmRefused.includes(item.pairing.requestId) ? (
+        // rlx #713: on one host, a device pinned to the asker's own code can't answer it (the same
+        // build could be the asker itself). The request stays open for the host's CLI.
+        <p className="muted pending-card__self-confirm" data-testid="pairing-self-confirm">
+          This device runs the same rlx as {item.pairing.device}, so it can't confirm it. On this computer, run <code>rlxd gate approve {item.pairing.requestId}</code> in a
+          terminal and enter the code {item.pairing.device} shows.
+        </p>
+      ) : (
+        <Answers item={item} primary={item.pairing ? PAIR_APPROVE : approval ? APPROVE_CHOICE : undefined} onAnswer={answer} disabled={readOnly} />
+      )}
       {item.note ? <p className="muted pending-card__note">Your note: “{item.note}”. Nothing was sent.</p> : null}
     </li>
   );
@@ -209,11 +270,14 @@ function Answers({
   primary,
   exclude,
   onAnswer,
+  disabled = false,
 }: {
   item: PendingItem;
   primary?: string;
   exclude?: string;
   onAnswer: (answer: PendingAnswer) => void;
+  /** Read-only (this device isn't paired): the answers show, and wait. */
+  disabled?: boolean;
 }) {
   const [text, setText] = useState("");
   const [hint, setHint] = useState<SuggestedAnswer | null>(null);
@@ -241,6 +305,7 @@ function Answers({
               onBlur={() => setHint(null)}
               onMouseEnter={() => setHint(s)}
               onMouseLeave={() => setHint(null)}
+              disabled={disabled}
               onClick={() => onAnswer({ kind: "choice", label: s.label })}
             >
               {s.label}
@@ -257,23 +322,28 @@ function Answers({
           </span>
         </div>
       ) : null}
-      <form className="composer composer--compact" onSubmit={submit}>
-        <input
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          placeholder={approval ? "Add a note (it won't send)" : choices.length ? "Or type your own answer" : "Your answer"}
-          aria-label={approval ? `Note on: ${item.title}` : `Your answer to: ${item.title}`}
-        />
-        <button type="submit" className={`button button--sm${choices.length ? "" : " button--primary"}`} disabled={!text.trim()}>
-          {approval ? "Add note" : "Reply"}
-        </button>
-      </form>
+      {/* A pairing request is decided by Approve or Deny alone: a note would reach no one. */}
+      {item.pairing ? null : (
+        <form className="composer composer--compact" onSubmit={submit}>
+          <input
+            value={text}
+            disabled={disabled}
+            onChange={(e) => setText(e.target.value)}
+            placeholder={approval ? "Add a note (it won't send)" : choices.length ? "Or type your own answer" : "Your answer"}
+            aria-label={approval ? `Note on: ${item.title}` : `Your answer to: ${item.title}`}
+          />
+          <button type="submit" className={`button button--sm${choices.length ? "" : " button--primary"}`} disabled={disabled || !text.trim()}>
+            {approval ? "Add note" : "Reply"}
+          </button>
+        </form>
+      )}
     </div>
   );
 }
 
 function AssumedCard({ item, now }: { item: PendingItem; now: number }) {
-  const { core, toast } = useApp();
+  const { state, core, toast } = useApp();
+  const readOnly = isReadOnly(state.pairing);
   const [changing, setChanging] = useState(false);
   const change = useRef<HTMLButtonElement>(null);
   // Leaving Change (Cancel or Escape) puts focus back on the Change button.
@@ -320,11 +390,12 @@ function AssumedCard({ item, now }: { item: PendingItem; now: number }) {
           <button
             type="button"
             className="button button--sm button--primary"
+            disabled={readOnly}
             onClick={() => void core.confirmAssumed(item.id).then(() => toast(`Kept “${item.answer ?? ""}”.`, "success"))}
           >
             Keep “{item.answer}”
           </button>
-          <button type="button" className="button button--sm" ref={change} onClick={() => setChanging(true)}>
+          <button type="button" className="button button--sm" ref={change} disabled={readOnly} onClick={() => setChanging(true)}>
             Change
           </button>
         </div>

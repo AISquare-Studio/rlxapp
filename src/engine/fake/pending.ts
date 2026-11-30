@@ -9,6 +9,8 @@ import { SLACK } from "../../core/connectors.ts";
 import {
   APPROVE_CHOICE,
   DISCARD_CHOICE,
+  PAIR_APPROVE,
+  PAIR_DENY,
   canAssume,
   isGateDevice,
   isOwnerOnly,
@@ -37,7 +39,7 @@ export const ELSEWHERE = {
  * decided, a claim) is the list's to set. Every field of NewPendingItem is listed or excluded on
  * purpose: the check below fails to compile when one is added.
  */
-const SOURCE_FIELDS = ["key", "project", "asker", "kind", "title", "text", "suggested", "topic", "createdAt", "assumeAfter", "runId", "draftId", "draft"] as const;
+const SOURCE_FIELDS = ["key", "project", "asker", "kind", "title", "text", "suggested", "topic", "createdAt", "assumeAfter", "runId", "draftId", "draft", "pairing"] as const;
 type Unlisted = Exclude<keyof NewPendingItem, (typeof SOURCE_FIELDS)[number] | "ownerOnly">;
 const everyFieldDecided: [Unlisted] extends [never] ? true : never = true;
 void everyFieldDecided;
@@ -51,12 +53,14 @@ export interface FakePendingHooks {
   now: () => number;
   /** This app's connection: its paired gate device. Its answers and dismissals are recorded as this device's. */
   device: PendingDevice;
-  /** The host's paired app devices (`rlxd gate devices`), this one among them. */
-  paired: readonly string[];
+  /** The host's paired app devices (`rlxd gate devices`) now: this one among them once it is paired. */
+  paired: () => readonly string[];
   /** Delivers an answer to the run that asked: rlxd resumes it with the reply. */
   resumeRun: (runId: string, reply: string) => Promise<void>;
   /** Writes the host's `pendingMuted` setting. */
   setMuted: (muted: boolean) => Promise<void>;
+  /** rlxd's gate carries out a pairing request's decision: approved pairs the device; denied pairs nothing. */
+  pairingDecided?: (item: PendingItem, approved: boolean) => void;
 }
 
 /** Where an answer went, as the list records it. */
@@ -71,6 +75,7 @@ function deliveryFor(item: PendingItem): string {
     case "dialog":
       return `Answered in ${item.asker}'s pane; the dialog closed`;
     case "approval":
+      if (item.pairing) return `Paired: ${item.pairing.device}`;
       // The list records the decision; the app's send gate (its asker) carries it out.
       return item.draft ? `Approved: the app sends it to ${item.draft.destination}` : "Approved: the app sends it";
   }
@@ -131,6 +136,11 @@ export class FakePending implements PendingApi {
   }
 
   dismiss(id: string, reason?: string): Promise<PendingItem | null> {
+    // The gate withdrawing a send it makes under its rule speaks for the gate role: an app that
+    // lost it (unpaired, or updated since its pin) is refused, as rlxd would refuse it, and the
+    // item stays as it was. The person's Discard (no reason) works from any surface: it never sends.
+    const item = this.find(id);
+    if (reason !== undefined && item?.kind === "approval" && !this.isPairedApp(this.hooks.device)) return Promise.resolve(structuredClone(item));
     const result = this.dismissFrom(this.hooks.device, id, reason);
     return Promise.resolve(result.ok ? result.item : (result.item ?? null));
   }
@@ -138,6 +148,8 @@ export class FakePending implements PendingApi {
   carry(id: string): Promise<PendingCall> {
     const item = this.find(id);
     if (!item) return Promise.resolve({ ok: false, error: "not_found" });
+    // Only an app connection in the gate role claims a send (`not_gate` otherwise).
+    if (!this.isPairedApp(this.hooks.device)) return Promise.resolve({ ok: false, error: "not_gate", item: structuredClone(item) });
     if (item.carriedBy) return Promise.resolve({ ok: false, error: "already_carried", item: structuredClone(item) });
     const approved = item.kind === "approval" && item.status === "answered" && item.answer === APPROVE_CHOICE && this.isPairedApp(item.answeredDevice);
     if (!approved) return Promise.resolve({ ok: false, error: "not_approved", item: structuredClone(item) });
@@ -156,6 +168,8 @@ export class FakePending implements PendingApi {
     if (!item) return { ok: false, error: "not_found" };
     const refuse = (error: "not_gate" | "already_answered" | "bad_answer"): PendingCall => ({ ok: false, error, item: structuredClone(item) });
     if (item.kind === "approval" && !this.isPairedApp(device)) return refuse("not_gate");
+    // A device never vouches for itself: its own pairing request is never its to answer.
+    if (item.pairing && item.pairing.device === device.name) return refuse("not_gate");
     if (item.status !== "open" && item.status !== "assumed") return refuse("already_answered");
     const text = answer.kind === "choice" ? answer.label : answer.text.trim();
     const applies = text !== "" && (answer.kind === "text" || item.suggested.some((s) => s.label === answer.label));
@@ -185,6 +199,21 @@ export class FakePending implements PendingApi {
     if (item.kind === "approval") {
       // Only an explicit choice decides a send. Free text is a note for the asker; nothing sends.
       if (answer.kind === "text") return done({ note: text });
+      if (item.pairing) {
+        // rlxd's gate pairs on Approve; a Deny pairs nothing.
+        if (text !== PAIR_APPROVE && text !== PAIR_DENY) return refuse("bad_answer");
+        const approved = text === PAIR_APPROVE;
+        const decided = done({
+          status: "answered",
+          answer: text,
+          answeredBy: "person",
+          answeredAt: at,
+          answeredDevice: device,
+          delivery: approved ? deliveryFor(item) : "Denied: nothing was paired",
+        });
+        if (decided.ok) this.hooks.pairingDecided?.(decided.item, approved);
+        return decided;
+      }
       if (text === DISCARD_CHOICE) {
         return done({ status: "answered", answer: text, answeredBy: "person", answeredAt: at, answeredDevice: device, delivery: "Discarded: nothing was sent" });
       }
@@ -212,9 +241,26 @@ export class FakePending implements PendingApi {
           dismissedBy: "person",
           answeredAt: at,
           answeredDevice: device,
-          delivery: item.kind === "approval" ? "Discarded: nothing was sent" : `Dismissed: nothing went to ${item.asker}`,
+          delivery: item.pairing ? "Denied: nothing was paired" : item.kind === "approval" ? "Discarded: nothing was sent" : `Dismissed: nothing went to ${item.asker}`,
         });
+    // A pairing request dismissed by the person, from any surface, is denied: nothing pairs.
+    if (next && item.pairing && !reason) this.hooks.pairingDecided?.(next, false);
     return next ? { ok: true, item: next } : { ok: false, error: "not_found" };
+  }
+
+  /**
+   * rlxd's gate closes a pairing request it settled itself: at the host's CLI (`rlxd gate
+   * approve` / `deny`), expired, failed on wrong codes, or moot (the app changed). The list says how.
+   */
+  closePairing(id: string, delivery: string): PendingItem | null {
+    const item = this.find(id);
+    if (!item?.pairing || item.status !== "open") return null;
+    return this.patch(id, { status: "dismissed", dismissedBy: "source", answeredAt: this.hooks.now(), delivery });
+  }
+
+  /** The open pairing requests, oldest first. */
+  openPairings(): PendingItem[] {
+    return structuredClone(this.items.filter((i) => i.pairing && i.status === "open").sort((a, b) => a.createdAt - b.createdAt));
   }
 
   seen(seq?: number): Promise<number> {
@@ -291,12 +337,13 @@ export class FakePending implements PendingApi {
   }
 
   /**
-   * Another surface decides the oldest open approval. A paired app device answers Approve or
+   * Another surface decides the oldest open send approval (pairing requests are the gate's:
+   * FakeGate.decide). A paired app device answers Approve or
    * Discard. Any other surface's Discard is a dismissal, since only the app answers a gate item;
    * its Approve gets `not_gate`, and nothing changes. Null when no approval is open.
    */
   async decideElsewhere(from: keyof typeof ELSEWHERE, decision: "approve" | "discard"): Promise<PendingCall | null> {
-    const item = this.items.filter((i) => i.kind === "approval" && i.status === "open").sort((a, b) => a.createdAt - b.createdAt)[0];
+    const item = this.items.filter((i) => i.kind === "approval" && !i.pairing && i.status === "open").sort((a, b) => a.createdAt - b.createdAt)[0];
     if (!item) return null;
     const device: PendingDevice = ELSEWHERE[from];
     if (decision === "approve") return this.answerFrom(device, item.id, { kind: "choice", label: APPROVE_CHOICE });
@@ -315,7 +362,7 @@ export class FakePending implements PendingApi {
 
   /** A paired app device: the gate role, holding one of the host's per-device credentials. */
   private isPairedApp(device: PendingDevice | undefined): boolean {
-    return isGateDevice(device, this.hooks.paired);
+    return isGateDevice(device, this.hooks.paired());
   }
 
   private find(id: string): PendingItem | undefined {

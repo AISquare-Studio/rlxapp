@@ -13,11 +13,12 @@
  * handoff addendum §4), so every device on that host sees them; device-local settings stay in
  * this device's `DeviceStore`. `FakeCore` (./fake/) implements this over any `Engine`.
  */
-import type { AccountChoice, ClaudeAccount, HostSettings, Unsubscribe } from "../engine/types.ts";
+import type { AccountChoice, ClaudeAccount, HostSettings, PairedDevice, Unsubscribe } from "../engine/types.ts";
 import type { WidgetPolicy } from "../platform/widgetHost.ts";
 import type { Agent } from "../state/agents.ts";
 import type { ActivityItem, Card, Draft, Message, Notice, Proposal, SendMode, Settings, StandingApproval, WidgetInstance } from "../state/model.ts";
 import type { ConnectorId } from "./connectors.ts";
+import type { Pairing } from "./pairing.ts";
 import type { SendResult } from "./gate.ts";
 import type { PendingAnswer, PendingItem, PendingMarker } from "./pending.ts";
 import type { PomodoroAction, PomodoroState, TimerAction, TimerState } from "./timers.ts";
@@ -100,6 +101,20 @@ export interface CoreSnapshot {
   pendingMarker: PendingMarker;
   /** The host's paired app devices (`engine.gateDevices`), read with the list: only their Approve sends. Empty until read. */
   gateDevices: string[];
+  /**
+   * This device's pairing with the host's rlx (src/core/pairing.ts), from `hello`, `gate.pair`
+   * and `gate.pair_wait`; null until first read. Until it is `paired`, the core is read-only: it
+   * sends nothing, decides nothing and answers nothing.
+   */
+  pairing: Pairing | null;
+  /** The host's paired app devices with their trust and pin (`gate.devices`), for Settings › Devices. Empty until read. */
+  devices: PairedDevice[];
+  /**
+   * Pairing requests (by request id) whose answer from this device rlxd refused with
+   * `self_confirm` (rlx #713): on one host, a device pinned to the same code as the asker can't
+   * confirm it. Their cards say the host's CLI decides them (`rlxd gate approve <id>`, with the code).
+   */
+  selfConfirmRefused: string[];
   /** The rlx service's settings (start at login, its tray icon, Custom HTML widgets), from the engine; null until read. */
   service: HostSettings | null;
   /** This device's widget policy from the core (where widgets render, Custom HTML eligibility); null until read. */
@@ -248,6 +263,17 @@ export interface Core {
   answerPending(id: string, answer: PendingAnswer): Promise<void>;
   /** Keeps the manager's assumed answer. */
   confirmAssumed(id: string): Promise<void>;
+
+  // ---- pairing this device (src/core/pairing.ts) ---------------------------------------------
+  /**
+   * Asks rlxd to pair this device (`gate.pair`), then waits on the request (`gate.pair_wait`).
+   * The core does this itself at first connect and after an update; the person, after a request
+   * ended without pairing. It only asks: the confirm comes from outside the app (a paired device,
+   * or `rlxd gate approve` with the code). No core call confirms this device's own pairing.
+   */
+  askToPair(): Promise<void>;
+  /** `rlxd gate unpair <device>`: only while this device is paired. Resolves whether it was unpaired. */
+  unpairDevice(name: string): Promise<boolean>;
   /** Closes an open item unanswered; an approval's draft is discarded. */
   dismissPending(id: string): Promise<void>;
   /** The section was seen: the shared marker moves to the newest item (`view` does this too). */
