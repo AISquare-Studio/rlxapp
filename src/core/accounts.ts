@@ -55,14 +55,30 @@ export type Route =
       fixes: ConnectFix[];
       /** The workspace a routing preference chose, by connector. */
       workspaces: Record<ConnectorId, string>;
+      /**
+       * The connectors whose saved choice names this account. The run waits for it: a sign-in on
+       * another account wouldn't move it, so `blocking` and `fixes` are empty.
+       */
+      chosen: ConnectorId[];
     }
   /** Connected on more than one workspace: Auto asks which, once. */
   | { kind: "ask"; connector: ConnectorId; options: { account: ClaudeAccount; identity: string }[] }
   /**
    * The owner chose an account (a workspace) for `connector`, and it can't run this now: it needs
-   * a sign-in (`fixes`), or the workspace is gone. Auto never moves to another workspace silently.
+   * a sign-in (`fixes`), lacks a connector (`missing`), or the workspace is gone. Auto never moves
+   * to another workspace silently.
    */
-  | { kind: "preference-missing"; connector: ConnectorId; identity?: string; account: ClaudeAccount | null; fixes: ConnectFix[] }
+  | {
+      kind: "preference-missing";
+      connector: ConnectorId;
+      identity?: string;
+      account: ClaudeAccount | null;
+      fixes: ConnectFix[];
+      /** The run's connectors `account` doesn't have connected; empty when what's missing is the chosen workspace. */
+      missing: ConnectorId[];
+      /** `account` is the one the choice names; false when it's where the chosen workspace is (identity first). */
+      chosen: boolean;
+    }
   /** The pinned account can't run it. `account` is null when rlx no longer has that account. */
   | { kind: "pinned-missing"; account: ClaudeAccount | null; missing: ConnectorId[]; fixes: ConnectFix[] };
 
@@ -121,7 +137,7 @@ export function route(accounts: ClaudeAccount[] | null, connectors: ConnectorId[
       return { kind: "pinned-missing", account, missing, fixes: missing.filter((c) => findConnector(account, c)).map((connector) => ({ account, connector })) };
     }
     if (isLimited(account, now)) {
-      return { kind: "limited", account, until: account.limitedUntil ?? now, pinned: true, only: false, blocking: [], fixes: [], workspaces: {} };
+      return { kind: "limited", account, until: account.limitedUntil ?? now, pinned: true, only: false, blocking: [], fixes: [], workspaces: {}, chosen: [] };
     }
     return { kind: "ready", account, why: "pinned" };
   }
@@ -137,6 +153,8 @@ export function route(accounts: ClaudeAccount[] | null, connectors: ConnectorId[
   // workspace). Without one, two or more workspaces make Auto ask.
   let preferred = false;
   const workspaces: Record<ConnectorId, string> = {};
+  // The connectors whose saved choice took the run to its account by the account, not the workspace.
+  const byAccount: ConnectorId[] = [];
   for (const connector of connectors) {
     const identityOn = (a: ClaudeAccount) => findConnector(a, connector)?.identity;
     const identities = new Set(candidates.map(identityOn).filter((x): x is string => x !== undefined));
@@ -146,13 +164,15 @@ export function route(accounts: ClaudeAccount[] | null, connectors: ConnectorId[
       const chosen = (a: ClaudeAccount) => (preference.identity !== undefined ? identityOn(a) === preference.identity : a.id === preference.account);
       let matching = candidates.filter(chosen);
       let workspace = preference.identity ?? (matching.length ? identityOn(matching[0] as ClaudeAccount) : undefined);
+      let onAccount = preference.identity === undefined;
       if (!matching.length && preference.identity !== undefined) {
         // The workspace is known on an account connected to this connector that can't run the
         // whole run (it lacks another of its connectors): wait for that account, never fall back.
         const known = accounts.find((a) => isConnected(a, connector) && identityOn(a) === preference.identity);
         if (known) {
-          const fixes = connectors.filter((c) => !isConnected(known, c) && findConnector(known, c)).map((c) => ({ account: known, connector: c }));
-          return { kind: "preference-missing", connector, identity: preference.identity, account: known, fixes };
+          const missing = connectors.filter((c) => !isConnected(known, c));
+          const fixes = missing.filter((c) => findConnector(known, c)).map((c) => ({ account: known, connector: c }));
+          return { kind: "preference-missing", connector, identity: preference.identity, account: known, fixes, missing, chosen: known.id === preference.account };
         }
         // No connected account is known as it: the chosen account runs it while its own
         // workspace isn't read yet (the host reads none today), as rlxd routes it (rlx #691,
@@ -163,25 +183,30 @@ export function route(accounts: ClaudeAccount[] | null, connectors: ConnectorId[
         if (slot && identityOn(slot) === undefined) {
           matching = [slot];
           workspace = undefined;
+          onAccount = true;
         }
       }
       if (matching.length) {
         candidates = matching;
         preferred = true;
         if (workspace !== undefined) workspaces[connector] = workspace;
+        if (onAccount) byAccount.push(connector);
         continue;
       }
       const account = accounts.find((a) => a.id === preference.account) ?? null;
       const listed = account ? findConnector(account, connector) : undefined;
       // Its account still has that workspace: signing in again is the fix.
       const sameWorkspace = listed !== undefined && (preference.identity === undefined || listed.identity === undefined || listed.identity === preference.identity);
+      const lacks = account ? connectors.filter((c) => !isConnected(account, c)) : [];
       if (account && sameWorkspace) {
-        const fixes = connectors.filter((c) => !isConnected(account, c) && findConnector(account, c)).map((c) => ({ account, connector: c }));
-        return { kind: "preference-missing", connector, identity: preference.identity, account, fixes };
+        const fixes = lacks.filter((c) => findConnector(account, c)).map((c) => ({ account, connector: c }));
+        return { kind: "preference-missing", connector, identity: preference.identity, account, fixes, missing: lacks, chosen: true };
       }
-      // The workspace is gone: ask again if there's a choice, else wait for the owner to say.
+      // The workspace is gone: ask again if there's a choice, else wait for the owner to say. A
+      // choice of an account alone lacks its connectors there; one of a workspace lacks the workspace.
       if (identities.size >= 2) return askFor(connector, candidates);
-      return { kind: "preference-missing", connector, identity: preference.identity, account, fixes: [] };
+      const missing = preference.identity === undefined ? lacks : [];
+      return { kind: "preference-missing", connector, identity: preference.identity, account, fixes: [], missing, chosen: account !== null };
     }
     if (identities.size >= 2) return askFor(connector, candidates);
   }
@@ -189,6 +214,10 @@ export function route(accounts: ClaudeAccount[] | null, connectors: ConnectorId[
   const usable = candidates.filter((a) => !isLimited(a, now));
   if (!usable.length) {
     const first = [...candidates].sort((x, y) => (x.limitedUntil ?? 0) - (y.limitedUntil ?? 0))[0] as ClaudeAccount;
+    // A saved choice holds the run on its account: it waits there, and connecting elsewhere won't move it.
+    if (byAccount.length) {
+      return { kind: "limited", account: first, until: first.limitedUntil ?? now, pinned: false, only: candidates.length === 1, blocking: [], fixes: [], workspaces, chosen: byAccount };
+    }
     const open = accounts.filter((a) => !isLimited(a, now));
     // Connected on an open account counts only on the workspace the owner chose.
     const usableOn = (a: ClaudeAccount, c: ConnectorId) => isConnected(a, c) && (workspaces[c] === undefined || findConnector(a, c)?.identity === workspaces[c]);
@@ -203,6 +232,7 @@ export function route(accounts: ClaudeAccount[] | null, connectors: ConnectorId[
       blocking,
       fixes: connectFixes(open, connectors, now, limitedIds).filter((f) => !isConnected(f.account, f.connector)),
       workspaces,
+      chosen: [],
     };
   }
   const best = byHeadroom(usable)[0] as ClaudeAccount;
@@ -275,10 +305,73 @@ export function chosenLabel(r: Extract<Route, { kind: "preference-missing" }>): 
   return r.identity ? `${connectorLabel(r.connector)} (${r.identity})` : connectorLabel(r.connector);
 }
 
+/**
+ * Why a saved choice holds a run, as one clause that is true whatever is or isn't read yet: the
+ * account it names needs a sign-in or lacks a connector, the account where its workspace is does,
+ * or no connected account is known as that workspace (an unread one may be it). `sentence`
+ * capitalises a clause that opens with a common word; an account's name is never capitalised.
+ */
+export function preferenceReason(r: Extract<Route, { kind: "preference-missing" }>, sentence = false): string {
+  const label = chosenLabel(r);
+  const names = (ids: ConnectorId[]) => listOf(ids.map(connectorLabel));
+  if (r.account && r.fixes.length) {
+    const which = r.chosen ? `the account you chose for ${label}` : `where ${label} is connected`;
+    return `${names(r.fixes.map((f) => f.connector))} needs sign-in on ${r.account.name}, ${which}`;
+  }
+  if (r.account && r.missing.length) {
+    return r.chosen ? `${r.account.name}, the account you chose for ${label}, has no ${names(r.missing)}` : `${label} is connected on ${r.account.name}, which has no ${names(r.missing)}`;
+  }
+  if (r.identity !== undefined) return `${sentence ? "No" : "no"} connected account is known as ${label} yet`;
+  return `${sentence ? "The" : "the"} account you chose for ${label} is gone`;
+}
+
+/** "slot 3, the account you chose for Slack": a limit a saved choice holds the run on. */
+function chosenAccount(r: Extract<Route, { kind: "limited" }>): string {
+  return `${r.account.name}, the account you chose for ${listOf(r.chosen.map(connectorLabel))}`;
+}
+
+/**
+ * An Auto surface's limit notice: what waits, and how to stop waiting where a sign-in would. A
+ * saved choice's account is named as the one chosen: another account's connectors don't matter.
+ */
+export function limitNotice(r: Extract<Route, { kind: "limited" }>, now: number): string {
+  const until = untilLabel(r.until, now);
+  if (r.chosen.length) return `${chosenAccount(r)}, is limited until ${until}.`;
+  return r.blocking.length
+    ? `${blockingNames(r)} is only connected on ${r.only ? r.account.name : "limited accounts"}, limited until ${until}. Connect ${blockingNames(r)} on another account to avoid waiting.`
+    : `${r.account.name} is the only account with all of its connectors connected, and it's limited until ${until}.`;
+}
+
 /** "A", "A and B", "A, B and C". */
 export function listOf(items: string[]): string {
   if (items.length < 2) return items[0] ?? "";
   return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+}
+
+/**
+ * The picker's Auto line. A saved choice's run says so; when the choice's workspace took it to
+ * another account than the one the choice names (identity first), it says where that workspace is.
+ */
+export function autoLine(r: Route, connectors: ConnectorId[], preferences: ConnectorPreferences): string {
+  if (r.kind !== "ready" || r.why !== "preference") return autoSummary(r);
+  const elsewhere = connectors.find((c) => preferences[c]?.identity !== undefined && preferences[c]?.account !== r.account.id);
+  return elsewhere ? `uses ${r.account.name}, where ${connectorLabel(elsewhere)} (${preferences[elsewhere]?.identity}) is connected` : `uses ${r.account.name}, as you chose`;
+}
+
+/**
+ * The picker's line for a saved choice: the choice itself, as the owner made it ("Team workspace
+ * (slot 2)", as Auto's question offered it; a workspace alone; or an account alone), never what
+ * that account signs in to now, and never where Auto sends the run (the Auto line says that).
+ */
+export function savedLine(connector: ConnectorId, preference: ConnectorPreference, accounts: ClaudeAccount[] | null): string {
+  const name = preference.account === undefined ? undefined : accounts?.find((a) => a.id === preference.account)?.name;
+  const what =
+    preference.identity === undefined
+      ? (name ?? (accounts && preference.account !== undefined ? "an account rlx no longer has" : "an account"))
+      : name
+        ? `${preference.identity} (${name})`
+        : preference.identity;
+  return `For ${connectorLabel(connector)}, you chose ${what}.`;
 }
 
 /** What the "Using account" picker's Auto line says: where Auto sends it now. */
@@ -319,15 +412,14 @@ export function holdReason(r: Route, now: number = Date.now()): string {
     case "none":
       return r.missing.length ? `no account has ${names(r.missing)} connected` : "no one account has all its connectors connected";
     case "limited":
+      if (r.chosen.length) return `${chosenAccount(r)}, is usage-limited until ${untilLabel(r.until, now)}`;
       return r.pinned || !r.blocking.length
         ? `${r.account.name} is usage-limited until ${untilLabel(r.until, now)}`
         : `${blockingNames(r)} is only connected on ${r.only ? r.account.name : "limited accounts"}, limited until ${untilLabel(r.until, now)}`;
     case "ask":
       return `${connectorLabel(r.connector)} is connected on more than one workspace, and Auto needs to know which to use`;
     case "preference-missing":
-      return r.fixes.length && r.account
-        ? `${names(r.fixes.map((f) => f.connector))} needs sign-in on ${r.account.name}, the account you chose for ${chosenLabel(r)}`
-        : `${chosenLabel(r)}, which you chose, isn't connected on any account`;
+      return preferenceReason(r);
     case "pinned-missing":
       return r.account ? `${names(r.missing)} isn't connected on ${r.account.name}` : "its pinned account is gone";
     default:
@@ -345,7 +437,10 @@ export function causeOf(r: Route): string | null {
   switch (r.kind) {
     case "limited":
       // What fixes it differs: a pin's way out is Use Auto; Auto's is a sign-in for what's stuck.
-      return r.pinned ? `limited:${r.account.id}:pinned` : `limited:${r.account.id}:${r.blocking.map((c) => `${c}@${r.workspaces[c] ?? ""}`).sort().join(",")}`;
+      if (r.pinned) return `limited:${r.account.id}:pinned`;
+      // A saved choice's way out is Ask again, not a sign-in.
+      if (r.chosen.length) return `limited:${r.account.id}:chosen:${[...r.chosen].sort().join(",")}`;
+      return `limited:${r.account.id}:${r.blocking.map((c) => `${c}@${r.workspaces[c] ?? ""}`).sort().join(",")}`;
     case "ask":
       return `ask:${r.connector}`;
     case "preference-missing":
@@ -387,7 +482,9 @@ export function quietLine(r: Route, now: number): string {
     case "ask":
       return `Waiting for your ${connectorLabel(r.connector)} choice`;
     case "preference-missing":
-      return r.account && r.fixes.length ? `Waiting for ${chosenLabel(r)} on ${r.account.name}` : `Waiting for ${chosenLabel(r)}`;
+      if (!r.account || !r.fixes.length) return `Waiting for ${chosenLabel(r)}`;
+      // On the account where the chosen workspace is, it waits for that account's sign-in.
+      return r.chosen ? `Waiting for ${chosenLabel(r)} on ${r.account.name}` : `Waiting for ${listOf(r.fixes.map((f) => connectorLabel(f.connector)))} on ${r.account.name}`;
     case "none":
       return r.missing.length ? `Waiting for ${listOf(r.missing.map(connectorLabel))} to be connected` : "Waiting for its connectors";
     case "pinned-missing":

@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { blockingNames, causeOf, chosenLabel, listOf, quietLine, untilLabel, type ConnectFix, type NoticeVariant, type Route } from "../core/accounts.ts";
+import { causeOf, limitNotice, listOf, preferenceReason, quietLine, untilLabel, type ConnectFix, type NoticeVariant, type Route } from "../core/accounts.ts";
 import { connectorLabel, type ConnectorId } from "../core/connectors.ts";
 import { useNow } from "../engine/hooks.ts";
 import { useApp } from "../state/context.ts";
@@ -56,9 +56,14 @@ export function AccountNotice({ r, subject, onUseAuto, variant = "full" }: { r: 
       break;
     case "limited": {
       const until = untilLabel(r.until, now);
+      // A saved choice holds it on its account: Ask again is the way out, not a sign-in.
+      const askAgain: MenuItem[] = r.chosen.map((c) => ({
+        label: r.chosen.length > 1 ? `Ask again for ${connectorLabel(c)}` : "Ask again",
+        onSelect: () => void core.forgetPreference(c),
+      }));
       if (state.accounts.waitingFor.includes(r.account.id)) {
         text = `Waiting for ${r.account.name} · back at ${until}.`;
-        more = fixItems(r.fixes);
+        more = [...fixItems(r.fixes), ...askAgain];
         break;
       }
       const wait = (
@@ -76,16 +81,14 @@ export function AccountNotice({ r, subject, onUseAuto, variant = "full" }: { r: 
         );
         break;
       }
-      text = r.blocking.length
-        ? `${blockingNames(r)} is only connected on ${r.only ? r.account.name : "limited accounts"}, limited until ${until}. Connect ${blockingNames(r)} on another account to avoid waiting.`
-        : `${r.account.name} is the only account with all of its connectors connected, and it's limited until ${until}.`;
+      text = limitNotice(r, now);
       actions = (
         <>
           {wait}
           {connectButton(r.fixes[0])}
         </>
       );
-      more = fixItems(r.fixes.slice(1));
+      more = [...fixItems(r.fixes.slice(1)), ...askAgain];
       break;
     }
     case "ask":
@@ -99,10 +102,7 @@ export function AccountNotice({ r, subject, onUseAuto, variant = "full" }: { r: 
     case "preference-missing": {
       // The owner's saved choice: wait for it, sign it in again, or choose again. Never the other workspace.
       const fix = r.fixes[0];
-      text =
-        fix && r.account
-          ? `${connectorLabel(fix.connector)} needs sign-in on ${r.account.name}, the account you chose for ${chosenLabel(r)}.`
-          : `${chosenLabel(r)}, which you chose for ${subject}, isn't connected on any account.`;
+      text = `${preferenceReason(r, true)}.`;
       const askAgain = (
         <button type="button" className="button button--sm" onClick={() => void core.forgetPreference(r.connector)}>
           Ask again
