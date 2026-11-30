@@ -16,9 +16,12 @@
 import type { AccountChoice, AccountConnector, ClaudeAccount } from "../engine/types.ts";
 import { connectorLabel, type ConnectorId } from "./connectors.ts";
 
-/** A routing preference: for this connector, use this account (and the workspace it signs in to). */
+/**
+ * A routing preference: for this connector, use this account (and the workspace it signs in to).
+ * At least one of the two. The host's store may hold a workspace alone (rlx #691, 5.4).
+ */
 export interface ConnectorPreference {
-  account: string;
+  account?: string;
   identity?: string;
 }
 
@@ -135,11 +138,20 @@ export function route(accounts: ClaudeAccount[] | null, connectors: ConnectorId[
   let preferred = false;
   const workspaces: Record<ConnectorId, string> = {};
   for (const connector of connectors) {
-    const identities = new Set(candidates.map((a) => findConnector(a, connector)?.identity).filter((x): x is string => x !== undefined));
+    const identityOn = (a: ClaudeAccount) => findConnector(a, connector)?.identity;
+    const identities = new Set(candidates.map(identityOn).filter((x): x is string => x !== undefined));
     const preference = preferences[connector];
     if (preference) {
-      const chosen = (a: ClaudeAccount) => (preference.identity !== undefined ? findConnector(a, connector)?.identity === preference.identity : a.id === preference.account);
-      const matching = candidates.filter(chosen);
+      // By workspace first, on any account; a choice with no workspace, by its account.
+      const chosen = (a: ClaudeAccount) => (preference.identity !== undefined ? identityOn(a) === preference.identity : a.id === preference.account);
+      let matching = candidates.filter(chosen);
+      // Then by account, while that account's workspace isn't known yet (the host reads none
+      // today): the chosen account runs it, as rlxd routes it (rlx #691, 5.4). A workspace that
+      // is known and different still waits below, and a choice with no account waits too.
+      if (!matching.length && preference.identity !== undefined) {
+        const slot = candidates.find((a) => a.id === preference.account);
+        if (slot && identityOn(slot) === undefined) matching = [slot];
+      }
       if (matching.length) {
         candidates = matching;
         preferred = true;
