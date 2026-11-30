@@ -163,8 +163,8 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls, Previe
         // Desk PC runs a signed one.
         device === other ? { device, trust: "signed", route: "ssh" } : { device, trust, route: "local", ...(trust === "unsigned_user" ? { pin: binaryPin(1) } : {}) },
       );
-    // This app's connection, as rlxd names it on its settings changes. // align to rlxd settings events
-    const self: SettingsActor = { role: "app", client: "rlx.app", device: me };
+    // This app's connection, as rlxd names it on its settings changes. // align to rlxd #716
+    const self: SettingsActor = { by_role: "app", by_client: "rlx.app", by_device: me };
     this.routing = new FakeRouting({ now: () => this.now(), me: self });
     if (options.routing) this.routing.setFrom(self, "routing.connectors", options.routing);
     this.pending = new FakePending(
@@ -292,7 +292,7 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls, Previe
   changeRoutingElsewhere(who: RoutingWriter, connector: ConnectorId, account: string | null): RoutingSet {
     // The manager agent's `rlx accounts prefer`, the TUI, the CLI or another paired device: it
     // reads the key, changes one entry, and sets it. Routing never sends anything.
-    const by: SettingsActor = who === "device" ? { role: "app", client: "rlx.app", device: OTHER_DEVICE.name ?? "" } : ROUTING_ACTORS[who];
+    const by: SettingsActor = who === "device" ? { by_role: "app", by_client: "rlx.app", by_device: OTHER_DEVICE.name ?? "" } : ROUTING_ACTORS[who];
     const { [connector]: _was, ...rest } = this.routing.current("routing.connectors");
     const found = account ? this.claudeAccounts.find((a) => a.id === account) : undefined;
     const identity = found?.connectors.find((c) => c.id === connector)?.identity;
@@ -300,7 +300,7 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls, Previe
   }
 
   changeSpaceElsewhere(who: RoutingWriter, space: string, account: string | null): RoutingSet {
-    const by: SettingsActor = who === "device" ? { role: "app", client: "rlx.app", device: OTHER_DEVICE.name ?? "" } : ROUTING_ACTORS[who];
+    const by: SettingsActor = who === "device" ? { by_role: "app", by_client: "rlx.app", by_device: OTHER_DEVICE.name ?? "" } : ROUTING_ACTORS[who];
     const { [space]: _was, ...rest } = this.routing.current("routing.spaces");
     return this.routing.setFrom(by, "routing.spaces", account ? { ...rest, [space]: { account } } : rest);
   }

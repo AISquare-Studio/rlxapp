@@ -1,7 +1,8 @@
 /**
  * Routing preferences, as the app shows their changes (rlx #691 5.4, and the three conditions for
  * letting the CLI and the TUI, so the manager agent too, write `routing.*`):
- * 1. every change says who set it (rlxd's settings events: role, client, device);
+ * 1. every change says who set it (rlxd's settings events: by_role and by_device, both vouched, and
+ *    by_client, self-declared and shown only as a quoted label);
  * 2. the app shows a change made elsewhere, in one quiet line, and lets the person revert it, or
  *    any recent one from a short history;
  * 3. every send's approval card names the account it goes out on, and can't be approved while
@@ -13,32 +14,44 @@ import { connectorLabel, type ConnectorId } from "./connectors.ts";
 import type { SendAccountRef } from "./pending.ts";
 import { AUTO_ACCOUNT, type ClaudeAccount, type RoutingChange, type RoutingValue, type SettingsActor, type SpacePreference } from "../engine/types.ts";
 
-/** The manager agent's verb (`rlx accounts prefer`) names this client. // align to rlxd settings events */
-export const MANAGER_CLIENT = "rlx-manager";
-
 /** This app's own connection made it: nothing to tell the person. */
 export function isOwnChange(by: SettingsActor, self: SettingsActor | null): boolean {
-  return self !== null && by.role === self.role && by.client === self.client && by.device === self.device;
+  return self !== null && by.by_role === self.by_role && by.by_client === self.by_client && by.by_device === self.by_device;
 }
 
-/** Who made a change, in words: "you", "your manager agent", "the terminal", "the command line", "Desk PC", "Remote". */
-export function routingWho(by: SettingsActor, self: SettingsActor | null): string {
-  if (isOwnChange(by, self)) return "you";
-  switch (by.role) {
-    case "app":
-      return by.device ?? "another device";
-    case "tui":
-      return "the terminal";
+/**
+ * Where a change came from, from the VOUCHED part first and with its own preposition: "on Desk PC"
+ * (a device), "in the terminal" (the CLI or the TUI), "by an agent". The SELF-DECLARED `by_client`
+ * is added only as a quoted label, for a terminal or agent connection — never as a verified
+ * identity, and never for a device (the device is itself vouched). // align to rlxd #716
+ */
+export function changeFrom(by: SettingsActor): string {
+  if (by.by_device) return `on ${by.by_device}`;
+  const label = (where: string) => (by.by_client ? `${where} · “${by.by_client}”` : where);
+  switch (by.by_role) {
+    case "agent":
+      return label("by an agent");
     case "cli":
-      return by.client === MANAGER_CLIENT ? "your manager agent" : "the command line";
+    case "tui":
+      return label("in the terminal");
+    case "app":
+      return "on another device"; // an app connection with no device named (unusual)
     case "remote":
-      return "Remote";
+      return "from a remote session"; // remote may read but never writes routing, so this is unreached
   }
 }
 
-/** "Changed by your manager agent", "Changed on Desk PC". */
-export function changedBy(by: SettingsActor, self: SettingsActor | null): string {
-  return by.role === "app" && !isOwnChange(by, self) ? `Changed on ${routingWho(by, self)}` : `Changed by ${routingWho(by, self)}`;
+/** "Changed on Desk PC", "Changed in the terminal · “manager agent”", for a change made elsewhere. */
+export function changedBy(by: SettingsActor): string {
+  return `Changed ${changeFrom(by)}`;
+}
+
+/**
+ * Who a routing history entry (and the "changed since" ask) names: "you" for this app's own change,
+ * else the vouched `changeFrom`. The self-declared `by_client` stays a quoted label there too.
+ */
+export function historyWho(by: SettingsActor, self: SettingsActor | null): string {
+  return isOwnChange(by, self) ? "you" : changeFrom(by);
 }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
@@ -150,11 +163,10 @@ export function externalSpacesChange(changes: RoutingChange[], self: SettingsAct
   return latest && !isOwnChange(latest.by, self) ? latest : undefined;
 }
 
-/** "Space acme changed by your manager agent", "Spaces acme, beta changed on Desk PC". */
-export function spacesChangedBy(change: RoutingChange, self: SettingsActor | null): string {
+/** "Space acme changed in the terminal · “manager agent”", "Spaces acme, beta changed on Desk PC". */
+export function spacesChangedBy(change: RoutingChange): string {
   const spaces = touched(change);
-  const by = changedBy(change.by, self);
-  return `${spaces.length === 1 ? "Space" : "Spaces"} ${spaces.join(", ")} ${by.charAt(0).toLowerCase()}${by.slice(1)}`;
+  return `${spaces.length === 1 ? "Space" : "Spaces"} ${spaces.join(", ")} changed ${changeFrom(change.by)}`;
 }
 
 /**

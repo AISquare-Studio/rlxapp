@@ -18,25 +18,25 @@ async function pickerMenu(page: Page, picker: Locator, item: string) {
   await page.getByRole("menuitem", { name: item }).click();
 }
 
-test("(a) the manager agent changes Slack's account: one quiet 'Changed by' line, and Undo puts it back", async ({ page }) => {
+test("(a) the manager agent changes Slack's account: one quiet 'Changed …' line, and Undo puts it back", async ({ page }) => {
   await openShell(page);
   const picker = await slackPicker(page);
   await expect(picker.getByTestId("routing-changed")).toHaveCount(0);
   await pickerMenu(page, picker, "The manager agent changes Slack's account (demo)");
   const line = picker.getByTestId("routing-changed");
-  await expect(line).toHaveText("Changed by your manager agent · just now · Undo");
-  // The manager agent chose it, and the saved line says so.
-  await expect(picker.getByText("For Slack, your manager agent chose Team workspace (slot 2).")).toBeVisible();
+  await expect(line).toHaveText("Changed in the terminal · “manager agent” · just now · Undo");
+  // The saved line names the choice, never the chooser (a self-declared client isn't an identity).
+  await expect(picker.getByText("For Slack: Team workspace (slot 2).")).toBeVisible();
   await line.getByRole("button", { name: "Undo the change to Slack" }).click();
   await expect(page.getByText("Put back. Nothing was sent.")).toBeVisible();
   await expect(line).toHaveCount(0);
-  await expect(picker.getByText(/For Slack, you chose/)).toHaveCount(0);
+  await expect(picker.getByText(/chose/)).toHaveCount(0);
 
-  // Another device, then the terminal: each says who.
+  // Another device, then the terminal: each says who, vouched-first.
   await pickerMenu(page, picker, "Desk PC changes Slack's account (demo)");
   await expect(line).toHaveText(/^Changed on Desk PC · just now · Undo$/);
   await pickerMenu(page, picker, "The terminal forgets Slack's choice (demo)");
-  await expect(line).toHaveText(/^Changed by the terminal · just now · Undo$/);
+  await expect(line).toHaveText(/^Changed in the terminal · “rlx TUI” · just now · Undo$/);
 });
 
 test("(a) a space's account changed by the manager agent: the same one quiet line, and Undo", async ({ page }) => {
@@ -44,7 +44,7 @@ test("(a) a space's account changed by the manager agent: the same one quiet lin
   const picker = await slackPicker(page);
   await pickerMenu(page, picker, "The manager agent sets space acme's account (demo)");
   const line = picker.getByTestId("routing-spaces-changed");
-  await expect(line).toHaveText("Space acme changed by your manager agent · just now · Undo");
+  await expect(line).toHaveText("Space acme changed in the terminal · “manager agent” · just now · Undo");
   await line.getByRole("button", { name: "Undo the change to space acme" }).click();
   await expect(page.getByText("Put back. Nothing was sent.")).toBeVisible();
   await expect(line).toHaveCount(0);
@@ -59,7 +59,7 @@ test("(b) Routing history lists who, when and from → to, and each entry revert
   const dialog = page.getByRole("dialog", { name: "Routing history" });
   const entries = dialog.getByTestId("routing-history-entry");
   await expect(entries).toHaveCount(2);
-  await expect(entries.nth(0)).toContainText("Your manager agent · just now");
+  await expect(entries.nth(0)).toContainText("In the terminal · “manager agent” · just now");
   await expect(entries.nth(0)).toContainText("Space acme: no choice → slot 1");
   await expect(entries.nth(1)).toContainText("Slack: ask each time → Team workspace (slot 2)");
   // The older entry reverts its own change only.
@@ -69,7 +69,7 @@ test("(b) Routing history lists who, when and from → to, and each entry revert
   await expect(entries.nth(0)).toContainText(/^You · just now/);
   await expect(entries.nth(0)).toContainText("Slack: Team workspace (slot 2) → ask each time");
   await page.keyboard.press("Escape");
-  await expect(picker.getByText(/For Slack, you chose/)).toHaveCount(0);
+  await expect(picker.getByText(/For Slack:/)).toHaveCount(0);
 });
 
 test("(b) an entry changed since asks before it reverts", async ({ page }) => {
@@ -81,7 +81,7 @@ test("(b) an entry changed since asks before it reverts", async ({ page }) => {
   const dialog = page.getByRole("dialog", { name: "Routing history" });
   const older = dialog.getByTestId("routing-history-entry").nth(1);
   await older.getByRole("button", { name: /^Revert: Slack/ }).click();
-  await expect(older.getByTestId("routing-history-ask")).toContainText("Changed since by Desk PC, just now. Reverting puts this back over that.");
+  await expect(older.getByTestId("routing-history-ask")).toContainText("Changed since on Desk PC, just now. Reverting puts this back over that.");
   await older.getByRole("button", { name: "Keep the newer one" }).click();
   await expect(older.getByTestId("routing-history-ask")).toHaveCount(0);
   await older.getByRole("button", { name: /^Revert: Slack/ }).click();

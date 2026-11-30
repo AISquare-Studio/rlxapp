@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { changeLines, changedBy, changedSince, externalChangeFor, externalSpacesChange, routingWho, spacesChangedBy, touched } from "../core/routing.ts";
+import { changeLines, changedBy, changedSince, externalChangeFor, externalSpacesChange, historyWho, spacesChangedBy, touched } from "../core/routing.ts";
 import { connectorLabel, type ConnectorId } from "../core/connectors.ts";
 import { useNow } from "../engine/hooks.ts";
 import type { RoutingChange } from "../engine/types.ts";
@@ -25,9 +25,10 @@ function useRevert() {
 
 /**
  * A routing preference changed from another surface (the manager agent, the terminal, the command
- * line, another device): one quiet line under the picker's saved choice, "Changed by your manager
- * agent · 2 min ago · Undo". Undo puts back what it changed, over the version this device read.
- * Once this app changes it again (Undo included), the line goes.
+ * line, another device): one quiet line under the picker's saved choice, vouched-first — "Changed in
+ * the terminal · “manager agent” · 2 min ago · Undo", "Changed on Desk PC · 2 min ago · Undo". Undo
+ * puts back what it changed, over the version this device read. Once this app changes it again (Undo
+ * included), the line goes.
  */
 export function RoutingChangedLine({ connector }: { connector: ConnectorId }) {
   const { state } = useApp();
@@ -37,7 +38,7 @@ export function RoutingChangedLine({ connector }: { connector: ConnectorId }) {
   if (!change) return null;
   return (
     <p className="muted account-picker__changed" data-testid="routing-changed">
-      {changedBy(change.by, state.routing.self)} · {ago(now, change.at)} ·{" "}
+      {changedBy(change.by)} · {ago(now, change.at)} ·{" "}
       <button type="button" className="button button--sm button--quiet" aria-label={`Undo the change to ${connectorLabel(connector)}`} onClick={() => revert(change)}>
         Undo
       </button>
@@ -47,7 +48,7 @@ export function RoutingChangedLine({ connector }: { connector: ConnectorId }) {
 
 /**
  * A space's account (`routing.spaces`) changed from another surface: the same one quiet line,
- * "Space acme changed by your manager agent · just now · Undo". Spaces have no editor in the app
+ * "Space acme changed in the terminal · “manager agent” · just now · Undo". Spaces have no editor in the app
  * yet, so the picker is where the person sees it. Once this app changes the spaces (Undo
  * included), the line goes.
  */
@@ -59,7 +60,7 @@ export function SpacesChangedLine() {
   if (!change) return null;
   return (
     <p className="muted account-picker__changed" data-testid="routing-spaces-changed">
-      {spacesChangedBy(change, state.routing.self)} · {ago(now, change.at)} ·{" "}
+      {spacesChangedBy(change)} · {ago(now, change.at)} ·{" "}
       <button type="button" className="button button--sm button--quiet" aria-label={`Undo the change to space ${touched(change).join(", ")}`} onClick={() => revert(change)}>
         Undo
       </button>
@@ -79,7 +80,7 @@ export function RoutingHistory({ onClose }: { onClose: () => void }) {
   const [asking, setAsking] = useState<number | null>(null);
   const changes = state.routing.changes.slice(0, HISTORY_SHOWN);
   const [first] = changes;
-  const who = (change: RoutingChange) => routingWho(change.by, state.routing.self);
+  const who = (change: RoutingChange) => historyWho(change.by, state.routing.self);
   return (
     <Modal title="Routing history" onClose={onClose}>
       {changes.length ? (
@@ -113,7 +114,7 @@ export function RoutingHistory({ onClose }: { onClose: () => void }) {
                 {newer && asking === change.version ? (
                   <div className="routing-history__ask" data-testid="routing-history-ask">
                     <p className="muted routing-history__line">
-                      Changed since by {who(newer)}, {ago(now, newer.at)}. Reverting puts this back over that.
+                      Changed since {who(newer)}, {ago(now, newer.at)}. Reverting puts this back over that.
                     </p>
                     <div className="button-row">
                       <button

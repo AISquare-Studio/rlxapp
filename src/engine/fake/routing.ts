@@ -3,7 +3,7 @@
  * `routing.connectors` and `routing.spaces` (rlx #691 5.4). It keeps each key's value and the
  * version of its last change (one count for the whole home, as rlxd's settings store has), and
  * every change's who, when, before and after (`settings.history`). `settings.changed` carries who
- * set it: the role, the client and the device. // align to rlxd settings events
+ * set it: `by_role` and `by_device` (vouched) and `by_client` (self-declared). // align to rlxd #716
  *
  * The app writes through its own connection (`set`); the demo and the tests play the other
  * writers: the manager agent (`rlx accounts prefer`, a `cli` client), the user's TUI or CLI, and
@@ -15,12 +15,16 @@ import type { RoutingApi, RoutingChange, RoutingKey, RoutingSet, RoutingValue, S
 /** How many changes rlxd keeps for `settings.history`. */
 export const ROUTING_HISTORY = 50;
 
-/** The writers the demo and the tests play. Every name is a placeholder. */
+/**
+ * The writers the demo and the tests play. `by_role` and `by_device` are what rlxd vouches;
+ * `by_client` is the self-declared label a connection sends at `hello` (the manager agent's verb,
+ * the TUI, the CLI). Every name is a placeholder. // align to rlxd #716
+ */
 export const ROUTING_ACTORS = {
-  manager: { role: "cli", client: "rlx-manager" },
-  terminal: { role: "tui", client: "rlx-tui" },
-  cli: { role: "cli", client: "rlxd-cli" },
-  phone: { role: "remote", client: "rlx-remote", device: "Phone" },
+  manager: { by_role: "cli", by_client: "manager agent" },
+  terminal: { by_role: "tui", by_client: "rlx TUI" },
+  cli: { by_role: "cli", by_client: "rlx CLI" },
+  phone: { by_role: "remote", by_client: "rlx on Phone", by_device: "Phone" },
 } as const satisfies Record<string, SettingsActor>;
 
 export interface FakeRoutingHooks {
@@ -69,7 +73,7 @@ export class FakeRouting implements RoutingApi {
    * key's version (`conflict`, with the version now). Each change is kept with who made it.
    */
   setFrom(by: SettingsActor, key: RoutingKey, value: RoutingValue, expectedVersion?: number): RoutingSet {
-    if (by.role === "remote") return { ok: false, error: "role_not_allowed" };
+    if (by.by_role === "remote") return { ok: false, error: "role_not_allowed" };
     const now = this.values[key];
     if (expectedVersion !== undefined && expectedVersion !== now.version) return { ok: false, error: "conflict", version: now.version };
     this.count += 1;

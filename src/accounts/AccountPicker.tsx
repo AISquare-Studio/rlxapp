@@ -1,7 +1,6 @@
 import { Fragment, useState } from "react";
 import { accountSummary, ambiguous, autoLine as autoLineFor, clock, connectorStatus, findConnector, isConnected, isLimited, savedLine } from "../core/accounts.ts";
 import { SLACK, connectorLabel, type ConnectorId } from "../core/connectors.ts";
-import { externalChangeFor, routingWho } from "../core/routing.ts";
 import { useNow } from "../engine/hooks.ts";
 import { AUTO_ACCOUNT, type AccountChoice } from "../engine/types.ts";
 import { useApp } from "../state/context.ts";
@@ -43,11 +42,6 @@ export function AccountPicker({
   const saved = connectors.filter((c) => preferences[c]);
   const autoLine = autoLineFor(auto, connectors, preferences);
   const [historyOpen, setHistoryOpen] = useState(false);
-  // Who made a saved choice: this person here unless its newest change came from elsewhere (the manager agent, say).
-  const chooserOf = (c: ConnectorId) => {
-    const change = externalChangeFor(state.routing.changes, c, state.routing.self);
-    return change ? routingWho(change.by, state.routing.self) : "you";
-  };
   // The other surfaces that write routing preferences, for the preview: the manager agent first.
   const slackAccounts = list?.filter((a) => findConnector(a, SLACK)) ?? [];
   // Another account than the one Slack is on now (its saved choice, or the first that has it).
@@ -120,7 +114,7 @@ export function AccountPicker({
         if (!preference) return null;
         return (
           <p key={c} className="muted account-picker__saved">
-            {savedLine(c, preference, list, chooserOf(c))}{" "}
+            {savedLine(c, preference, list)}{" "}
             <button type="button" className="button button--sm button--quiet" onClick={() => void core.forgetPreference(c)}>
               Ask again
             </button>

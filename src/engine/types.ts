@@ -441,17 +441,19 @@ export interface GateApi {
 }
 
 /**
- * Who changed a setting, as rlxd's settings events say it: the connection's role, its `hello`'s
- * client, and its paired device for an app (`by_role`, `by_device`; rlx #691 section 3). The first
- * of the three conditions for letting the CLI and the TUI write `routing.*`: every change says who
- * set it. // align to rlxd settings events
+ * Who changed a setting, as rlxd's settings events say it (`settings.changed` / `settings.deleted`;
+ * rlxd #716). The first of the three conditions for letting the CLI and the TUI write `routing.*`:
+ * every change says who set it. `by_role` and `by_device` are VOUCHED by rlxd; `by_client` is
+ * SELF-DECLARED at `hello`, so the app shows it only as a quoted label, never as a verified
+ * identity. // align to rlxd settings events
  */
 export interface SettingsActor {
-  role: "app" | "cli" | "tui" | "remote";
-  /** The `hello`'s client: "rlx.app", "rlxd-cli", "rlx-tui", or the manager agent's verb ("rlx-manager"). */
-  client: string;
-  /** The paired device, for an app connection. */
-  device?: string;
+  /** Vouched by rlxd: the connection's role. An "agent" connects as an agent, not a person's shell. */
+  by_role: "app" | "cli" | "tui" | "remote" | "agent";
+  /** Self-declared at `hello`: the client's own label ("rlx.app", "manager agent", "rlx TUI"). Not vouched. */
+  by_client: string;
+  /** Vouched by rlxd: the paired device, for an app connection. */
+  by_device?: string;
 }
 
 /** The two routing keys (rlx #691 5.4). Each is one object. */

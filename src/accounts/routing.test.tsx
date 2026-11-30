@@ -14,12 +14,13 @@ import { savedLine } from "../core/accounts.ts";
 import { HOLD_MS } from "../core/gate.ts";
 import { APPROVE_CHOICE, NOT_SENT_ACCOUNT_CHANGED, NOT_SENT_ACCOUNT_UNKNOWN, accountNote, staleLine, type PendingItem } from "../core/pending.ts";
 import {
+  changeFrom,
   changeLines,
   changedBy,
   changedSince,
   externalChangeFor,
   externalSpacesChange,
-  routingWho,
+  historyWho,
   sendAccount,
   sendAccountLine,
   sentFromLine,
@@ -33,7 +34,7 @@ import { browserPlatform } from "../platform/index.ts";
 import { DEFAULT_SETTINGS, type Settings } from "../state/model.ts";
 import { fakeServices } from "../test/fakeServices.ts";
 
-const SELF = { role: "app", client: "rlx.app", device: "Work laptop" } as const;
+const SELF = { by_role: "app", by_client: "rlx.app", by_device: "Work laptop" } as const;
 const cores: FakeCore[] = [];
 beforeEach(() => localStorage.clear());
 afterEach(() => {
@@ -55,22 +56,27 @@ const accountsRead = (core: FakeCore) =>
 const slackChoice = (core: FakeCore) => core.snapshot().settings.connectorAccounts[SLACK];
 
 describe("who changed a routing preference", () => {
-  it("names every writer, and this app's own changes as 'you'", () => {
-    expect(routingWho(ROUTING_ACTORS.manager, SELF)).toBe("your manager agent");
-    expect(routingWho(ROUTING_ACTORS.terminal, SELF)).toBe("the terminal");
-    expect(routingWho(ROUTING_ACTORS.cli, SELF)).toBe("the command line");
-    expect(routingWho({ role: "app", client: "rlx.app", device: "Desk PC" }, SELF)).toBe("Desk PC");
-    expect(routingWho(SELF, SELF)).toBe("you");
-    expect(changedBy(ROUTING_ACTORS.manager, SELF)).toBe("Changed by your manager agent");
-    expect(changedBy({ role: "app", client: "rlx.app", device: "Desk PC" }, SELF)).toBe("Changed on Desk PC");
+  it("names a change from the vouched part first, and shows a self-declared client only as a quoted label", () => {
+    // A device and a role are vouched by rlxd; the client the connection declared at hello is not.
+    expect(changeFrom({ by_role: "app", by_client: "rlx.app", by_device: "Desk PC" })).toBe("on Desk PC");
+    expect(changeFrom(ROUTING_ACTORS.terminal)).toBe("in the terminal · “rlx TUI”");
+    expect(changeFrom(ROUTING_ACTORS.cli)).toBe("in the terminal · “rlx CLI”");
+    // The manager agent writes through the CLI ("in the terminal"); its name is only a label.
+    expect(changeFrom(ROUTING_ACTORS.manager)).toBe("in the terminal · “manager agent”");
+    expect(changeFrom({ by_role: "agent", by_client: "scheduler" })).toBe("by an agent · “scheduler”");
+    expect(changedBy(ROUTING_ACTORS.manager)).toBe("Changed in the terminal · “manager agent”");
+    expect(changedBy({ by_role: "app", by_client: "rlx.app", by_device: "Desk PC" })).toBe("Changed on Desk PC");
+    // History names this app's own change "you"; another's by its vouched part.
+    expect(historyWho(SELF, SELF)).toBe("you");
+    expect(historyWho(ROUTING_ACTORS.manager, SELF)).toBe("in the terminal · “manager agent”");
   });
 });
 
 describe("(a) a change made elsewhere shows who made it, and Undo puts it back", () => {
   for (const [who, line] of [
-    ["manager", "Changed by your manager agent"],
-    ["terminal", "Changed by the terminal"],
-    ["cli", "Changed by the command line"],
+    ["manager", "Changed in the terminal · “manager agent”"],
+    ["terminal", "Changed in the terminal · “rlx TUI”"],
+    ["cli", "Changed in the terminal · “rlx CLI”"],
     ["device", "Changed on Desk PC"],
   ] as const) {
     it(`${who}: '${line}', and Undo restores the previous value over the version this device read`, async () => {
@@ -82,7 +88,7 @@ describe("(a) a change made elsewhere shows who made it, and Undo puts it back",
       expect(engine.changeRoutingElsewhere(who, SLACK, "slot-2")).toMatchObject({ ok: true });
       await vi.waitFor(() => expect(slackChoice(core)).toMatchObject({ account: "slot-2" }));
       const change = externalChangeFor(core.snapshot().routing.changes, SLACK, core.snapshot().routing.self)!;
-      expect(changedBy(change.by, core.snapshot().routing.self)).toBe(line);
+      expect(changedBy(change.by)).toBe(line);
       const set = vi.spyOn(engine.routing, "set");
       await expect(core.revertRoutingChange(change.version)).resolves.toBe("reverted");
       expect(set).toHaveBeenCalledWith("routing.connectors", { [SLACK]: { account: "slot-1", identity: "Team workspace" } }, change.version);
@@ -103,7 +109,7 @@ describe("(a) a change made elsewhere shows who made it, and Undo puts it back",
     engine.changeRoutingElsewhere("terminal", SLACK, "slot-3");
     await expect(core.revertRoutingChange(manager.version)).resolves.toBe("changed_again");
     expect(slackChoice(core)).toMatchObject({ account: "slot-3" });
-    expect(changedBy(externalChangeFor(core.snapshot().routing.changes, SLACK, core.snapshot().routing.self)!.by, core.snapshot().routing.self)).toBe("Changed by the terminal");
+    expect(changedBy(externalChangeFor(core.snapshot().routing.changes, SLACK, core.snapshot().routing.self)!.by)).toBe("Changed in the terminal · “rlx TUI”");
   });
 
   it("Remote may read but never write routing (role_not_allowed); routing never sends", async () => {
@@ -127,10 +133,10 @@ describe("(b) the routing history", () => {
     await vi.waitFor(() => expect(core.snapshot().routing.changes).toHaveLength(3));
     const [space, manager, mine] = core.snapshot().routing.changes;
     const accounts = core.snapshot().accounts.list;
-    expect(routingWho(space!.by, core.snapshot().routing.self)).toBe("the terminal");
+    expect(historyWho(space!.by, core.snapshot().routing.self)).toBe("in the terminal · “rlx TUI”");
     expect(changeLines(space!, accounts)).toEqual(["Space acme: no choice → slot 1"]);
     expect(changeLines(manager!, accounts)).toEqual(["Slack: Team workspace (slot 1) → Team workspace (slot 2)"]);
-    expect(routingWho(mine!.by, core.snapshot().routing.self)).toBe("you");
+    expect(historyWho(mine!.by, core.snapshot().routing.self)).toBe("you");
     expect(changeLines(mine!, accounts)).toEqual(["Slack: ask each time → Team workspace (slot 1)"]);
     // An older entry reverts its own entry only: the space choice made since stays.
     await expect(core.revertRoutingChange(manager!.version)).resolves.toBe("reverted");
@@ -342,11 +348,10 @@ describe("who chose a saved preference, a space's change, and the history's reve
   const accounts = mockAccounts("measured", 0, 0);
   const preference = { account: "slot-2", identity: "Team workspace" };
 
-  it("the saved line says who chose it: you, or your manager agent; another surface's choice reads plainly", () => {
-    expect(savedLine(SLACK, preference, accounts)).toBe("For Slack, you chose Team workspace (slot 2).");
-    expect(savedLine(SLACK, preference, accounts, "your manager agent")).toBe("For Slack, your manager agent chose Team workspace (slot 2).");
-    expect(savedLine(SLACK, preference, accounts, "the terminal")).toBe("For Slack: Team workspace (slot 2).");
-    expect(savedLine(SLACK, preference, accounts, "Desk PC")).toBe("For Slack: Team workspace (slot 2).");
+  it("the saved line names the choice, never who chose it (a self-declared client is not a verified identity)", () => {
+    // Whoever last set it — this person, their manager agent, the terminal, another device — the
+    // line reads the same: it never asserts a chooser. The "Changed …" line below says who changed it.
+    expect(savedLine(SLACK, preference, accounts)).toBe("For Slack: Team workspace (slot 2).");
   });
 
   it("a space's change made elsewhere is one line with who, and Undo puts it back", async () => {
@@ -355,10 +360,10 @@ describe("who chose a saved preference, a space's change, and the history's reve
     engine.changeSpaceElsewhere("manager", "acme", "slot-1");
     await vi.waitFor(() => expect(core.snapshot().routing.spaces).toMatchObject({ acme: { account: "slot-1" } }));
     const change = externalSpacesChange(core.snapshot().routing.changes, core.snapshot().routing.self)!;
-    expect(spacesChangedBy(change, core.snapshot().routing.self)).toBe("Space acme changed by your manager agent");
+    expect(spacesChangedBy(change)).toBe("Space acme changed in the terminal · “manager agent”");
     engine.changeSpaceElsewhere("device", "beta", "slot-2");
     await vi.waitFor(() => expect(core.snapshot().routing.spaces).toHaveProperty("beta"));
-    expect(spacesChangedBy(externalSpacesChange(core.snapshot().routing.changes, core.snapshot().routing.self)!, core.snapshot().routing.self)).toBe("Space beta changed on Desk PC");
+    expect(spacesChangedBy(externalSpacesChange(core.snapshot().routing.changes, core.snapshot().routing.self)!)).toBe("Space beta changed on Desk PC");
     await expect(core.revertRoutingChange(externalSpacesChange(core.snapshot().routing.changes, core.snapshot().routing.self)!.version)).resolves.toBe("reverted");
     expect(core.snapshot().routing.spaces).toEqual({ acme: { account: "slot-1" } });
     // Undone by this app: no line until another surface changes a space again.
@@ -410,17 +415,17 @@ describe("in the app", () => {
     fireEvent.click(within(picker).getByRole("button", { name: "More for Using account" }));
     fireEvent.click(within(picker).getByRole("menuitem", { name: "The manager agent changes Slack's account (demo)" }));
     const line = await within(picker).findByTestId("routing-changed");
-    expect(line.textContent).toBe("Changed by your manager agent · just now · Undo");
-    // The manager agent chose it, not this person: the saved line says so.
-    expect(within(picker).getByText(/For Slack, your manager agent chose Team workspace \(slot 2\)\./)).toBeTruthy();
-    expect(within(picker).queryByText(/you chose/)).toBeNull();
+    expect(line.textContent).toBe("Changed in the terminal · “manager agent” · just now · Undo");
+    // The saved line names the choice, never the chooser (the self-declared client isn't an identity).
+    expect(within(picker).getByText(/For Slack: Team workspace \(slot 2\)\./)).toBeTruthy();
+    expect(within(picker).queryByText(/chose/)).toBeNull();
 
     fireEvent.click(within(picker).getByRole("button", { name: "More for Using account" }));
     fireEvent.click(within(picker).getByRole("menuitem", { name: "Routing history" }));
     const dialog = await screen.findByRole("dialog", { name: "Routing history" });
     const entries = within(dialog).getAllByTestId("routing-history-entry");
     expect(entries).toHaveLength(1);
-    expect(entries[0]!.textContent).toMatch(/^Your manager agent · just now/);
+    expect(entries[0]!.textContent).toMatch(/^In the terminal · “manager agent” · just now/);
     expect(entries[0]!.textContent).toContain("Slack: ask each time → Team workspace (slot 2)");
     fireEvent.click(within(entries[0]!).getByRole("button", { name: "Revert: Slack: ask each time → Team workspace (slot 2)" }));
     await waitFor(() => expect(services.core.snapshot().settings.connectorAccounts[SLACK]).toBeUndefined());
@@ -438,7 +443,7 @@ describe("in the app", () => {
     services.engine.changeRoutingElsewhere("terminal", SLACK, "slot-3");
     fireEvent.click(within(line).getByRole("button", { name: "Undo the change to Slack" }));
     expect(await screen.findByText("It changed again, so nothing was put back. This shows the latest.", { selector: ".toast span" })).toBeTruthy();
-    await waitFor(() => expect(within(picker).getByTestId("routing-changed").textContent).toMatch(/^Changed by the terminal/));
+    await waitFor(() => expect(within(picker).getByTestId("routing-changed").textContent).toMatch(/^Changed in the terminal · “rlx TUI”/));
     expect(services.core.snapshot().settings.connectorAccounts[SLACK]).toMatchObject({ account: "slot-3" });
   });
 
@@ -472,7 +477,7 @@ describe("in the app", () => {
     fireEvent.click(within(picker).getByRole("button", { name: "More for Using account" }));
     fireEvent.click(within(picker).getByRole("menuitem", { name: "The manager agent sets space acme's account (demo)" }));
     const line = await within(picker).findByTestId("routing-spaces-changed");
-    expect(line.textContent).toBe("Space acme changed by your manager agent · just now · Undo");
+    expect(line.textContent).toBe("Space acme changed in the terminal · “manager agent” · just now · Undo");
     fireEvent.click(within(line).getByRole("button", { name: "Undo the change to space acme" }));
     expect(await screen.findByText("Put back. Nothing was sent.", { selector: ".toast span" })).toBeTruthy();
     await waitFor(() => expect(services.core.snapshot().routing.spaces).toEqual({}));
@@ -493,7 +498,7 @@ describe("in the app", () => {
     fireEvent.click(within(older).getByRole("button", { name: /^Revert: Slack/ }));
     // Nothing yet: it asks first, naming the newer change.
     const ask = within(older).getByTestId("routing-history-ask");
-    expect(ask.textContent).toContain("Changed since by the terminal, just now. Reverting puts this back over that.");
+    expect(ask.textContent).toContain("Changed since in the terminal · “rlx TUI”, just now. Reverting puts this back over that.");
     fireEvent.click(within(ask).getByRole("button", { name: "Keep the newer one" }));
     expect(within(older).queryByTestId("routing-history-ask")).toBeNull();
     expect(services.core.snapshot().settings.connectorAccounts[SLACK]).toMatchObject({ account: "slot-3" });

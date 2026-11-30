@@ -418,14 +418,14 @@ describe("the copy says only what is true, whatever is read yet (UI test #5506)"
     const list = unreadOn13;
     // B: slot 3 reads another workspace now; the line still says what was chosen.
     expect(savedLine(SLACK, { account: "slot-3", identity: "Team workspace" }, withSlack(list, "slot-3", "connected", "Other workspace"))).toBe(
-      "For Slack, you chose Team workspace (slot 3).",
+      "For Slack: Team workspace (slot 3).",
     );
     // C: a workspace alone; no account was chosen.
-    expect(savedLine(SLACK, { identity: "Team workspace" }, list)).toBe("For Slack, you chose Team workspace.");
-    expect(savedLine(SLACK, { account: "slot-2" }, list)).toBe("For Slack, you chose slot 2.");
-    expect(savedLine(SLACK, { account: "slot-9", identity: "Team workspace" }, list)).toBe("For Slack, you chose Team workspace.");
-    expect(savedLine(SLACK, { account: "slot-9" }, list)).toBe("For Slack, you chose an account rlx no longer has.");
-    expect(savedLine(SLACK, { account: "slot-2" }, null)).toBe("For Slack, you chose an account.");
+    expect(savedLine(SLACK, { identity: "Team workspace" }, list)).toBe("For Slack: Team workspace.");
+    expect(savedLine(SLACK, { account: "slot-2" }, list)).toBe("For Slack: slot 2.");
+    expect(savedLine(SLACK, { account: "slot-9", identity: "Team workspace" }, list)).toBe("For Slack: Team workspace.");
+    expect(savedLine(SLACK, { account: "slot-9" }, list)).toBe("For Slack: an account rlx no longer has.");
+    expect(savedLine(SLACK, { account: "slot-2" }, null)).toBe("For Slack: an account.");
 
     // A1: the chosen account, unread, runs it.
     expect(autoLine(route(list, [SLACK], AUTO_ACCOUNT, team, NOW), [SLACK], team)).toBe("uses slot 3, as you chose");
@@ -433,7 +433,7 @@ describe("the copy says only what is true, whatever is read yet (UI test #5506)"
     const e7 = withSlack(withSlack(measured, "slot-2", "connected"), "slot-1", "connected", "Team workspace");
     const chosen2: ConnectorPreferences = { [SLACK]: { account: "slot-2", identity: "Team workspace" } };
     expect(autoLine(route(e7, [SLACK], AUTO_ACCOUNT, chosen2, NOW), [SLACK], chosen2)).toBe("uses slot 1, where Slack (Team workspace) is connected");
-    expect(savedLine(SLACK, chosen2[SLACK] as ConnectorPreferences[string], e7)).toBe("For Slack, you chose Team workspace (slot 2).");
+    expect(savedLine(SLACK, chosen2[SLACK] as ConnectorPreferences[string], e7)).toBe("For Slack: Team workspace (slot 2).");
     // A workspace chosen alone, found on slot 1.
     const onlyTeam: ConnectorPreferences = { [SLACK]: { identity: "Team workspace" } };
     expect(autoLine(route(e7, [SLACK], AUTO_ACCOUNT, onlyTeam, NOW), [SLACK], onlyTeam)).toBe("uses slot 1, where Slack (Team workspace) is connected");
