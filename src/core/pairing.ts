@@ -25,7 +25,8 @@ import type { GateConfirmWay, GatePending, GatePin, GateTrust } from "../engine/
 import type { PendingItem } from "./pending.ts";
 
 /** Why a request ended without pairing, or this device was unpaired. */
-export type PairFailure = "denied" | "expired" | "too_many_tries" | "not_the_requester" | "unpaired";
+/** `refused`: any other refusal (a wrong confirm, a request rlxd no longer knows): said neutrally, never "denied". */
+export type PairFailure = "denied" | "expired" | "too_many_tries" | "not_the_requester" | "unpaired" | "refused";
 
 /** This device's pairing, as the core follows it. */
 export type Pairing =
@@ -119,9 +120,12 @@ export function isConfirmed(pairing: Pairing | null): boolean {
   return pairing?.state === "paired";
 }
 
-/** The window is read-only: the pairing was read, and this device isn't paired. */
+/**
+ * The window is read-only: this device isn't paired, or its pairing hasn't been read yet (a first
+ * `hello` that failed). It says which: "Checking this device…" until the first read.
+ */
 export function isReadOnly(pairing: Pairing | null): boolean {
-  return pairing !== null && pairing.state !== "paired";
+  return pairing?.state !== "paired";
 }
 
 /** What the pairing view shows for a state. */
@@ -150,6 +154,7 @@ const FAILED: Record<PairFailure, { title: string; line: string }> = {
   too_many_tries: { title: "Too many wrong codes", line: "Nothing was paired." },
   not_the_requester: { title: "Not paired", line: "That request was made from another window." },
   unpaired: { title: "Not paired", line: "This device was unpaired." },
+  refused: { title: "Not paired", line: "Nothing was paired." },
 };
 
 export function pairingView(pairing: Pairing): PairingView {

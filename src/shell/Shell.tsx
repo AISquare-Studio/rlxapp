@@ -341,7 +341,7 @@ function AgentPanel() {
         <strong>{state.settings.agentName}</strong>
         {readOnly ? (
           <button type="button" className="agent-panel__status muted" data-testid="read-only-status" onClick={() => navigate({ name: "pairing" })}>
-            <span className="dot dot--warn" aria-hidden="true" /> Read-only until paired
+            <span className="dot dot--warn" aria-hidden="true" /> {state.pairing === null ? "Checking this device…" : "Read-only until paired"}
           </button>
         ) : (
           <span className="muted">

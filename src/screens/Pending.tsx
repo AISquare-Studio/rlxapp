@@ -64,15 +64,16 @@ export function Pending() {
               }),
           })),
         ),
-        // Pairing: a device asks, and outsiders decide its request: another paired device, the
-        // user at the host's CLI (`rlxd gate approve` with the code), and rlx's TUI (not_gate).
-        // None of them is this app: it never confirms its own pairing.
+        // Pairing: another device asks, and outsiders decide its request: another paired device,
+        // the user at the host's CLI (`rlxd gate approve` with the code), and rlx's TUI (not_gate).
+        // They act on another device's request only, never this device's own: nothing in the
+        // window confirms this device, even in the preview.
         { label: "A device asks to pair (demo)", onSelect: () => demo.requestPairingElsewhere() },
         ...PAIRING_DEMO.map(({ from, decision, label }) => ({
           label,
           onSelect: () =>
             void demo.decidePairing(from, decision).then((result) => {
-              if (!result) toast("No pairing request is waiting.", "info");
+              if (!result) toast("No other device is waiting to pair.", "info");
               else if (!result.ok && result.error === "not_gate") toast("The terminal was told to answer on a paired device. Nothing was paired.", "info");
             }),
         })),
@@ -80,11 +81,11 @@ export function Pending() {
           label: "Enter a wrong code at rlxd gate approve (demo)",
           onSelect: () => {
             const result = demo.enterPairingCode("0000-0000");
-            if (!result) toast("No pairing request is waiting.", "info");
+            if (!result) toast("No other device is waiting to pair.", "info");
             else if (!result.ok) toast(result.error === "wrong_code" ? `rlxd: wrong code, ${result.triesLeft ?? 0} tries left` : "rlxd: too many wrong codes. Nothing was paired.", "info");
           },
         },
-        { label: "Let the pairing request expire (demo)", onSelect: () => void (demo.expirePairing() || toast("No pairing request is waiting.", "info")) },
+        { label: "Let the pairing request expire (demo)", onSelect: () => void (demo.expirePairing() || toast("No other device is waiting to pair.", "info")) },
       ]
     : [];
 
@@ -152,7 +153,9 @@ function useAnswer(item: PendingItem, onDone?: () => void) {
   return (answer: PendingAnswer) => {
     void core.answerPending(item.id, answer).then(() => {
       const after = core.snapshot().pending.find((i) => i.id === item.id);
-      if (after?.status === "open" && after.note) toast(`Note passed to ${item.asker}. Nothing was sent.`, "info");
+      // rlxd refused this device's answer to a pairing request (it lost the gate role meanwhile): say so, quietly.
+      if (item.pairing && answer.kind === "choice" && after?.status === "open") toast("That answer wasn't taken: this device can't decide pairings right now. Nothing was paired.", "info");
+      else if (after?.status === "open" && after.note) toast(`Note passed to ${item.asker}. Nothing was sent.`, "info");
       else if (after && after.status !== "open" && after.status !== "assumed") toast(after.delivery ?? "Answered", "success");
       if (after?.status !== "open") onDone?.();
     });

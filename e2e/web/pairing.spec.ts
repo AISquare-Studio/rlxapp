@@ -1,11 +1,12 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { openShell } from "./helpers.ts";
+import { openShell, outside } from "./helpers.ts";
 
 // Pairing this device on an unsigned build (the 2026-11-30 decision, option C; rlx #57 part 3's
-// wire), in the browser preview. The confirm comes from outside the app: the preview's demo menus
-// play another paired device ("Desk PC"), the user entering the request's code at
-// `rlxd gate approve` in a terminal, and rlx's TUI. The pairing view never has a control that
-// confirms this device's own pairing.
+// wire), in the browser preview. The confirm comes from outside the app: these checks play
+// another paired device ("Desk PC"), the user entering the request's code at `rlxd gate approve`
+// in a terminal, and rlx's TUI, through the opt-in outside hook (helpers.ts `outside`). Nothing in
+// the window confirms this device's own pairing: not the pairing view, and not the demo menus,
+// which act on another device's request only.
 
 const CODE = /^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/;
 const nav = (page: Page) => page.getByRole("navigation", { name: "Navigation" });
@@ -82,16 +83,24 @@ test("(a) a first pairing waits for a confirm from outside: the view shows the c
   expect(await deviceLines(page)).toEqual(["Work laptop · unsigned (weaker)", "Desk PC · signed"]);
   await expect(page.getByTestId("device-list")).toContainText("Waiting for your confirm");
   await expect(page.getByRole("button", { name: /^More for (Work laptop|Desk PC)/ })).toHaveCount(0);
+
+  // Even the preview's demo menu can't confirm it: its outsiders act on another device's request.
+  for (const item of ["Approve pairing on another device (demo)", "Approve pairing with rlxd gate approve and its code (demo)"]) {
+    await pendingDemo(page, item);
+    await expect(page.getByText("No other device is waiting to pair.").first()).toBeVisible();
+  }
+  await page.getByTestId("read-only-status").click();
+  await expect(state(page)).toHaveAttribute("data-state", "pending");
 });
 
-for (const [way, item] of [
-  ["`rlxd gate approve` with the code", "Approve pairing with rlxd gate approve and its code (demo)"],
-  ["a paired device", "Approve pairing on another device (demo)"],
+for (const [way, from] of [
+  ["`rlxd gate approve` with the code", "host"],
+  ["a paired device", "device"],
 ] as const) {
   test(`(b) a confirm from ${way} pairs it, labelled 'unsigned (weaker)'`, async ({ page }) => {
     await openShell(page, { pairing: "new" });
     await expect(state(page)).toHaveAttribute("data-state", "pending", { timeout: 15_000 });
-    await pendingDemo(page, item);
+    expect(await outside(page).decide(from, "approve")).toEqual({ ok: true });
     await expect(page.getByTestId("read-only-status")).toHaveCount(0);
     expect(await deviceLines(page)).toEqual(["Work laptop · unsigned (weaker)", "Desk PC · signed"]);
     const mine = page.getByTestId("device-row").first();
@@ -122,10 +131,9 @@ test("(c) after an update it's unconfirmed and read-only, and re-pairs only thro
   await expect(page.getByLabel("Message Slack agent")).toBeDisabled();
 
   // A wrong code at the host's CLI costs a try and pairs nothing; a paired device's Approve re-pairs it.
-  await pendingDemo(page, "Enter a wrong code at rlxd gate approve (demo)");
-  await expect(page.getByText("rlxd: wrong code, 2 tries left")).toBeVisible();
+  expect(await outside(page).enterCode("0000-0000")).toEqual({ ok: false, error: "wrong_code", triesLeft: 2 });
   await expect(page.getByTestId("read-only-status")).toBeVisible();
-  await pendingMenu(page, "Approve pairing on another device (demo)");
+  expect(await outside(page).decide("device", "approve")).toEqual({ ok: true });
   await page.getByTestId("read-only-status").waitFor({ state: "detached" });
   expect(await deviceLines(page)).toEqual(["Work laptop · unsigned (weaker)", "Desk PC · signed"]);
   await page.getByRole("list", { name: "Agent channels" }).getByRole("button", { name: /^Slack agent/ }).click();
@@ -185,15 +193,15 @@ test("an expired request, or too many wrong codes, pairs nothing; asking again s
   await openShell(page, { pairing: "new" });
   await expect(page.getByTestId("pairing-code")).toHaveText(CODE, { timeout: 15_000 });
   const first = await page.getByTestId("pairing-code").textContent();
-  await pendingDemo(page, "Let the pairing request expire (demo)");
+  expect(await outside(page).expire()).toBe(true);
   await page.getByTestId("read-only-status").click();
   await expect(view(page).getByRole("heading", { name: "The request expired" })).toBeVisible();
   await expect(page.getByTestId("pairing-code")).toHaveCount(0);
   await view(page).getByRole("button", { name: "Ask to pair again" }).click();
   await expect(page.getByTestId("pairing-code")).toHaveText(CODE);
   expect(await page.getByTestId("pairing-code").textContent()).not.toBe(first);
-  for (let i = 0; i < 3; i += 1) await pendingDemo(page, "Enter a wrong code at rlxd gate approve (demo)");
-  await expect(page.getByText("rlxd: too many wrong codes. Nothing was paired.")).toBeVisible();
+  for (const left of [2, 1]) expect(await outside(page).enterCode("0000-0000")).toEqual({ ok: false, error: "wrong_code", triesLeft: left });
+  expect(await outside(page).enterCode("0000-0000")).toEqual({ ok: false, error: "too_many_tries" });
   await page.getByTestId("read-only-status").click();
   await expect(view(page).getByRole("heading", { name: "Too many wrong codes" })).toBeVisible();
 });

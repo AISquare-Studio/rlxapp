@@ -124,6 +124,9 @@ interface WidgetJob {
   held: boolean;
 }
 
+/** How soon a failed first read of this device's pairing is tried again. */
+const GATE_RETRY_MS = 5_000;
+
 export class FakeCore implements Core {
   private state: CoreSnapshot;
   private readonly engine: Engine;
@@ -165,6 +168,8 @@ export class FakeCore implements Core {
   /** hello reads, numbered like runs() reads. */
   private gateReadsIssued = 0;
   private gateReadsApplied = 0;
+  /** A retry of a failed first read of this device's pairing, while it is still unknown. */
+  private gateRetry: ReturnType<typeof setTimeout> | null = null;
   /** A `gate.pair` this core made is in flight. */
   private asking = false;
   /** The request this core waits on (`gate.pair_wait`); an older wait's answer is ignored. */
@@ -269,6 +274,7 @@ export class FakeCore implements Core {
     for (const timer of this.waits.values()) clearTimeout(timer);
     for (const job of this.jobs.values()) this.stopJob(job);
     for (const timer of this.countdowns.values()) clearTimeout(timer);
+    if (this.gateRetry !== null) clearTimeout(this.gateRetry);
     this.holds.clear();
     this.waits.clear();
     this.jobs.clear();
@@ -1242,6 +1248,12 @@ export class FakeCore implements Core {
     }
     const item = await this.itemFor(draft);
     if (!item) return;
+    // Checked again after that wait: the host is never told "Sent by Auto…" about a send this
+    // device, unpaired or updated meanwhile, won't make.
+    if (!isConfirmed(this.state.pairing)) {
+      this.holdBack(draftId);
+      return;
+    }
     const reason = by === "auto" ? "Sent by Auto after its 10-second hold" : "Sent under your standing approval";
     this.withdrawals.set(item.id, { by, reason });
     const confirmed = await this.engine.pending.dismiss(item.id, reason).catch(() => null);
@@ -1300,8 +1312,16 @@ export class FakeCore implements Core {
     return item.draftId ? this.state.drafts.some((d) => d.id === item.draftId) : item.draft !== undefined;
   }
 
-  /** Sends what an approval is about: the draft the gate holds, or a denied write's drafted content. */
+  /**
+   * Sends what an approval is about: the draft the gate holds, or a denied write's drafted content.
+   * The sink checks the pairing itself, right before the send: an unpair or an update can land
+   * while a claim or a withdrawal is in flight, and then nothing is sent.
+   */
   private deliver(item: PendingItem, by: ActivityItem["approvedBy"]): void {
+    if (!isConfirmed(this.state.pairing)) {
+      if (item.draftId) this.holdBack(item.draftId);
+      return;
+    }
     if (item.draftId) this.sendDraft(item.draftId, by);
     // A write rlxd denied while the app was away: the gate is back, and it sends the drafted content.
     else if (item.draft) this.set({ activity: [this.activityFor(item.id, item.draft, by), ...this.state.activity] });
@@ -1322,10 +1342,20 @@ export class FakeCore implements Core {
     };
   }
 
-  /** Sends a draft: it leaves the queue and enters the activity log with the sign-off. */
+  /** A send that won't happen now: Auto's hold ends, and the draft waits for the owner again. */
+  private holdBack(draftId: string): void {
+    this.clearHold(draftId);
+    if (this.state.drafts.find((d) => d.id === draftId)?.status === "held") this.patchDraft(draftId, { status: "pending" });
+  }
+
+  /** Sends a draft: it leaves the queue and enters the activity log with the sign-off. Never while this device is unconfirmed. */
   private sendDraft(id: string, approvedBy: ActivityItem["approvedBy"]): void {
     const draft = this.state.drafts.find((d) => d.id === id);
     if (!draft) return;
+    if (!isConfirmed(this.state.pairing)) {
+      this.holdBack(id);
+      return;
+    }
     this.clearHold(id);
     this.setDrafts(
       this.state.drafts.filter((d) => d.id !== id),
@@ -1520,8 +1550,15 @@ export class FakeCore implements Core {
     try {
       [hello, devices] = await Promise.all([this.engine.gate.hello(), this.engine.gate.devices()]);
     } catch (error: unknown) {
-      // The pairing stays as last read (null: unconfirmed): nothing sends on a guess.
+      // The pairing stays as last read (null: unconfirmed): nothing sends on a guess. While it
+      // has never been read, the window says it is checking, and the core tries again.
       console.error("gate hello failed", error);
+      if (this.state.pairing === null && !this.disposed && this.gateRetry === null) {
+        this.gateRetry = setTimeout(() => {
+          this.gateRetry = null;
+          void this.readGate();
+        }, GATE_RETRY_MS);
+      }
       return;
     }
     if (this.disposed || read < this.gateReadsApplied) return;
@@ -1550,7 +1587,9 @@ export class FakeCore implements Core {
     }
     if (reason === "signature_required") this.setPairing({ state: "signature_required" });
     else if (reason === "denied" || reason === "expired" || reason === "too_many_tries" || reason === "not_the_requester") this.setPairing({ state: "not_paired", reason });
-    else this.setPairing({ state: "not_paired", reason: "denied" });
+    // Anything else (self_confirm, wrong_code, a request rlxd lost, no reason at all) still fails
+    // closed, said neutrally: nothing was paired. Never "denied": nobody denied it.
+    else this.setPairing({ state: "not_paired", reason: "refused" });
   }
 
   async askToPair(): Promise<void> {

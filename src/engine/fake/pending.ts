@@ -136,6 +136,11 @@ export class FakePending implements PendingApi {
   }
 
   dismiss(id: string, reason?: string): Promise<PendingItem | null> {
+    // The gate withdrawing a send it makes under its rule speaks for the gate role: an app that
+    // lost it (unpaired, or updated since its pin) is refused, as rlxd would refuse it, and the
+    // item stays as it was. The person's Discard (no reason) works from any surface: it never sends.
+    const item = this.find(id);
+    if (reason !== undefined && item?.kind === "approval" && !this.isPairedApp(this.hooks.device)) return Promise.resolve(structuredClone(item));
     const result = this.dismissFrom(this.hooks.device, id, reason);
     return Promise.resolve(result.ok ? result.item : (result.item ?? null));
   }
@@ -143,6 +148,8 @@ export class FakePending implements PendingApi {
   carry(id: string): Promise<PendingCall> {
     const item = this.find(id);
     if (!item) return Promise.resolve({ ok: false, error: "not_found" });
+    // Only an app connection in the gate role claims a send (`not_gate` otherwise).
+    if (!this.isPairedApp(this.hooks.device)) return Promise.resolve({ ok: false, error: "not_gate", item: structuredClone(item) });
     if (item.carriedBy) return Promise.resolve({ ok: false, error: "already_carried", item: structuredClone(item) });
     const approved = item.kind === "approval" && item.status === "answered" && item.answer === APPROVE_CHOICE && this.isPairedApp(item.answeredDevice);
     if (!approved) return Promise.resolve({ ok: false, error: "not_approved", item: structuredClone(item) });

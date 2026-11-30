@@ -1,7 +1,10 @@
 /**
  * Demo controls: switches a fake engine offers the browser preview and the tests, so a person can
- * see states a real engine only reaches on its own. A real engine has none, and the UI hides
- * every demo affordance when they are absent.
+ * see states a real engine only reaches on its own. They are preview-only: a build on a real
+ * engine never passes `demo` to the window, and the UI hides every demo affordance when it is
+ * absent (src/screens/Pairing.test.tsx sweeps a window without it). Even in the preview, none of
+ * them confirms this device's own pairing: the outside world's part in that is PreviewOutside,
+ * which the window never gets.
  */
 
 import type { PendingCall } from "../core/pending.ts";
@@ -77,17 +80,34 @@ export interface DemoControls {
   /** Another app device asks to pair with this host: its request shows in Pending on the paired devices. */
   requestPairingElsewhere(): void;
   /**
-   * Decides the oldest open pairing request from outside the app it is about (never from that
-   * app). Resolves with rlxd's answer to that surface, or null when no request is open.
+   * Decides the oldest open pairing request of ANOTHER device ("New laptop"), from outside it.
+   * Never this device's own request: no control in the window confirms this device, even in the
+   * preview. Resolves with rlxd's answer to that surface, or null when no such request is open.
    */
   decidePairing(from: PairingDecider, decision: "approve" | "deny"): Promise<PairingOutcome | null>;
-  /** The user enters `code` at `rlxd gate approve` for the oldest open request: a wrong one costs a try. Null when none is open. */
+  /** The user enters `code` at `rlxd gate approve` for another device's oldest open request: a wrong one costs a try. Null when none is open. */
   enterPairingCode(code: string): PairingOutcome | null;
-  /** The oldest open pairing request expires; false when none is open. */
+  /** Another device's oldest open pairing request expires; false when none is open. */
   expirePairing(): boolean;
 
   /** The accounts' scenario now. */
   accountScenario(): AccountScenario;
   /** Switches the accounts to a scenario; their connectors' changes fire as a refresh would. */
   setAccountScenario(scenario: AccountScenario): void;
+}
+
+/**
+ * The outside world, acting on THIS device's own pairing request: another paired device, the user
+ * at `rlxd gate approve`, or rlx's TUI. The fake engine implements it for the tests and the
+ * browser checks. It is never part of the window's services (not on DemoControls), so nothing in
+ * the window can confirm this device; the browser checks reach it only through an opt-in hook
+ * (`rlxPreviewOutside`, src/main.tsx).
+ */
+export interface PreviewOutside {
+  /** Decides this device's own oldest open request from outside it; null when none is open. */
+  decideOwnPairing(from: PairingDecider, decision: "approve" | "deny"): Promise<PairingOutcome | null>;
+  /** The user enters `code` at `rlxd gate approve` for this device's own request; null when none is open. */
+  enterOwnPairingCode(code: string): PairingOutcome | null;
+  /** This device's own request expires; false when none is open. */
+  expireOwnPairing(): boolean;
 }

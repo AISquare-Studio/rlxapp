@@ -84,6 +84,13 @@ interface Request {
 
 const refused = (reason: Exclude<GateReason, "app_changed" | "wrong_code">): GateRefusal => ({ error: "not_gate", detail: { reason } });
 
+/**
+ * Whose request an outsider acts on: this app's own (`own`: the tests and the browser checks play
+ * the outside world through FakeEngine's `PreviewOutside`), or another device's (`other`: the
+ * window's demo menu, which never touches this app's own request).
+ */
+export type Whose = "own" | "other";
+
 export class FakeGate implements GateApi {
   /** rlxd's paired devices, with their pins. */
   private list: PairedDevice[];
@@ -249,10 +256,11 @@ export class FakeGate implements GateApi {
 
   /**
    * The user at the host's CLI: `rlxd gate approve <id>` in an interactive terminal, entering
-   * `code`, for the oldest open request. A wrong code costs a try; the last one fails the request.
+   * `code`, for the oldest open request: this app's own (`own`) or another device's (`other`). A
+   * wrong code costs a try; the last one fails the request.
    */
-  enterCode(code: string): PairingOutcome | null {
-    const request = this.oldestOpen();
+  enterCode(code: string, whose: Whose): PairingOutcome | null {
+    const request = this.oldestOpen(whose);
     if (!request) return null;
     if (code !== request.pending.code) {
       request.triesLeft -= 1;
@@ -264,27 +272,31 @@ export class FakeGate implements GateApi {
     return { ok: true };
   }
 
-  /** `rlxd gate deny <id>` for the oldest open request. */
-  denyAtHost(): PairingOutcome | null {
-    const request = this.oldestOpen();
+  /** `rlxd gate deny <id>` for the oldest open request: this app's own, or another device's. */
+  denyAtHost(whose: Whose): PairingOutcome | null {
+    const request = this.oldestOpen(whose);
     if (!request) return null;
     this.finish(request, "denied", "Denied with rlxd gate deny: nothing was paired");
     return { ok: true };
   }
 
-  /** The oldest open request expires. */
-  expire(): boolean {
-    const request = this.oldestOpen();
+  /** The oldest open request expires: this app's own, or another device's. */
+  expire(whose: Whose): boolean {
+    const request = this.oldestOpen(whose);
     if (request) this.finish(request, "expired", "Expired: nothing was paired");
     return Boolean(request);
   }
 
-  /** Decides the oldest open request from outside the app it is about. Null when none is open. */
-  async decide(from: PairingDecider, decision: "approve" | "deny"): Promise<PairingOutcome | null> {
-    const request = this.oldestOpen();
+  /**
+   * Decides the oldest open request from outside the app it is about: this app's own (`own`, for
+   * the tests and the browser checks, never a control in the window) or another device's
+   * (`other`, the window's demo menu). Null when none is open.
+   */
+  async decide(from: PairingDecider, decision: "approve" | "deny", whose: Whose): Promise<PairingOutcome | null> {
+    const request = this.oldestOpen(whose);
     const item = request ? this.itemFor(request.pending.requestId) : undefined;
     if (!request || !item) return null;
-    if (from === "host") return decision === "approve" ? this.enterCode(request.pending.code) : this.denyAtHost();
+    if (from === "host") return decision === "approve" ? this.enterCode(request.pending.code, whose) : this.denyAtHost(whose);
     const label = decision === "approve" ? PAIR_APPROVE : PAIR_DENY;
     // Another paired app device answers (gate.pair_answer); rlx's TUI isn't the gate: its
     // Approve gets not_gate, and its Deny is a dismissal, which pairs nothing.
@@ -330,8 +342,8 @@ export class FakeGate implements GateApi {
     this.list.sort((a, b) => (a.device === this.options.device ? -1 : b.device === this.options.device ? 1 : 0));
   }
 
-  private oldestOpen(): Request | undefined {
-    return [...this.requests.values()].find((r) => !r.outcome);
+  private oldestOpen(whose: Whose): Request | undefined {
+    return [...this.requests.values()].find((r) => !r.outcome && r.byApp === (whose === "own"));
   }
 
   private itemFor(requestId: string): PendingItem | undefined {

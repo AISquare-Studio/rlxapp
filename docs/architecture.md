@@ -497,7 +497,7 @@ An append-only, hash-chained `audit` table (`prev_hash` per row), shown in Activ
 1. The app says `hello` with its credential.
 2. Without one it calls `gate.pair`, which answers `pending {request_id, code, expires_at, device, trust, pin, re_pair, confirm: [device, host]}` for every `unsigned_user` approval.
 3. The app shows the code and the ways, then waits with `gate.pair_wait {request_id}` on the same connection.
-4. That resolves `paired`, or `not_gate` with a reason. `denied`, `expired`, `too_many_tries` and `not_the_requester` become calm "not paired" states, each with Ask again. `app_changed` re-pairs.
+4. That resolves `paired`, or `not_gate` with a reason. `denied`, `expired`, `too_many_tries` and `not_the_requester` become calm "not paired" states, each with its own words and Ask again. Any other refusal (`self_confirm`, `wrong_code`, a request rlxd no longer knows) still fails closed, as "Nothing was paired", never "denied". `app_changed` re-pairs.
 5. A signed rlxd answers an unsigned app `signature_required`.
 
 Four conditions bind the pin:
@@ -510,7 +510,10 @@ Four conditions bind the pin:
      - Each attempt has its own code: a new attempt voids the old one.
 
    rlxd's tray comes later. The app never draws a control that confirms its own pairing (`src/screens/Pairing.tsx`), and never lists its own request.
+   - **DemoControls are preview-only.** A build on a real engine never passes `demo` to the window, so it draws no demo affordance; `src/screens/Pairing.test.tsx` sweeps every control of a window without it, for a new and an updated device, and finds nothing that confirms it. Even in the preview, the demo menus' outsiders act on another device's request only. The outside world's part on this device's own request (`PreviewOutside`) is never in the window's services: the browser checks reach it through an opt-in hook (`rlxPreviewOutside`, `src/main.tsx`).
 2. **Any binary change re-pairs through the same confirm** (pinned installs). After an update, `hello` answers `app_changed` (`{device, pinned, now}`), so the old credential alone never moves the pin, and the app asks again (`re_pair: true`); devices paired before pins re-pair once. The app shows "rlx was updated · confirm it's still you" and stays read-only until confirmed: the core refuses every send, decision, claim, answer and message, and an Auto hold that ends meanwhile sends nothing.
+   - **The send sink checks too.** An unpair or an update can land while a withdrawal or a claim is in flight, so the core checks the pairing again right before it tells the host it withdraws a draft, and the sink itself (`deliver`, `sendDraft`) sends nothing unless this device is paired. The fake host refuses the gate's withdrawal and claim from an app that lost the gate role, as rlxd does (`not_gate`).
+   - Until the first `hello` answers, the window is read-only too and says "Checking this device…"; a first `hello` that fails is tried again.
 3. **Signed builds refuse the hash pin.** When rlxd's signer is set at build (the Team ID / Windows publisher constants), it requires the signature and answers an unsigned app `signature_required`, so the pin can't linger into public builds. The app says "This build pairs by its signature" and offers no hash path.
 4. **The label is "unsigned (weaker)" for a pinned `unsigned_user`, everywhere, and never dev mode.** That covers `rlxd gate devices`, Settings › Devices, the pairing state, the request on another device and the This-device line.
    - Settings › Devices shows one line per device: `<name> · signed`, `<name> · unsigned (weaker)`, `<name> · unsigned (protected install)` or `<name> · dev mode` (rlxd's `dev` trust).

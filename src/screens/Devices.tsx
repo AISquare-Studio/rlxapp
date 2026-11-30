@@ -104,7 +104,7 @@ function ThisDevice({ pairing, device, onUnpair }: { pairing: Pairing; device?: 
       : pairing.state === "signature_required"
         ? "This device · pairs by its signature"
         : pairing.state === "app_changed"
-          ? `${pairing.device} · updated`
+          ? `${deviceLine(pairing.device, "unsigned_user", pairing.pinned ?? pairing.now)} · updated`
           : "This device · not paired";
   const status = pairing.state === "pending" ? (pairing.request.rePair ? "Updated: waiting for your confirm" : "Waiting for your confirm") : null;
   return (

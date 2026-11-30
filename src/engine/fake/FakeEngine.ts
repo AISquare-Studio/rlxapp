@@ -4,7 +4,7 @@
  * rlx or a connector.
  */
 import { GMAIL as GMAIL_ID, GOOGLE_CALENDAR, GOOGLE_DRIVE, LINEAR, SLACK, connectorLabel, type ConnectorId } from "../../core/connectors.ts";
-import type { AccountScenario, ClaudeMock, DemoControls, InstallKind, PairingDecider, PairingOutcome, PairingScenario } from "../demo.ts";
+import type { AccountScenario, ClaudeMock, DemoControls, InstallKind, PairingDecider, PairingOutcome, PairingScenario, PreviewOutside } from "../demo.ts";
 import type {
   BoardTask,
   ClaudeAccount,
@@ -116,7 +116,7 @@ export const DEFAULT_HOST_SETTINGS: HostSettings = {
 
 const DAY_MS = 24 * 3_600_000;
 
-export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
+export class FakeEngine implements Engine, DeveloperEngine, DemoControls, PreviewOutside {
   private readonly records = new Map<RunId, RunRecord>();
   private readonly changeListeners = new Set<() => void>();
   private claude: ClaudeMock = "signed-in";
@@ -245,16 +245,31 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
     this.gate.requestElsewhere();
   }
 
+  // The window's demo menu acts on another device's request only, never this app's own.
   decidePairing(from: PairingDecider, decision: "approve" | "deny"): Promise<PairingOutcome | null> {
-    return this.gate.decide(from, decision);
+    return this.gate.decide(from, decision, "other");
   }
 
   enterPairingCode(code: string): PairingOutcome | null {
-    return this.gate.enterCode(code);
+    return this.gate.enterCode(code, "other");
   }
 
   expirePairing(): boolean {
-    return this.gate.expire();
+    return this.gate.expire("other");
+  }
+
+  // ---- PreviewOutside: the outside world, on this app's own request ------------------------------
+
+  decideOwnPairing(from: PairingDecider, decision: "approve" | "deny"): Promise<PairingOutcome | null> {
+    return this.gate.decide(from, decision, "own");
+  }
+
+  enterOwnPairingCode(code: string): PairingOutcome | null {
+    return this.gate.enterCode(code, "own");
+  }
+
+  expireOwnPairing(): boolean {
+    return this.gate.expire("own");
   }
 
   accountScenario(): AccountScenario {

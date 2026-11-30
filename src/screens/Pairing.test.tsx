@@ -1,8 +1,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App.tsx";
 import type { PairingScenario } from "../engine/demo.ts";
-import { attemptCode } from "../engine/fake/gate.ts";
+import { FakeGate, NEW_DEVICE, attemptCode } from "../engine/fake/gate.ts";
 import { browserPlatform } from "../platform/index.ts";
 import { DEFAULT_SETTINGS } from "../state/model.ts";
 import { fakeServices } from "../test/fakeServices.ts";
@@ -48,7 +48,7 @@ describe("the pairing view", () => {
     const { core, demo } = await openApp("new");
     await waitFor(() => expect(screen.getByTestId("pairing-body").dataset.state).toBe("pending"));
     await act(async () => {
-      await demo.decidePairing("device", "deny");
+      await demo.decideOwnPairing("device", "deny");
     });
     await waitFor(() => expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Not paired"));
     const region = screen.getByTestId("pairing-view");
@@ -91,6 +91,119 @@ describe("the pairing view", () => {
     expect(region.textContent).not.toMatch(/rlxd gate|code/);
     expect(screen.queryByTestId("pairing-ways")).toBeNull();
     expect(within(region).queryAllByRole("button")).toEqual([]);
+  });
+});
+
+describe("a window without DemoControls, as a build on a real engine has", () => {
+  /** Presses every enabled control in a region once, menus' items too as their menus open. */
+  async function pressEverything(region: () => HTMLElement | null): Promise<number> {
+    const pressed = new Set<HTMLElement>();
+    for (let round = 0; round < 6; round += 1) {
+      const where = region();
+      if (!where) break;
+      const next = controlsIn(where).filter((c) => !pressed.has(c) && !(c as HTMLButtonElement).disabled);
+      if (!next.length) break;
+      for (const control of next) {
+        pressed.add(control);
+        if (!document.contains(control)) continue;
+        fireEvent.click(control);
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 5));
+        });
+      }
+    }
+    return pressed.size;
+  }
+
+  for (const scenario of ["new", "updated"] as const) {
+    it(`(${scenario}) has nothing anywhere that confirms this device: every control pressed, it still waits, and no demo item renders`, async () => {
+      const services = fakeServices({ settings: { ...DEFAULT_SETTINGS, onboarded: true }, stepMs: 50, pairing: scenario });
+      const { demo: _demo, ...withoutDemo } = services;
+      render(<App platform={browserPlatform} {...withoutDemo} />);
+      const nav = await screen.findByRole("navigation", { name: "Navigation" });
+      await waitFor(() => expect(services.core.snapshot().pairing?.state).toBe("pending"));
+      const main = () => document.querySelector<HTMLElement>("main");
+
+      // The pairing view, Pending with its cards and ⋯, and Settings › Devices with its ⋯.
+      expect(await pressEverything(() => screen.queryByTestId("pairing-view"))).toBeGreaterThan(0);
+      fireEvent.click(within(nav).getByRole("button", { name: /^Pending on you/ }));
+      await screen.findByRole("heading", { name: "Waiting on you" });
+      expect(await pressEverything(main)).toBeGreaterThan(5);
+      fireEvent.click(within(nav).getByRole("button", { name: "Settings" }));
+      await screen.findByTestId("device-list");
+      expect(await pressEverything(() => document.getElementById("devices"))).toBeGreaterThan(0);
+
+      await new Promise((r) => setTimeout(r, 100));
+      expect(services.core.snapshot().pairing?.state).toBe("pending");
+      expect(services.engine.gate.names()).not.toContain("Work laptop");
+      expect(document.body.textContent).not.toMatch(/\(demo\)/);
+      expect(screen.queryByRole("button", { name: "More for Devices" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "More actions for Pending on you" })).toBeNull();
+    });
+  }
+});
+
+describe("Copy", () => {
+  const writeText = vi.fn<(text: string) => Promise<void>>(() => Promise.resolve());
+  beforeEach(() => {
+    writeText.mockClear();
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  });
+  afterEach(() => {
+    Reflect.deleteProperty(navigator, "clipboard");
+  });
+
+  it("writes the command, once, and never the code", async () => {
+    const { core } = await openApp("new");
+    await waitFor(() => expect(screen.getByTestId("pairing-body").dataset.state).toBe("pending"));
+    const pairing = core.snapshot().pairing;
+    const request = pairing?.state === "pending" ? pairing.request : null;
+    fireEvent.click(screen.getByRole("button", { name: "Copy the command" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect(writeText).toHaveBeenCalledWith(`rlxd gate approve ${request?.requestId ?? ""}`);
+    for (const [text] of writeText.mock.calls) expect(text).not.toContain(request?.code ?? "no code");
+  });
+});
+
+describe("the review's smaller points", () => {
+  it("an updated device's line keeps its trust label while it asks again", async () => {
+    const services = fakeServices({ settings: { ...DEFAULT_SETTINGS, onboarded: true }, stepMs: 50, pairing: "updated" });
+    // rlx hasn't answered the re-pair yet: the device stays in app_changed.
+    services.engine.gate.pair = () => new Promise(() => {});
+    render(<App platform={browserPlatform} {...services} />);
+    const nav = await screen.findByRole("navigation", { name: "Navigation" });
+    await waitFor(() => expect(services.core.snapshot().pairing?.state).toBe("app_changed"));
+    fireEvent.click(within(nav).getByRole("button", { name: "Settings" }));
+    await waitFor(() => expect(screen.getAllByTestId("device-line")[0]?.textContent).toBe("Work laptop · unsigned (weaker) · updated"));
+  });
+
+  it("says so, quietly, when rlx refuses this device's answer to another device's request", async () => {
+    const { engine, nav } = await openApp();
+    engine.requestPairingElsewhere();
+    fireEvent.click(within(nav).getByRole("button", { name: /^Pending on you/ }));
+    const card = await waitFor(() => {
+      const found = screen.getAllByTestId("pending-card").find((c) => c.textContent?.includes(`${NEW_DEVICE} wants to pair`));
+      if (!found) throw new Error("no request card yet");
+      return found;
+    });
+    // This device lost the gate role between the render and the click.
+    engine.gate.pairAnswer = () => Promise.resolve({ error: "not_gate" });
+    fireEvent.click(within(card).getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(screen.getByText("That answer wasn't taken: this device can't decide pairings right now. Nothing was paired.")).toBeTruthy());
+    expect(engine.gate.names()).not.toContain(NEW_DEVICE);
+  });
+
+  it("while rlx can't say whether this device is paired, the window is read-only and says it's checking", async () => {
+    // The core reads the pairing as it starts: hello fails from the first call.
+    const hello = vi.spyOn(FakeGate.prototype, "hello").mockRejectedValue(new Error("hello unavailable"));
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    const services = fakeServices({ settings: { ...DEFAULT_SETTINGS, onboarded: true }, stepMs: 50 });
+    render(<App platform={browserPlatform} {...services} />);
+    const status = await screen.findByTestId("read-only-status");
+    expect(status.textContent).toMatch(/Checking this device…/);
+    expect(services.core.snapshot().pairing).toBeNull();
+    hello.mockRestore();
+    quiet.mockRestore();
   });
 });
 
