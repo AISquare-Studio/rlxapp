@@ -299,13 +299,12 @@ for (const theme of ["dark", "light"] as const) {
   });
 }
 
-test("rlx #713 self_confirm: a copy of rlx on this computer asks; this device's Approve isn't taken and the card says the terminal is the way", async ({ page }) => {
+test("rlx #713 self_confirm: a copy of rlx on this computer asks; the card offers no Approve or Deny and says the terminal is the way", async ({ page }) => {
   await openShell(page);
   await pendingDemo(page, "A copy of rlx on this computer asks to pair (demo)");
   const card = page.getByTestId("pending-card").filter({ hasText: "Second copy wants to pair · unsigned (weaker)" });
   await expect(card).toBeVisible();
-  await card.getByRole("button", { name: "Approve", exact: true }).click();
-  // Its calm state: one quiet line with the way, no answers left, no toast, never "denied".
+  // Its calm state, at once (the app knows both pins): one quiet line with the way, no answers, no toast, never "denied".
   await expect(card.getByTestId("pairing-self-confirm")).toHaveText(
     /^This device runs the same rlx as Second copy, so it can't confirm it\. On this computer, run rlxd gate approve req-\d+ in a terminal and enter the code Second copy shows\.$/,
   );

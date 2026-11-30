@@ -1,6 +1,6 @@
 import { useId, useRef, useState, type FormEvent } from "react";
 import { connectorLabel } from "../core/connectors.ts";
-import { isReadOnly, requestWhy } from "../core/pairing.ts";
+import { isReadOnly, isSameCodeRequest, requestWhy } from "../core/pairing.ts";
 import {
   APPROVE_CHOICE,
   DISCARD_CHOICE,
@@ -271,7 +271,7 @@ function PendingCard({ item, now, onAnswered }: { item: PendingItem; now: number
           <p className="muted">{requestWhy(item.pairing.device, item.pairing.pin)}</p>
         </details>
       ) : null}
-      {item.pairing && state.selfConfirmRefused.includes(item.pairing.requestId) ? (
+      {item.pairing && (isSameCodeRequest(item, state.pairing) || state.selfConfirmRefused.includes(item.pairing.requestId)) ? (
         // rlx #713: on one host, a device pinned to the asker's own code can't answer it (the same
         // build could be the asker itself). The request stays open for the host's CLI.
         <p className="muted pending-card__self-confirm" data-testid="pairing-self-confirm">

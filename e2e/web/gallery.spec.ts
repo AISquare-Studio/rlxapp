@@ -546,7 +546,6 @@ for (const theme of ["dark", "light"] as const) {
     await page.getByRole("button", { name: "More actions for Pending on you" }).click();
     await page.getByRole("menuitem", { name: "A copy of rlx on this computer asks to pair (demo)" }).click();
     const card = page.getByTestId("pending-card").filter({ hasText: "Second copy wants to pair" });
-    await card.getByRole("button", { name: "Approve", exact: true }).click();
     await card.getByTestId("pairing-self-confirm").waitFor();
     await card.scrollIntoViewIfNeeded();
     await page.mouse.move(0, 0);

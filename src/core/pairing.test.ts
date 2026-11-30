@@ -9,7 +9,7 @@ import { DeviceStore } from "./device.ts";
 import { FakeCore } from "./fake/FakeCore.ts";
 import { HOLD_MS } from "./gate.ts";
 import { MemoryHostStore } from "./host.ts";
-import { confirmWays, deviceLine, isConfirmed, isReadOnly, pairingRequestText, pairingView, trustLabel, trustWhy, type Pairing } from "./pairing.ts";
+import { confirmWays, deviceLine, isConfirmed, isReadOnly, isSameCodeRequest, pairingRequestText, pairingView, trustLabel, trustWhy, type Pairing } from "./pairing.ts";
 import { APPROVE_CHOICE, PAIR_APPROVE, PAIR_DENY, canAssume, decidedLine, staleLine, type PendingCall, type PendingDevice } from "./pending.ts";
 
 // Pairing this device on an unsigned build (the 2026-11-30 decision, option C), on FakeCore over
@@ -563,6 +563,8 @@ describe("FakeCore: unsigned pairing, confirmed only from outside the app", () =
     const requestId = item.pairing?.requestId ?? "";
     expect(item.pairing?.pin).toEqual(binaryPin(1));
     expect(core.snapshot().selfConfirmRefused).toEqual([]);
+    // The app knows both pins, so its card offers nothing rlxd would refuse.
+    expect(isSameCodeRequest(item, pairing(core))).toBe(true);
 
     // Neither Approve nor Deny from this device is taken.
     await expect(engine.gate.pairAnswer(requestId, true)).resolves.toEqual({ error: "not_gate", detail: { reason: "self_confirm" } });
@@ -584,6 +586,7 @@ describe("FakeCore: unsigned pairing, confirmed only from outside the app", () =
     engine.requestPairingElsewhere();
     await vi.waitFor(() => expect(core.snapshot().pending.some((i) => i.pairing?.device === NEW_DEVICE && i.status === "open")).toBe(true));
     const other = core.snapshot().pending.find((i) => i.pairing?.device === NEW_DEVICE && i.status === "open")!;
+    expect(isSameCodeRequest(other, pairing(core))).toBe(false);
     await core.answerPending(other.id, { kind: "choice", label: PAIR_APPROVE });
     await vi.waitFor(() => expect(core.snapshot().devices.map((d) => d.device)).toContain(NEW_DEVICE));
     expect(core.snapshot().selfConfirmRefused).toEqual([requestId]);
