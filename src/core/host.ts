@@ -15,6 +15,11 @@ export interface HostData {
    * arrived (defaults, demo agents), and rc's data replaces it.
    */
   migratedFrom?: string;
+  /**
+   * Drafts whose claim under a rule came back `stale_approval`, by item id, with the rule: so the
+   * reason they wait ("Held over a day under Auto") survives a relaunch.
+   */
+  staleRules?: Record<string, "auto" | "standing">;
 }
 
 export interface HostStore {

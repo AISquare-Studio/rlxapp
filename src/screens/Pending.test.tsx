@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { App } from "../App.tsx";
+import { OTHER_DEVICE } from "../engine/fake/pending.ts";
 import { browserPlatform } from "../platform/index.ts";
 import { DEFAULT_SETTINGS } from "../state/model.ts";
 import { fakeServices } from "../test/fakeServices.ts";
@@ -53,6 +54,22 @@ function answeredRows(): HTMLElement[] {
 }
 
 describe("Pending on you", () => {
+  it("a Discard that lands after a rule's send is refused, and says it was already sent under that rule", async () => {
+    const { nav, core, engine } = await openApp();
+    await openPending(nav);
+    const item = core.snapshot().pending.find((i) => i.draftId === "d-seed-1")!;
+    const draftCard = cardOf(item.title);
+    // Desk PC's Auto claims and sends it at the host before this window has redrawn.
+    expect(engine.pending.carryFrom(OTHER_DEVICE, item.id, { rule: "auto" })).toMatchObject({ ok: true });
+    fireEvent.click(within(draftCard).getByRole("button", { name: "Discard" }));
+    expect(await screen.findByText("Already sent under Auto: a Discard can't recall it.", { selector: ".toast span" })).toBeTruthy();
+    // Never filed as discarded: it waits in "Sent for you" for the person's OK.
+    const sent = await screen.findByTestId("pending-sent");
+    expect(within(sent).getByTestId("sent-line").textContent).toMatch(/^Sent by Auto/);
+    expect(screen.queryByText(/Discarded: nothing was sent/)).toBeNull();
+    expect(await engine.pending.show(item.id)).toMatchObject({ status: "open", carriedBy: { rule: "auto" } });
+  });
+
   it("counts open items on the rail, and an answer by button or free text leaves Open with its delivery shown", async () => {
     const { nav } = await openApp();
     expect(pendingLink(nav).getAttribute("aria-label")).toMatch(/^Pending on you, 7 open/);

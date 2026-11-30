@@ -2021,6 +2021,11 @@ input[type="color"] {
   font-size: var(--rlx-text-sm);
 }
 
+/* Why a draft's rule can't send it any more: one quiet line under its buttons. */
+.draft__held-over {
+  margin: var(--rlx-space-2) 0 0;
+}
+
 .card-msg.is-sent,
 .card-msg.is-done {
   background: transparent;

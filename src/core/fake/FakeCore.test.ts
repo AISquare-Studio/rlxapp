@@ -1067,6 +1067,71 @@ describe("FakeCore: only a paired app device approves a send", () => {
     expect(core.snapshot().activity.find((a) => a.id === "act-d-seed-1")?.approvedBy).toBe("owner");
   });
 
+  it("(c) ages a send under a rule by the host's own clock: an app clock 10 h fast still finds a draft the host listed 30 h ago stale", async () => {
+    let host = Date.now();
+    const engine = new FakeEngine({ stepMs: 5, now: () => host });
+    // The app's clock runs 10 h ahead of the host's: the draft it makes says so.
+    const { core } = make({ engine, now: () => host + 10 * 60 * 60_000, settings: { sendModes: { [SLACK]: "preapproved" } } });
+    const id = await core.createDraft({ origin: "widget", connector: SLACK, destination: "#dev", body: "CI is green.", context: "" });
+    await vi.waitFor(() => expect(itemOf(core, id)?.status).toBe("open"));
+    // The host listed it at its own time, whatever the app's draft said.
+    expect(itemOf(core, id)?.createdAt).toBe(host);
+    host += 30 * 60 * 60_000;
+    // By the app's clock it is 20 h old; by the host's, 30 h. The host's decides: stale.
+    await expect(core.send(id)).resolves.toBe("stale");
+    expect(sends(core, id)).toBe(0);
+    expect(itemOf(core, id)).toMatchObject({ status: "open", staleRule: "standing" });
+    expect(itemOf(core, id)?.carriedBy).toBeUndefined();
+  });
+
+  it("(c) the reason a draft waits survives a relaunch, and Send says so at once instead of holding it again", async () => {
+    vi.useFakeTimers();
+    const engine = new FakeEngine({ stepMs: 5 });
+    const host = new MemoryHostStore();
+    const storage = new MemoryStorage();
+    const first = make({ engine, host, storage, settings: { sendModes: { [SLACK]: "auto" } } });
+    await vi.waitFor(() => expect(itemOf(first.core, "d-seed-1")?.status).toBe("open"));
+    engine.advancePendingClock(DAY + 60_000);
+    await expect(first.core.send("d-seed-1")).resolves.toBe("held");
+    await vi.advanceTimersByTimeAsync(HOLD_MS);
+    await vi.waitFor(() => expect(itemOf(first.core, "d-seed-1")?.staleRule).toBe("auto"));
+    const id = itemOf(first.core, "d-seed-1")!.id;
+    expect(host.load()?.staleRules).toEqual({ [id]: "auto" });
+    // Pressing Send again doesn't hold it for another 10 seconds: it is stale, at once.
+    const carry = vi.spyOn(engine.pending, "carry");
+    await expect(first.core.send("d-seed-1")).resolves.toBe("stale");
+    expect(carry).not.toHaveBeenCalled();
+    first.core.dispose();
+
+    const second = make({ engine, host, storage, settings: { sendModes: { [SLACK]: "auto" } } });
+    await vi.waitFor(() => expect(itemOf(second.core, "d-seed-1")?.staleRule).toBe("auto"));
+    expect(staleLine(itemOf(second.core, "d-seed-1")!, () => "")).toBe("Held over a day under Auto · confirm to send now");
+    // Once the person decides it, the note goes, here and in the host's data.
+    await second.core.answerPending(id, { kind: "choice", label: APPROVE_CHOICE });
+    await vi.waitFor(() => expect(sends(second.core, "d-seed-1")).toBe(1));
+    expect(host.load()?.staleRules).toBeUndefined();
+  });
+
+  it("(b) a Discard after a rule's send is refused, here and from the terminal: never 'Discarded: nothing was sent'", async () => {
+    vi.useFakeTimers();
+    const { core, engine } = make({ settings: { sendModes: { [SLACK]: "auto" } } });
+    await vi.waitFor(() => expect(itemOf(core, "d-seed-1")?.status).toBe("open"));
+    const id = itemOf(core, "d-seed-1")!.id;
+    await core.send("d-seed-1");
+    await vi.advanceTimersByTimeAsync(HOLD_MS);
+    await vi.waitFor(() => expect(sends(core, "d-seed-1")).toBe(1));
+    // The terminal, and another device, discard it after the send: refused.
+    expect(engine.pending.dismissFrom(SURFACES[0]!, id)).toMatchObject({ ok: false, error: "already_carried" });
+    expect(await engine.pending.answerFrom(OTHER_DEVICE, id, discard)).toMatchObject({ ok: false, error: "already_carried" });
+    // This device's Discard, from a card it rendered before the send landed: refused too.
+    await core.answerPending(id, discard);
+    const item = byIdOf(core, id)!;
+    expect(item).toMatchObject({ status: "open", sourceResolved: { how: "gate_decided" }, carriedBy: { rule: "auto" }, delivery: "Sent by Auto" });
+    expect(item.dismissedBy).toBeUndefined();
+    expect(decidedLine(item, core.snapshot().gateDevices) ?? "").not.toMatch(/Discarded|nothing was sent/);
+    expect(sends(core, "d-seed-1")).toBe(1);
+  });
+
   it("(c) fails closed on a host clock that reads earlier than the approval", async () => {
     const clock = Date.now();
     const engine = new FakeEngine({ stepMs: 5, now: () => clock, pending: approvedAgo(clock, -60_000) });

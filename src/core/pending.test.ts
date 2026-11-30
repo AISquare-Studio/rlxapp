@@ -436,13 +436,72 @@ describe("who decides a send (rlx #691 6.3)", () => {
     expect(await pending.carry("pnd-seed-absent-write", { rule: "auto" })).toMatchObject({ ok: false, error: "not_approved" });
     // A standing approval's claim says so.
     expect(await pending.carry(other.id, { rule: "standing" })).toMatchObject({ ok: true, item: { carriedBy: { rule: "standing" }, delivery: "Sent under your standing approval" } });
-    // It isn't a decision any more: an Approve or Discard gets already_answered. A later Discard
-    // only closes the item: the send already went, and the claim stays on it.
-    expect(await pending.answerFrom(OTHER_DEVICE, held.id, discard)).toMatchObject({ ok: false, error: "already_answered" });
-    expect(pending.dismissFrom(OTHER_DEVICE, held.id)).toMatchObject({ ok: true, item: { status: "dismissed", carriedBy: { device: "Work laptop", rule: "auto" } } });
+    // It isn't a decision any more: an Approve or a Discard gets already_carried. The send went,
+    // and a Discard can't recall it: nothing records it as "nothing was sent".
+    expect(await pending.answerFrom(OTHER_DEVICE, held.id, discard)).toMatchObject({ ok: false, error: "already_carried" });
+    expect(pending.dismissFrom(OTHER_DEVICE, held.id)).toMatchObject({ ok: false, error: "already_carried", item: { status: "open", carriedBy: { device: "Work laptop", rule: "auto" } } });
     // The person confirms what the rule sent: answered "elsewhere", and nothing more is sent.
     expect(await pending.confirm(other.id)).toMatchObject({ status: "answered", answeredBy: "elsewhere", confirmed: true, carriedBy: { rule: "standing" } });
     expect(await pending.confirm("pnd-seed-board")).toMatchObject({ status: "open" });
+  });
+
+  it("refuses a Discard after a rule's send, from the terminal and from another app device: already_carried, never 'nothing was sent'", async () => {
+    const { pending, tick } = store();
+    const held = await heldDraft(pending, "d1");
+    tick(5);
+    expect(await pending.carry(held.id, { rule: "auto" })).toMatchObject({ ok: true });
+    const before = await pending.show(held.id);
+    // The terminal's Discard is a dismissal; another device's is an answer, or a dismissal too.
+    for (const call of [() => pending.dismissFrom(TUI, held.id), () => pending.dismissFrom(OTHER_DEVICE, held.id), () => pending.answerFrom(OTHER_DEVICE, held.id, discard)]) {
+      expect(await call()).toMatchObject({ ok: false, error: "already_carried", item: { status: "open", carriedBy: { rule: "auto" }, delivery: "Sent by Auto" } });
+    }
+    // The person's own app, too, as `dismiss`.
+    expect(await pending.dismiss(held.id)).toMatchObject({ status: "open", delivery: "Sent by Auto" });
+    const after = await pending.show(held.id);
+    expect(after).toEqual(before);
+    for (const field of ["dismissedBy", "answeredBy", "answeredDevice"]) expect(after).not.toHaveProperty(field);
+    // A person's approved send, once claimed, can't be discarded either.
+    const approved = await pending.add({ ...fresh({ key: "absent:x", kind: "approval", topic: "sending" }), suggested: [{ label: APPROVE_CHOICE }, { label: DISCARD_CHOICE }] });
+    await pending.answerFrom(OTHER_DEVICE, approved.id, approve);
+    expect(await pending.carry(approved.id)).toMatchObject({ ok: true });
+    expect(pending.dismissFrom(TUI, approved.id)).toMatchObject({ ok: false, error: "already_carried" });
+  });
+
+  it("stamps an item's createdAt with the host's own clock, never the source's", async () => {
+    const { pending, tick } = store();
+    tick(5_000);
+    // A source whose clock runs 10 h fast, or one that says it is very old: the host's time wins.
+    const fast = await pending.add(fresh({ key: "fast", createdAt: 5_000 + 10 * HOUR }));
+    const old = await heldDraft(pending, "d-old");
+    expect(fast.createdAt).toBe(5_000);
+    expect(old.createdAt).toBe(5_000);
+    expect((await pending.show(fast.id))?.createdAt).toBe(5_000);
+  });
+
+  it("takes the claiming device's report that its send never went: the item reopens 'Not sent', and the next claim is fresh", async () => {
+    const { pending, tick } = store();
+    const held = await heldDraft(pending, "d1");
+    tick(5);
+    expect(await pending.carry(held.id, { rule: "auto" })).toMatchObject({ ok: true });
+    // Only the device that holds the claim reports it.
+    expect(pending.carryFailedFrom(OTHER_DEVICE, held.id, "not_confirmed")).toMatchObject({ ok: false, error: "already_carried" });
+    expect(pending.carryFailedFrom(TUI, held.id, "not_confirmed")).toMatchObject({ ok: false, error: "already_carried" });
+    const reported = await pending.carryFailed(held.id, "not_confirmed");
+    expect(reported).toMatchObject({ ok: true, item: { status: "open", delivery: "Not sent: this device isn't confirmed", reopened: { reason: "not_sent", previous: { rule: "auto" } } } });
+    for (const field of ["carriedBy", "sourceResolved", "answer", "answeredBy"]) expect(reported.item).not.toHaveProperty(field);
+    // It waits for a fresh decision, and is claimed once from here.
+    expect(await pending.carry(held.id, { rule: "auto" })).toMatchObject({ ok: true, item: { carriedBy: { device: "Work laptop", rule: "auto" } } });
+    expect(await pending.carry(held.id, { rule: "auto" })).toMatchObject({ ok: false, error: "already_carried" });
+    // A person's approval: reopened with the approval kept as previous; nothing to report without a claim.
+    const approved = await pending.add({ ...fresh({ key: "absent:y", kind: "approval", topic: "sending" }), suggested: [{ label: APPROVE_CHOICE }, { label: DISCARD_CHOICE }] });
+    expect(await pending.carryFailed(approved.id, "not_confirmed")).toMatchObject({ ok: false, error: "not_approved" });
+    await pending.answerFrom(OTHER_DEVICE, approved.id, approve);
+    await pending.carry(approved.id);
+    expect(await pending.carryFailed(approved.id, "not_confirmed")).toMatchObject({
+      ok: true,
+      item: { status: "open", reopened: { reason: "not_sent", previous: { answeredDevice: OTHER_DEVICE } } },
+    });
+    expect(await pending.carry(approved.id)).toMatchObject({ ok: false, error: "not_approved" });
   });
 
   it("lets a Discard that landed first win over a rule's claim: not_open, and nothing is claimed", async () => {

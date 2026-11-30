@@ -36,7 +36,7 @@ import { CUSTOM_HTML_DEFAULT, customHtmlOn, customHtmlStatus } from "../customHt
 import { pickDevice, type DeviceStore } from "../device.ts";
 import { isConfirmed, isOwnPairingRequest, pairingDevice, type Pairing } from "../pairing.ts";
 import { HOLD_MS, sendCheck, type SendResult } from "../gate.ts";
-import { DEFAULT_APP_SETTINGS, MemoryHostStore, pickHost, type HostStore } from "../host.ts";
+import { DEFAULT_APP_SETTINGS, MemoryHostStore, pickHost, type HostData, type HostStore } from "../host.ts";
 import { newRunId, nextId } from "../ids.ts";
 import {
   APPROVE_CHOICE,
@@ -144,7 +144,15 @@ export class FakeCore implements Core {
    * Drafts whose claim under a rule (Auto, a standing approval) came back `stale_approval`, by
    * item id: they wait for the person's Send now. This app's own note; the host's item is unchanged.
    */
-  private readonly staleRules = new Map<string, CarryRule>();
+  private readonly staleRules: Map<string, CarryRule>;
+  /**
+   * Items this device claimed whose send its sink then refused (it wasn't confirmed), until the
+   * host has taken the report (`pending.carry {id, failed}`). Their drafts stay: never dropped as
+   * "carried" by this device's own claim, and the report is tried again on the next read.
+   */
+  private readonly unsent = new Set<string>();
+  /** Reports of a claim that didn't send, in flight: one at a time per item. */
+  private readonly reporting = new Set<string>();
   /** Auto's holds, by draft id, so Undo can stop one. */
   private readonly holds = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly jobs = new Map<string, WidgetJob>();
@@ -186,6 +194,8 @@ export class FakeCore implements Core {
     this.now = options.now ?? Date.now;
     const stored = this.host.load();
     this.migratedFrom = stored?.migratedFrom;
+    // Kept with the host's data, so a relaunch still says why a draft waits.
+    this.staleRules = new Map(Object.entries(stored?.staleRules ?? {}).filter((e): e is [string, CarryRule] => e[1] === "auto" || e[1] === "standing"));
     const now = this.now();
     const agents = options.agents ?? (stored?.agents.length ? stored.agents : seedAgents(now));
     const hostSettings = { ...DEFAULT_APP_SETTINGS, ...stored?.settings, ...pickHost(options.settings ?? {}) };
@@ -261,7 +271,8 @@ export class FakeCore implements Core {
 
   /** The host keeps its app settings and the agent definitions (rlxd's settings API). */
   private saveHost(): void {
-    const data = { settings: pickHost(this.state.settings), agents: this.state.agents };
+    const data: HostData = { settings: pickHost(this.state.settings), agents: this.state.agents };
+    if (this.staleRules?.size) data.staleRules = Object.fromEntries(this.staleRules);
     this.host.save(this.migratedFrom ? { ...data, migratedFrom: this.migratedFrom } : data);
   }
 
@@ -1183,6 +1194,10 @@ export class FakeCore implements Core {
       await this.decide(id, APPROVE_CHOICE);
       return this.sent(id) ? "sent" : "refused";
     }
+    // Its rule already found it over a day old: a rule never sends it now (it only gets older by
+    // the host's clock), so it says so at once instead of holding it again. The person's Send now
+    // in Pending sends it.
+    if ((mode === "auto" || (mode === "preapproved" && covered)) && this.state.pending.some((i) => i.draftId === id && i.status === "open" && i.staleRule)) return "stale";
     if (mode === "auto") {
       this.patchDraft(id, { status: "held" });
       this.holds.set(
@@ -1273,13 +1288,18 @@ export class FakeCore implements Core {
       return null;
     });
     if (claim?.ok) {
-      this.sendDraft(draftId, rule === "auto" ? "auto" : "standing approval");
+      // The sink re-checks the pairing: if an unpair or an update landed mid-claim, nothing went,
+      // and the host hears so (never "Sent").
+      if (!this.sendDraft(draftId, rule === "auto" ? "auto" : "standing approval")) await this.reportNotSent(item.id);
     } else if (claim?.error === "already_carried") {
-      this.dropDraft(draftId);
+      // Claimed elsewhere, or earlier here: it went once. Not if this device's own claim is one
+      // its sink refused: that draft waits, and the host is told again.
+      if (this.unsent.has(item.id)) await this.reportNotSent(item.id);
+      else this.dropDraft(draftId);
     } else {
       // Not claimed: whatever comes next (the person's Send now, another decision) is new.
       this.executed.delete(item.id);
-      if (claim?.error === "stale_approval") this.staleRules.set(item.id, rule);
+      if (claim?.error === "stale_approval") this.setStaleRule(item.id, rule);
       else if (claim?.item) await this.executeGate(claim.item);
     }
     // Nothing was claimed here (the host refused, or didn't answer): a draft still held waits, unsent.
@@ -1318,7 +1338,9 @@ export class FakeCore implements Core {
       console.error("pending.carry() failed", error);
       return null;
     });
-    if (claim?.ok) this.deliver(item, "owner");
+    if (claim?.ok) {
+      if (!this.deliver(item, "owner")) await this.reportNotSent(item.id);
+    } else if (claim?.error === "already_carried" && this.unsent.has(item.id)) await this.reportNotSent(item.id);
     else if (claim?.error === "already_carried" && item.draftId) this.dropDraft(item.draftId);
     // The host didn't answer: the next read tries the claim again (it is still once, at the host).
     // A stale approval came back open: the person's fresh Approve is a new decision to carry out.
@@ -1338,14 +1360,47 @@ export class FakeCore implements Core {
    * The sink checks the pairing itself, right before the send: an unpair or an update can land
    * while a claim or a withdrawal is in flight, and then nothing is sent.
    */
-  private deliver(item: PendingItem, by: ActivityItem["approvedBy"]): void {
+  private deliver(item: PendingItem, by: ActivityItem["approvedBy"]): boolean {
     if (!isConfirmed(this.state.pairing)) {
       if (item.draftId) this.holdBack(item.draftId);
-      return;
+      return false;
     }
-    if (item.draftId) this.sendDraft(item.draftId, by);
+    if (item.draftId) return this.sendDraft(item.draftId, by);
     // A write rlxd denied while the app was away: the gate is back, and it sends the drafted content.
-    else if (item.draft) this.set({ activity: [this.activityFor(item.id, item.draft, by), ...this.state.activity] });
+    if (!item.draft) return false;
+    this.set({ activity: [this.activityFor(item.id, item.draft, by), ...this.state.activity] });
+    return true;
+  }
+
+  /**
+   * This device claimed a send and its sink refused it (it wasn't confirmed): nothing went. The
+   * host hears so (`pending.carry {id, failed}`), records "Not sent: this device isn't
+   * confirmed" and reopens the item for a fresh confirm; the draft stays here, pending. Until the
+   * host takes the report, this device never drops that draft as carried by its own claim.
+   */
+  private async reportNotSent(itemId: string): Promise<boolean> {
+    this.unsent.add(itemId);
+    if (this.reporting.has(itemId)) return false;
+    this.reporting.add(itemId);
+    try {
+      const report = await this.engine.pending.carryFailed(itemId, "not_confirmed").catch((error: unknown) => {
+        console.error("pending.carry(failed) failed", error);
+        return null;
+      });
+      // Not taken (rlxd didn't answer, or another device holds the claim): it stays here, and the
+      // next read reports it again. Taken, or nothing left to report: the next decision is a new one.
+      if (!report || (!report.ok && report.error === "already_carried")) return false;
+      this.unsent.delete(itemId);
+      this.executed.delete(itemId);
+      return true;
+    } finally {
+      this.reporting.delete(itemId);
+    }
+  }
+
+  private setStaleRule(itemId: string, rule: CarryRule): void {
+    this.staleRules.set(itemId, rule);
+    this.saveHost();
   }
 
   /** What a send adds to the activity log, with the sign-off. */
@@ -1370,18 +1425,19 @@ export class FakeCore implements Core {
   }
 
   /** Sends a draft: it leaves the queue and enters the activity log with the sign-off. Never while this device is unconfirmed. */
-  private sendDraft(id: string, approvedBy: ActivityItem["approvedBy"]): void {
+  private sendDraft(id: string, approvedBy: ActivityItem["approvedBy"]): boolean {
     const draft = this.state.drafts.find((d) => d.id === id);
-    if (!draft) return;
+    if (!draft) return false;
     if (!isConfirmed(this.state.pairing)) {
       this.holdBack(id);
-      return;
+      return false;
     }
     this.clearHold(id);
     this.setDrafts(
       this.state.drafts.filter((d) => d.id !== id),
       { activity: [this.activityFor(draft.id, draft, approvedBy), ...this.state.activity] },
     );
+    return true;
   }
 
   private dropDraft(id: string): void {
@@ -1422,10 +1478,12 @@ export class FakeCore implements Core {
     // a request to pair itself (it can't vouch for itself), nor any pairing request before it
     // knows which device it is. A draft whose claim under a rule came back stale says so while it
     // is still open; once decided, the note goes.
-    for (const id of this.staleRules.keys()) {
+    let staleChanged = false;
+    for (const id of [...this.staleRules.keys()]) {
       const item = hostItems.find((i) => i.id === id);
-      if (item?.status !== "open" || item.sourceResolved) this.staleRules.delete(id);
+      if (item?.status !== "open" || item.sourceResolved) staleChanged = this.staleRules.delete(id) || staleChanged;
     }
+    if (staleChanged) this.saveHost();
     const self = pairingDevice(this.state.pairing);
     const items = hostItems
       .filter((item) => !item.pairing || (self !== undefined && !isOwnPairingRequest(item, self)))
@@ -1453,7 +1511,18 @@ export class FakeCore implements Core {
    */
   private followGateDecisions(items: PendingItem[]): void {
     for (const item of items) {
-      if (item.kind !== "approval" || item.pairing || this.executed.has(item.id)) continue;
+      if (item.kind !== "approval" || item.pairing) continue;
+      // This device's own claim that its sink refused: the draft waits, and the host is told again.
+      if (this.unsent.has(item.id)) {
+        if (item.carriedBy) void this.reportNotSent(item.id).then((taken) => (taken ? this.readPending() : undefined));
+        else {
+          // The host no longer holds the claim (it took the report): the next decision is a new one.
+          this.unsent.delete(item.id);
+          this.executed.delete(item.id);
+        }
+        continue;
+      }
+      if (this.executed.has(item.id)) continue;
       // Claimed already (by a person's approval, or by the gate under its rule, which leaves the
       // item open for a confirm): it was sent once, so a local copy of its draft goes, unsent.
       if (item.carriedBy) {

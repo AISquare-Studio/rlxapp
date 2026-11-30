@@ -3,7 +3,9 @@ import { connectorLabel } from "../core/connectors.ts";
 import { isReadOnly, requestWhy } from "../core/pairing.ts";
 import {
   APPROVE_CHOICE,
+  DISCARD_CHOICE,
   PAIR_APPROVE,
+  alreadySentLine,
   STALE_APPROVAL_MS,
   assumedItems,
   closedItems,
@@ -198,6 +200,9 @@ function useAnswer(item: PendingItem, onDone?: () => void) {
       if (item.pairing && answer.kind === "choice" && after?.status === "open") {
         if (!sameCode) toast("That answer wasn't taken: this device can't decide pairings right now. Nothing was paired.", "info");
       }
+      // A Discard that came after the gate's send under its rule (another device, or this one a
+      // moment ago): the host refused it. Say so: it can't recall the send.
+      else if (answer.kind === "choice" && answer.label === DISCARD_CHOICE && after?.sourceResolved) toast(alreadySentLine(after.carriedBy?.rule), "info");
       else if (after?.status === "open" && after.note) toast(`Note passed to ${item.asker}. Nothing was sent.`, "info");
       else if (after && after.status !== "open" && after.status !== "assumed") toast(after.delivery ?? "Answered", "success");
       if (after?.status !== "open") onDone?.();

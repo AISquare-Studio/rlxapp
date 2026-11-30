@@ -3,6 +3,7 @@ import { SignOff } from "../brand/SignOff.tsx";
 import { connectorLabel } from "../core/connectors.ts";
 import { sendCheck } from "../core/gate.ts";
 import { isReadOnly } from "../core/pairing.ts";
+import { heldOverADayLine } from "../core/pending.ts";
 import { scheduleLabel } from "../state/agents.ts";
 import { useApp } from "../state/context.ts";
 import type { Card, Message, PriorityItem, SourceLink } from "../state/model.ts";
@@ -111,6 +112,8 @@ function EmailDraftCard({ draftId }: { draftId: string }) {
   }
 
   const { mode, covered, canSend } = sendCheck(draft, state.settings, state.approvals);
+  // Auto's hold (or a standing approval) found it over a day old: one quiet line says where to confirm it.
+  const heldOverADay = heldOverADayLine(state.pending.find((i) => i.draftId === draft.id));
   const hint =
     draft.status === "held"
       ? "Sending in 10 seconds. You can undo."
@@ -208,6 +211,11 @@ function EmailDraftCard({ draftId }: { draftId: string }) {
           </>
         )}
       </div>
+      {heldOverADay && draft.status !== "held" ? (
+        <p className="muted card-msg__hint draft__held-over" data-testid="draft-held-over-a-day">
+          {heldOverADay}
+        </p>
+      ) : null}
     </div>
   );
 }

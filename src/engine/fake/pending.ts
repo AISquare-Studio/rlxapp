@@ -11,12 +11,14 @@ import {
   DISCARD_CHOICE,
   PAIR_APPROVE,
   PAIR_DENY,
+  NOT_SENT_UNCONFIRMED,
   canAssume,
   isGateDevice,
   isOwnerOnly,
   isStaleApproval,
   newestSeq,
   sentByRule,
+  type CarryFailure,
   type CarryRule,
   type NewPendingItem,
   type PendingAnswer,
@@ -40,10 +42,11 @@ export const ELSEWHERE = {
 /**
  * What a source may say about a new item (`pending.add`). Everything else (status, answer, who
  * decided, a claim) is the list's to set. Every field of NewPendingItem is listed or excluded on
- * purpose: the check below fails to compile when one is added.
+ * purpose: the check below fails to compile when one is added. `createdAt` isn't the source's to
+ * say: the host stamps its own clock (rlx #691 6.3 (c): a client's clock never counts).
  */
-const SOURCE_FIELDS = ["key", "project", "asker", "kind", "title", "text", "suggested", "topic", "createdAt", "assumeAfter", "runId", "draftId", "draft", "pairing"] as const;
-type Unlisted = Exclude<keyof NewPendingItem, (typeof SOURCE_FIELDS)[number] | "ownerOnly">;
+const SOURCE_FIELDS = ["key", "project", "asker", "kind", "title", "text", "suggested", "topic", "assumeAfter", "runId", "draftId", "draft", "pairing"] as const;
+type Unlisted = Exclude<keyof NewPendingItem, (typeof SOURCE_FIELDS)[number] | "ownerOnly" | "createdAt">;
 const everyFieldDecided: [Unlisted] extends [never] ? true : never = true;
 void everyFieldDecided;
 
@@ -121,7 +124,9 @@ export class FakePending implements PendingApi {
       if (input[field] !== undefined) Object.assign(said, { [field]: structuredClone(input[field]) });
     }
     const item: PendingItem = {
-      ...(said as Omit<NewPendingItem, "ownerOnly">),
+      ...(said as Omit<NewPendingItem, "ownerOnly" | "createdAt">),
+      // The host's own clock, whatever the source said: an item (a draft under a rule) is aged from it.
+      createdAt: this.hooks.now(),
       id: `pnd-${this.ids}`,
       seq: ++this.head,
       // The list applies the owner-only rule itself, whatever the source said.
@@ -150,6 +155,31 @@ export class FakePending implements PendingApi {
 
   carry(id: string, auto?: { rule: CarryRule }): Promise<PendingCall> {
     return Promise.resolve(this.carryFrom(this.hooks.device, id, auto));
+  }
+
+  carryFailed(id: string, failure: CarryFailure): Promise<PendingCall> {
+    return Promise.resolve(this.carryFailedFrom(this.hooks.device, id, failure));
+  }
+
+  /**
+   * The claiming device reports that its claimed send never went (`pending.carry {id, failed}`):
+   * its sink refused. Only the device that holds the claim may say so, and only of a claim with
+   * no send. It may do so even after losing the gate role (that's why its sink refused): a report
+   * that nothing went sends nothing. The design's failed delivery reopens the item: the claim,
+   * the rule's resolution and any answer are cleared (the answer kept as `previous`), the host
+   * records "Not sent: this device isn't confirmed", and the item waits for a fresh confirm.
+   */
+  carryFailedFrom(device: PendingDevice, id: string, failure: CarryFailure): PendingCall {
+    const item = this.find(id);
+    if (!item) return { ok: false, error: "not_found" };
+    if (!item.carriedBy) return { ok: false, error: "not_approved", item: structuredClone(item) };
+    if (item.carriedBy.device !== device.name) return { ok: false, error: "already_carried", item: structuredClone(item) };
+    void failure;
+    const { answer: _a, answeredBy: _b, answeredAt, answeredDevice, carriedBy, sourceResolved: _s, reopened: _r, ...rest } = item;
+    const previous = { ...(answeredAt !== undefined ? { answeredAt } : {}), ...(answeredDevice ? { answeredDevice } : {}), ...(carriedBy.rule ? { rule: carriedBy.rule } : {}) };
+    const reopened: PendingItem = { ...rest, status: "open", delivery: NOT_SENT_UNCONFIRMED, reopened: { reason: "not_sent", previous } };
+    this.replace(reopened);
+    return { ok: true, item: structuredClone(reopened) };
   }
 
   confirm(id: string): Promise<PendingItem | null> {
@@ -183,7 +213,8 @@ export class FakePending implements PendingApi {
       // send only through their own approval. A Discard that landed first closed it.
       if (item.kind !== "approval" || !item.draftId) return refuse("not_approved");
       if (item.status !== "open" || item.sourceResolved) return refuse("not_open");
-      // A draft under a rule is as old as its item: a stale one stays open, as it was.
+      // A draft under a rule is as old as its item, by the host's own stamp (never the app's
+      // clock): a stale one stays open, as it was.
       if (isStaleApproval(item.createdAt, now)) return refuse("stale_approval");
       const sent = this.patch(id, {
         sourceResolved: { how: "gate_decided", origin: "unknown", at: now },
@@ -216,12 +247,14 @@ export class FakePending implements PendingApi {
   async answerFrom(device: PendingDevice, id: string, answer: PendingAnswer, answeredAt?: number): Promise<PendingCall> {
     const item = this.find(id);
     if (!item) return { ok: false, error: "not_found" };
-    const refuse = (error: "not_gate" | "already_answered" | "bad_answer"): PendingCall => ({ ok: false, error, item: structuredClone(item) });
+    const refuse = (error: "not_gate" | "already_answered" | "already_carried" | "bad_answer"): PendingCall => ({ ok: false, error, item: structuredClone(item) });
     if (item.kind === "approval" && !this.isPairedApp(device)) return refuse("not_gate");
     // A device never vouches for itself: its own pairing request is never its to answer.
     if (item.pairing && item.pairing.device === device.name) return refuse("not_gate");
-    // A draft the gate already sent under its rule is decided: it waits only for a confirm.
-    if ((item.status !== "open" && item.status !== "assumed") || item.sourceResolved) return refuse("already_answered");
+    // A draft the gate already sent under its rule is decided: it waits only for a confirm. An
+    // Approve or a Discard now can't change that: the send already went.
+    if (item.sourceResolved) return refuse("already_carried");
+    if (item.status !== "open" && item.status !== "assumed") return refuse("already_answered");
     const text = answer.kind === "choice" ? answer.label : answer.text.trim();
     const applies = text !== "" && (answer.kind === "text" || item.suggested.some((s) => s.label === answer.label));
     if (!applies) return refuse("bad_answer");
@@ -285,6 +318,9 @@ export class FakePending implements PendingApi {
   dismissFrom(device: PendingDevice, id: string, reason?: string): PendingCall {
     const item = this.find(id);
     if (!item) return { ok: false, error: "not_found" };
+    // A claimed send went (or is going): a Discard can't recall it, and is never recorded as
+    // "nothing was sent". The item stays as it was, for the person's confirm.
+    if (item.carriedBy) return { ok: false, error: "already_carried", item: structuredClone(item) };
     if (item.status !== "open") return { ok: false, error: "not_open", item: structuredClone(item) };
     const at = this.hooks.now();
     const next = reason

@@ -5,7 +5,7 @@
  * `RlxEngine` lives in the Rust core and talks to rlxd; the UI shell runs on `FakeEngine`
  * (./fake/), which implements the same shapes with scripted, mock data.
  */
-import type { CarryRule, NewPendingItem, PendingAnswer, PendingCall, PendingItem } from "../core/pending.ts";
+import type { CarryFailure, CarryRule, NewPendingItem, PendingAnswer, PendingCall, PendingItem } from "../core/pending.ts";
 
 export type RunId = string;
 
@@ -281,12 +281,26 @@ export interface PendingApi {
    * or a dismissal by the person, and the item stays open for the person's confirm. A Discard
    * that landed first closed it: `not_open`, and nothing is sent.
    *
-   * The 24 h rule (Decision 1 (c)): a claim more than 24 h after the approval (the person's
-   * `answeredAt`; a draft's `createdAt` under a rule) gets `stale_approval`, by the host's clock,
-   * failing closed on skew. A person's stale approval comes back open (`reopened`), so the person
-   * approves it again in the app; a stale draft under a rule stays open as it was.
+   * The 24 h rule (Decision 1 (c)): a claim more than 24 h after the approval gets
+   * `stale_approval`. Only times the host recorded on its own clock count, failing closed on
+   * skew: the person's `answeredAt`, or, under a rule, the item's `createdAt`, which the host
+   * stamps when it first lists the draft (a source's own time is never taken). A person's stale
+   * approval comes back open (`reopened`), so the person approves it again in the app; a stale
+   * draft under a rule stays open as it was.
+   *
+   * Once claimed, an answer or a Discard from any surface gets `already_carried`: a send that
+   * went can't be recalled, and is never recorded as "nothing was sent".
    */
   carry(id: string, auto?: { rule: CarryRule }): Promise<PendingCall>;
+  /**
+   * `pending.carry {id, failed}` (provisional; align to rlx #691 6.3's outcome report, where a
+   * failed delivery reopens the item): this device claimed the send, and its sink refused before
+   * anything went (an unpair or an update landed mid-claim). The host clears the claim, records
+   * "Not sent: this device isn't confirmed", and reopens the item for a fresh confirm
+   * (`reopened {reason: "not_sent"}`), so the next Send isn't lost to this device's own claim.
+   * Only the device that holds the claim may report it (`already_carried` otherwise).
+   */
+  carryFailed(id: string, failure: CarryFailure): Promise<PendingCall>;
   /**
    * `pending.confirm`: the person accepts what happened at the source, here a draft the gate sent
    * under its rule (`sourceResolved`). It closes as answered `elsewhere`, and nothing is sent.

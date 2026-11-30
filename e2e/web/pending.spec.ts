@@ -265,3 +265,34 @@ test("(c) an approval from yesterday isn't sent: it asks for a fresh confirm, wh
   await page.getByRole("tab", { name: "Activity" }).click();
   await expect(sentTo(page, "#launch")).toHaveCount(1);
 });
+
+test("(c) a draft held over a day under Auto isn't sent: its card and Pending say so, and Send now sends it once", async ({ page }) => {
+  test.setTimeout(60_000);
+  await openShell(page);
+  await gmailAuto(page);
+  const draft = await startOfDayDraft(page);
+  await sendHeld(draft);
+  // The app slept through the hold: by the host's clock a day passed before Auto's claim.
+  await nav(page).getByRole("button", { name: /^Pending on you/ }).click();
+  await demo(page, "Skip ahead a day (demo)");
+  const finance = card(page, "To Finance Team");
+  await expect(finance.getByTestId("pending-stale")).toHaveText("Held over a day under Auto · confirm to send now", { timeout: 20_000 });
+  const sendNow = finance.getByRole("button", { name: "Send now" });
+  await expect(sendNow).toHaveClass(/button--primary/);
+
+  // The draft's own card says it once, quietly; Send there doesn't hold it again.
+  await page.getByRole("list", { name: "Agent channels" }).getByRole("button", { name: /^Start of day/ }).click();
+  const again = page.getByTestId("messages").getByTestId("email-draft-card").first();
+  await expect(again.getByTestId("draft-held-over-a-day")).toHaveText("Held over a day under Auto: confirm it in Pending on you to send it.");
+  await again.getByRole("button", { name: /Send/ }).click();
+  await expect(page.getByText("This draft waited over a day. Confirm it in Pending on you to send it.")).toBeVisible();
+  await expect(again.getByText("Sending in 10 seconds. You can undo.")).toHaveCount(0);
+
+  // Send now is the person's confirm: sent exactly once.
+  await nav(page).getByRole("button", { name: /^Pending on you/ }).click();
+  await sendNow.click();
+  await expect(finance).toHaveCount(0);
+  await nav(page).getByRole("button", { name: "Approvals" }).click();
+  await page.getByRole("tab", { name: "Activity" }).click();
+  await expect(toFinance(page)).toHaveCount(2);
+});
