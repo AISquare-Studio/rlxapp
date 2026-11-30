@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { SignOff } from "../brand/SignOff.tsx";
 import { connectorLabel } from "../core/connectors.ts";
+import { isReadOnly } from "../core/pairing.ts";
 import { useApp } from "../state/context.ts";
 import type { Draft, StandingApproval } from "../state/model.ts";
 import { Icon } from "../ui/Icon.tsx";
@@ -46,6 +47,8 @@ export function Approvals() {
 
 function Drafts() {
   const { state, core, toast } = useApp();
+  // Until this device is paired, nothing is approved or sent from here.
+  const readOnly = isReadOnly(state.pairing);
   const [editing, setEditing] = useState<string | null>(null);
   const [text, setText] = useState("");
   const { agentName, ownerName } = state.settings;
@@ -104,6 +107,7 @@ function Drafts() {
                 <button
                   type="button"
                   className="button button--primary"
+                  disabled={readOnly}
                   onClick={() => {
                     void core.approveAndSend(draft.id);
                     toast(`Sent to ${draft.destination}`, "success");
@@ -121,13 +125,18 @@ function Drafts() {
                         setText(draft.body);
                       },
                     },
-                    {
-                      label: "Discard",
-                      onSelect: () => {
-                        void core.discardDraft(draft.id);
-                        toast("Draft discarded", "info");
-                      },
-                    },
+                    // Discarding is a decision too: not while this device is unconfirmed.
+                    ...(readOnly
+                      ? []
+                      : [
+                          {
+                            label: "Discard",
+                            onSelect: () => {
+                              void core.discardDraft(draft.id);
+                              toast("Draft discarded", "info");
+                            },
+                          },
+                        ]),
                   ]}
                 />
               </>

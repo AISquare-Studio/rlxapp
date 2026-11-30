@@ -13,7 +13,7 @@
  * handoff addendum §4), so every device on that host sees them; device-local settings stay in
  * this device's `DeviceStore`. `FakeCore` (./fake/) implements this over any `Engine`.
  */
-import type { AccountChoice, ClaudeAccount, HostSettings, Unsubscribe } from "../engine/types.ts";
+import type { AccountChoice, ClaudeAccount, HostSettings, PairStatus, PairedDevice, Unsubscribe } from "../engine/types.ts";
 import type { WidgetPolicy } from "../platform/widgetHost.ts";
 import type { Agent } from "../state/agents.ts";
 import type { ActivityItem, Card, Draft, Message, Notice, Proposal, SendMode, Settings, StandingApproval, WidgetInstance } from "../state/model.ts";
@@ -100,6 +100,13 @@ export interface CoreSnapshot {
   pendingMarker: PendingMarker;
   /** The host's paired app devices (`engine.gateDevices`), read with the list: only their Approve sends. Empty until read. */
   gateDevices: string[];
+  /**
+   * This device's pairing with the host's rlx (`engine.gate.status`); null until read. Until it
+   * is `paired`, the core is read-only: it sends nothing, decides nothing and answers nothing.
+   */
+  pairing: PairStatus | null;
+  /** The host's paired app devices with their trust (`engine.gate.devices`), for Settings › Devices. Empty until read. */
+  devices: PairedDevice[];
   /** The rlx service's settings (start at login, its tray icon, Custom HTML widgets), from the engine; null until read. */
   service: HostSettings | null;
   /** This device's widget policy from the core (where widgets render, Custom HTML eligibility); null until read. */
@@ -248,6 +255,16 @@ export interface Core {
   answerPending(id: string, answer: PendingAnswer): Promise<void>;
   /** Keeps the manager's assumed answer. */
   confirmAssumed(id: string): Promise<void>;
+
+  // ---- pairing this device (src/core/pairing.ts) ---------------------------------------------
+  /**
+   * Asks rlxd to pair this device again (after a Deny or an unpair). It only asks: the confirm
+   * comes from outside the app (rlxd's notification, `rlxd gate pair`, a paired device). There is
+   * no core call that confirms this device's own pairing.
+   */
+  askToPair(): Promise<void>;
+  /** `rlxd gate unpair <device>`: only while this device is paired. Resolves whether it was unpaired. */
+  unpairDevice(name: string): Promise<boolean>;
   /** Closes an open item unanswered; an approval's draft is discarded. */
   dismissPending(id: string): Promise<void>;
   /** The section was seen: the shared marker moves to the newest item (`view` does this too). */

@@ -69,7 +69,7 @@ function store(seed: PendingItem[] = []) {
     {
       now: () => clock,
       device: THIS_DEVICE,
-      paired: [THIS_DEVICE.name ?? "", OTHER_DEVICE.name ?? ""],
+      paired: () => [THIS_DEVICE.name ?? "", OTHER_DEVICE.name ?? ""],
       resumeRun: async (run, reply) => {
         resumed.push([run, reply]);
       },
@@ -93,8 +93,8 @@ describe("the owner-only rule", () => {
     expect(canAssume(waiting, 365 * 24 * 3_600_000)).toBe(false);
   });
 
-  it("covers merges to main, releases, spending, deleting and sending on the owner's behalf", () => {
-    expect([...OWNER_ONLY_TOPICS].sort()).toEqual(["deleting", "merge-to-main", "release", "sending", "spending"]);
+  it("covers merges to main, releases, spending, deleting, sending on the owner's behalf and pairing a device", () => {
+    expect([...OWNER_ONLY_TOPICS].sort()).toEqual(["deleting", "merge-to-main", "pairing", "release", "sending", "spending"]);
   });
 
   it("never assumes what the asker marked owner-only, whatever its topic", () => {

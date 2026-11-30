@@ -2,6 +2,7 @@ import { useId, useState } from "react";
 import { SignOff } from "../brand/SignOff.tsx";
 import { connectorLabel } from "../core/connectors.ts";
 import { sendCheck } from "../core/gate.ts";
+import { isReadOnly } from "../core/pairing.ts";
 import { scheduleLabel } from "../state/agents.ts";
 import { useApp } from "../state/context.ts";
 import type { Card, Message, PriorityItem, SourceLink } from "../state/model.ts";
@@ -84,6 +85,8 @@ export function PriorityCard({ card }: { card: Extract<Card, { type: "priority" 
 
 function EmailDraftCard({ draftId }: { draftId: string }) {
   const { state, core, toast } = useApp();
+  // Until this device is paired, nothing is approved or sent from here.
+  const readOnly = isReadOnly(state.pairing);
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState("");
   const draft = state.drafts.find((d) => d.id === draftId);
@@ -175,11 +178,11 @@ function EmailDraftCard({ draftId }: { draftId: string }) {
         {editing || draft.status === "held" ? null : (
           <>
             {canSend ? (
-              <button type="button" className="button button--primary" onClick={send}>
+              <button type="button" className="button button--primary" disabled={readOnly} onClick={send}>
                 <Icon name="send" size={16} /> Send
               </button>
             ) : (
-              <button type="button" className="button button--primary" onClick={() => void core.approveDraft(draft.id)}>
+              <button type="button" className="button button--primary" disabled={readOnly} onClick={() => void core.approveDraft(draft.id)}>
                 Approve
               </button>
             )}
@@ -193,7 +196,8 @@ function EmailDraftCard({ draftId }: { draftId: string }) {
                     setEditing(true);
                   },
                 },
-                { label: "Discard", onSelect: () => void core.discardDraft(draft.id) },
+                // Discarding is a decision too: not while this device is unconfirmed.
+                ...(readOnly ? [] : [{ label: "Discard", onSelect: () => void core.discardDraft(draft.id) }]),
               ]}
             />
             <span className="muted card-msg__hint reveal">{hint}</span>

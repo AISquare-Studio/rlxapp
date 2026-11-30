@@ -377,6 +377,46 @@ for (const theme of ["dark", "light"] as const) {
   });
 
   // Task #21: the window chrome per OS, "+ New session", and every step of an SSH session.
+  // Pairing this device on an unsigned build: the wait, the re-pair after an update, the
+  // Devices list, and the request as a paired device sees it.
+  test(`pairing: waiting for a confirm in ${label}`, async ({ page }) => {
+    await openShell(page, { theme, pairing: "new" });
+    await page.getByTestId("pairing-view").getByRole("heading", { name: "Confirm this device" }).waitFor();
+    await page.waitForTimeout(400);
+    await shot(page, `${label}-61-pairing-waiting`);
+  });
+
+  test(`pairing: updated, confirm it's still you in ${label}`, async ({ page }) => {
+    await openShell(page, { theme, pairing: "updated" });
+    await page.getByTestId("pairing-view").getByRole("heading", { name: "rlx was updated · confirm it's still you" }).waitFor();
+    await page.waitForTimeout(400);
+    await shot(page, `${label}-62-pairing-updated`);
+  });
+
+  test(`pairing: Settings › Devices in ${label}`, async ({ page }) => {
+    await openShell(page, { theme });
+    await page.getByRole("navigation", { name: "Navigation" }).getByRole("button", { name: "Settings" }).click();
+    const devices = page.locator("#devices");
+    await devices.scrollIntoViewIfNeeded();
+    await devices.getByTestId("device-row").first().getByRole("button", { name: "Why" }).click();
+    await page.getByRole("main").evaluate((el) => el.scrollBy(0, -120));
+    await page.waitForTimeout(300);
+    await shot(page, `${label}-63-settings-devices`);
+  });
+
+  test(`pairing: a request on a paired device in ${label}`, async ({ page }) => {
+    await openShell(page, { theme });
+    await page.getByRole("navigation", { name: "Navigation" }).getByRole("button", { name: /^Pending on you/ }).click();
+    await page.getByRole("button", { name: "More actions for Pending on you" }).click();
+    await page.getByRole("menuitem", { name: "A device asks to pair (demo)" }).click();
+    const card = page.getByTestId("pending-card").filter({ hasText: "New laptop wants to pair" });
+    await card.waitFor();
+    await card.scrollIntoViewIfNeeded();
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(400);
+    await shot(page, `${label}-64-pending-pair-request`);
+  });
+
   test(`window chrome in ${label}`, async ({ page }) => {
     for (const [os, n] of [["windows", 32], ["linux", 33], ["macos", 34]] as const) {
       await openShell(page, { theme, chrome: os });

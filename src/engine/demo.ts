@@ -6,6 +6,20 @@
 
 import type { PendingCall } from "../core/pending.ts";
 
+/**
+ * This device's pairing scenarios (unsigned builds, rlx #57's pin): paired; new (rlxd has never
+ * seen it, so it asks to pair); updated (its binary changed since it was pinned); or a signed
+ * build of rlx, which refuses the hash pin.
+ */
+export type PairingScenario = "paired" | "new" | "updated" | "signed";
+
+/**
+ * Who decides a pairing request from outside the app being paired: rlxd's own notification,
+ * `rlxd gate pair` in a terminal (both settle it in rlxd itself), another paired app device
+ * ("Desk PC") through Pending, or rlx's TUI through Pending, whose Approve gets not_gate.
+ */
+export type PairingDecider = "notification" | "gate-pair" | "device" | "tui";
+
 /** The Claude Code states onboarding can show. */
 export type ClaudeMock = "not-installed" | "signed-out" | "signed-in";
 
@@ -40,6 +54,20 @@ export interface DemoControls {
    * Resolves with rlxd's answer to that surface, or null when no approval is open.
    */
   decideApprovalElsewhere(from: "device" | "terminal", decision: "approve" | "discard"): Promise<PendingCall | null>;
+
+  // ---- pairing this device (unsigned builds) ---------------------------------------------------
+  /** This device's pairing scenario now. */
+  pairingScenario(): PairingScenario;
+  /** Puts this device in a pairing scenario; a request about it that was waiting is withdrawn. */
+  setPairingScenario(scenario: PairingScenario): void;
+  /** Another app device asks to pair with this host: its request shows in Pending on the paired devices. */
+  requestPairingElsewhere(): void;
+  /**
+   * Decides the oldest open pairing request from outside the app it is about (never from that
+   * app). Resolves with rlxd's answer to that surface, or null when no request is open.
+   */
+  decidePairing(from: PairingDecider, decision: "approve" | "deny"): Promise<PendingCall | null>;
+
   /** The accounts' scenario now. */
   accountScenario(): AccountScenario;
   /** Switches the accounts to a scenario; their connectors' changes fire as a refresh would. */

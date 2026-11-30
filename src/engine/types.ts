@@ -287,6 +287,81 @@ export interface PendingApi {
   onChanged(listener: () => void): Unsubscribe;
 }
 
+/**
+ * How rlxd trusts a paired app device, as `rlxd gate devices` labels it. `signed`: it checks the
+ * app's code signature. `unsigned (weaker)`: an unsigned build, pinned to its executable's hash
+ * (the cdhash on macOS, the file hash on Windows) plus the per-device credential and the uid,
+ * so any update re-pairs. `dev mode`: rlxd's developer mode, which pins nothing. An unsigned
+ * build is never called dev mode.
+ */
+export type PairTrust = "signed" | "unsigned (weaker)" | "dev mode"; // align to rlx #57
+
+/**
+ * This app device's pairing with its host's rlxd (`gate.status`). The app never confirms its
+ * own pairing: a request waits for a confirm from outside the app (rlxd's own notification, the
+ * user-run `rlxd gate pair`, or an already-paired device), and only that moves it to `paired`.
+ */
+export type PairStatus = // align to rlx #57
+  /** The gate role: this device approves sends. */
+  | { state: "paired"; device: string; trust: PairTrust }
+  /** A first pairing waits for its outside confirm. */
+  | { state: "confirm_pending"; device: string; trust: PairTrust }
+  /**
+   * This app's binary changed (an update) since it was pinned. Its old credential alone never
+   * moves the pin: rlxd asked for the same outside confirm, and the app is unconfirmed until then.
+   */
+  | { state: "pin_changed"; device: string; trust: PairTrust }
+  /**
+   * Not paired. `why`: the confirm was denied, or the device was unpaired (`rlxd gate unpair`).
+   * Without one, rlxd hasn't seen a request from it yet.
+   */
+  | { state: "unpaired"; device: string; why?: "denied" | "unpaired" }
+  /** This rlxd is a signed build (its Team ID / Windows publisher constants are set): it refuses the hash pin. */
+  | { state: "pin_refused_signed"; device: string };
+
+/** What rlxd answers a pairing call that didn't apply. */
+export type GateRefusal = // align to rlx #57
+  /** The binary changed: the old credential doesn't move the pin; an outside confirm does. */
+  | "pin_changed"
+  /** A signed rlxd refuses unsigned-pin pairing (no hash path). */
+  | "pin_refused_signed"
+  /** Not this connection's to do: only a paired app device unpairs devices. */
+  | "not_gate"
+  | "not_found";
+
+/** `gate.pair`'s answer: the request is pending its outside confirm (or already paired), or why not. */
+export type PairResult = { ok: true; state: "paired" | "confirm_pending"; trust: PairTrust } | { ok: false; error: GateRefusal }; // align to rlx #57
+
+/** One of the host's paired app devices (`gate.devices`), with how rlxd trusts it. */
+export interface PairedDevice {
+  name: string;
+  trust: PairTrust;
+  route?: "local" | "ssh";
+  /** When its pairing was confirmed (epoch ms). */
+  pairedAt?: number;
+}
+
+/**
+ * rlxd's per-device gate (`gate.*`; rlx #57 adds the unsigned pin). Every name here is
+ * provisional until #57 lands. Nothing on it confirms a pairing: the confirm comes from outside
+ * the app being paired.
+ */
+export interface GateApi {
+  /** `gate.status`: this device's pairing. */
+  status(): Promise<PairStatus>; // align to rlx #57
+  /**
+   * `gate.pair`: this app asks rlxd to pair it. It only asks: rlxd raises the confirm in its own
+   * notification and on the paired devices, and `rlxd gate pair` in a terminal confirms it too.
+   */
+  pair(): Promise<PairResult>; // align to rlx #57
+  /** `gate.devices`: the host's paired app devices, with their trust. */
+  devices(): Promise<PairedDevice[]>; // align to rlx #57
+  /** `gate.unpair <device>`: revokes one device's credential; the others keep theirs. Only a paired app device may. */
+  unpair(device: string): Promise<{ ok: true } | { ok: false; error: GateRefusal }>; // align to rlx #57
+  /** `gate.changed`: this device's pairing or the device list changed. */
+  onChanged(listener: () => void): Unsubscribe; // align to rlx #57
+}
+
 export interface Engine {
   /** The protocol-version handshake. */
   hello(): Promise<EngineInfo>;
@@ -330,6 +405,8 @@ export interface Engine {
    * Approve sends; this app's own device is among them.
    */
   gateDevices(): Promise<string[]>;
+  /** rlxd's per-device gate: this device's pairing, the paired devices and their trust. */
+  readonly gate: GateApi;
   /**
    * Opens an https link in the owner's browser (the OS opener), after the core has checked it
    * against a widget's data and the owner clicked it. The main webview never opens windows.

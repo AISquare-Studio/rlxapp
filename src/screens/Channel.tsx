@@ -3,6 +3,7 @@ import { AgentActions, AgentDetails, StatusChip } from "../agents/AgentDetails.t
 import { useAgents } from "../agents/useAgents.ts";
 import { CardView } from "../chat/Cards.tsx";
 import { connectorLabel } from "../core/connectors.ts";
+import { isReadOnly } from "../core/pairing.ts";
 import { useNow } from "../engine/hooks.ts";
 import { MANAGER_ID, agentStatus, type Agent } from "../state/agents.ts";
 import { useApp } from "../state/context.ts";
@@ -84,6 +85,8 @@ export function MessageAnnouncer({ messages }: { messages: Message[] }) {
 
 function Conversation({ id, agent }: { id: string; agent?: Agent }) {
   const { state, core, demo } = useApp();
+  // Until this device is paired, nothing is sent, not even to an agent.
+  const readOnly = isReadOnly(state.pairing);
   const { running, simulateNine } = useAgents();
   const nowTick = useNow(30_000);
   const [text, setText] = useState("");
@@ -195,10 +198,17 @@ function Conversation({ id, agent }: { id: string; agent?: Agent }) {
         <input
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder={isManager ? "Tell the manager what you want, e.g. every weekday at 9…" : `Message #${name.toLowerCase().replace(/\s+/g, "-")}`}
+          disabled={readOnly}
+          placeholder={
+            readOnly
+              ? "Read-only until this device is paired"
+              : isManager
+                ? "Tell the manager what you want, e.g. every weekday at 9…"
+                : `Message #${name.toLowerCase().replace(/\s+/g, "-")}`
+          }
           aria-label={`Message ${name}`}
         />
-        <button type="submit" className="button button--primary" disabled={!text.trim() || busy}>
+        <button type="submit" className="button button--primary" disabled={readOnly || !text.trim() || busy}>
           <Icon name="send" size={16} /> Send
         </button>
       </form>

@@ -18,17 +18,20 @@ export interface ShellOptions {
   customHtml?: boolean;
   /** Preview an OS's title bar (src/platform/chrome.ts); the browser has none by default. */
   chrome?: "macos" | "windows" | "linux";
+  /** Starts this device in a pairing scenario (src/engine/demo.ts); paired by default. */
+  pairing?: "new" | "updated" | "signed";
 }
 
 export async function openShell(page: Page, options: ShellOptions = {}) {
   await page.addInitScript((opts) => {
     // Init scripts run in every frame; sandboxed widget frames have no storage, by design.
     if (window !== window.parent) return;
-    const w = window as { rlxFakeHost?: unknown; rlxFakeService?: unknown; rlxPreviewOs?: unknown; rlxPreviewChrome?: string };
+    const w = window as { rlxFakeHost?: unknown; rlxFakeService?: unknown; rlxPreviewOs?: unknown; rlxPreviewChrome?: string; rlxFakePairing?: string };
     w.rlxFakeHost = { mode: opts.theme ?? "dark", family: opts.family ?? "rlx", ...(opts.widgets ? { widgets: opts.widgets } : {}) };
     if (opts.customHtml) w.rlxFakeService = { customHtml: { on: true, acceptedResiduals: [] } };
     if (opts.os) w.rlxPreviewOs = opts.os;
     if (opts.chrome) w.rlxPreviewChrome = opts.chrome;
+    if (opts.pairing) w.rlxFakePairing = opts.pairing;
     localStorage.setItem("rlx.device.v1", JSON.stringify({ onboarded: opts.onboarded ?? true, devMode: opts.devMode ?? false }));
   }, options);
   await page.goto("/");

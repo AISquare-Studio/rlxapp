@@ -3805,3 +3805,120 @@ label.account-option,
   gap: var(--rlx-space-2);
   margin-top: var(--rlx-space-4);
 }
+
+/* ---- pairing this device (unsigned builds: the weaker pin) --------------------------------- */
+/* What's happening, and the three ways to confirm outside the app. Text only: no control here
+   confirms this device's own pairing. */
+.pairing__body {
+  max-width: 560px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-3);
+}
+
+.pairing__device,
+.pairing__line,
+.pairing__lead {
+  margin: 0;
+}
+
+.pairing__device {
+  font-weight: 600;
+}
+
+.pairing__ways ul {
+  margin: var(--rlx-space-2) 0 0;
+  padding-left: var(--rlx-space-6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-2);
+}
+
+.pairing__ways code {
+  padding: 0 var(--rlx-space-1);
+  border-radius: var(--rlx-radius-xs);
+  background: var(--rlx-chip-bg);
+  font-family: var(--rlx-font-mono);
+  font-size: var(--rlx-text-sm);
+}
+
+.pairing__why p {
+  margin: 0;
+  max-width: 60ch;
+}
+
+/* The sidebar's one quiet line while read-only: it opens the pairing view. */
+.agent-panel__status {
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-1);
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+/* ---- Settings › Devices --------------------------------------------------------------------- */
+.settings__heading-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--rlx-space-2);
+  max-width: 720px;
+}
+
+.device-list {
+  list-style: none;
+  margin: var(--rlx-space-3) 0 0;
+  padding: 0;
+  max-width: 720px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-2);
+}
+
+.device-row__line {
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-3);
+  min-height: 32px;
+}
+
+.device-row__tag {
+  font-size: var(--rlx-text-sm);
+}
+
+.device-row__end {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-1);
+}
+
+/* Why and Details: quiet text toggles, like a fold's summary. */
+.device-row__toggle {
+  padding: var(--rlx-space-1);
+  border: 0;
+  background: transparent;
+  color: var(--rlx-muted);
+  font: inherit;
+  font-size: var(--rlx-text-sm);
+  cursor: pointer;
+}
+
+.device-row__toggle:hover,
+.device-row__toggle[aria-expanded="true"] {
+  color: var(--rlx-foreground);
+}
+
+.device-row__why {
+  margin: 0 0 var(--rlx-space-2);
+  max-width: 60ch;
+  font-size: var(--rlx-text-sm);
+}
