@@ -591,6 +591,15 @@ export interface Engine {
   /** The host's protected policy keys (only `policy.claude_memory`): gate-only writes, with who changed each. */
   readonly policy: PolicyApi;
   /**
+   * The current space's id: the rlx home / project this window shows, which keys the host's
+   * per-space settings (`routing.spaces`, `policy.claude_memory`). rlxd reports it as the space
+   * path (handoff §2.5 / the settings space key); `null` while it isn't known yet, so a per-space
+   * switch stays disabled rather than writing under a phantom space that never matches. The real
+   * `RlxEngine` reads it from rlxd; `FakeEngine` serves one host, so one fixed id stands for it.
+   * // align to rlxd #68 / handoff 2.5
+   */
+  space(): Promise<string | null>;
+  /**
    * The host's paired app devices, by name (rlxd's `gate.devices`): the gate role. Only their
    * Approve sends; this app's own device is among them.
    */

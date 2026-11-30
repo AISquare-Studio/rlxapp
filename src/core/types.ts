@@ -125,10 +125,12 @@ export interface CoreSnapshot {
   /**
    * The host's protected `policy.claude_memory` (rlxd #68): the spaces where Claude Code may keep
    * its own memory, the key's version as this device last read it, the recent changes with who made
-   * each, and this app's own connection (so a change made elsewhere can be told apart). Empty until
-   * read; an absent space means off (the default).
+   * each, this app's own connection (so a change made elsewhere can be told apart), and the engine's
+   * current-space id (`Engine.space()`) this window shows — the key the switch reads and writes.
+   * Empty until read; an absent space means off (the default). `space` is null until the engine
+   * names it: the switch then stays disabled rather than writing under a phantom space.
    */
-  claudeMemory: { version: number; spaces: Record<string, "on">; changes: PolicyChange[]; self: SettingsActor | null };
+  claudeMemory: { version: number; spaces: Record<string, "on">; changes: PolicyChange[]; self: SettingsActor | null; space: string | null };
   /** The rlx service's settings (start at login, its tray icon, Custom HTML widgets), from the engine; null until read. */
   service: HostSettings | null;
   /** This device's widget policy from the core (where widgets render, Custom HTML eligibility); null until read. */

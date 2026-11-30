@@ -262,7 +262,7 @@ export class FakeCore implements Core {
       devices: [],
       selfConfirmRefused: [],
       routing: { versions: { "routing.connectors": 0, "routing.spaces": 0 }, spaces: {}, changes: [], self: null },
-      claudeMemory: { version: 0, spaces: {}, changes: [], self: null },
+      claudeMemory: { version: 0, spaces: {}, changes: [], self: null, space: null },
       service: null,
       accounts: { list: null, refreshing: false, connecting: null, waitingFor: [] },
       widgetPolicy: null,
@@ -779,20 +779,21 @@ export class FakeCore implements Core {
 
   // ---- Claude Code's own memory (the protected `policy.claude_memory`) ---------------------------
 
-  /** Reads the key and its recent changes (who, when, before and after), newest first. */
+  /** Reads the key, its recent changes (who, when, before and after), and the engine's current-space id. */
   private async readClaudeMemory(): Promise<void> {
     const read = ++this.policyReadsIssued;
     let current: { value: ClaudeMemoryValue; version: number };
     let changes: PolicyChange[];
+    let space: string | null;
     try {
-      [current, changes] = await Promise.all([this.engine.policy.get(CLAUDE_MEMORY_KEY), this.engine.policy.history(ROUTING_SHOWN)]);
+      [current, changes, space] = await Promise.all([this.engine.policy.get(CLAUDE_MEMORY_KEY), this.engine.policy.history(ROUTING_SHOWN), this.engine.space()]);
     } catch (error: unknown) {
       console.error("policy read failed", error);
       return;
     }
     if (this.disposed || read < this.policyReadsApplied) return;
     this.policyReadsApplied = read;
-    this.set({ claudeMemory: { version: current.version, spaces: current.value.spaces, changes, self: this.engine.policy.self() } });
+    this.set({ claudeMemory: { version: current.version, spaces: current.value.spaces, changes, self: this.engine.policy.self(), space } });
   }
 
   async setClaudeMemory(space: string, on: boolean): Promise<void> {

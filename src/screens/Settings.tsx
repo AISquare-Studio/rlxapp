@@ -4,8 +4,8 @@ import {
   CLAUDE_MEMORY_LABEL,
   CLAUDE_MEMORY_LOCKED,
   CLAUDE_MEMORY_ON_NOTE,
+  CLAUDE_MEMORY_UNKNOWN_SPACE,
   CLAUDE_MEMORY_WHY,
-  CURRENT_SPACE,
   externalMemoryChange,
   memoryChangedBy,
   memoryOn,
@@ -541,13 +541,17 @@ function ServiceSection() {
  * runs here, so erase can remove everything — rlx keeps its own memory of what matters. Only a
  * paired app device (the gate) may change it; an unpaired or app_changed device sees it disabled,
  * with how to change it. A change made on another paired device shows one quiet vouched-first line.
+ * The space id comes from the engine (core state), never a constant: until the engine names it the
+ * switch is disabled and nothing is written, so no write lands under a phantom space.
  */
 function SpaceSection() {
   const { state, core, demo } = useApp();
   const now = useNow(30_000);
   const paired = isConfirmed(state.pairing);
-  const on = memoryOn({ spaces: state.claudeMemory.spaces }, CURRENT_SPACE);
-  const external = externalMemoryChange(state.claudeMemory.changes, CURRENT_SPACE, state.claudeMemory.self);
+  const space = state.claudeMemory.space;
+  const known = space !== null;
+  const on = known && memoryOn({ spaces: state.claudeMemory.spaces }, space);
+  const external = known ? externalMemoryChange(state.claudeMemory.changes, space, state.claudeMemory.self) : undefined;
   const firstName = state.settings.ownerName.split(" ")[0] ?? "Your";
   const demoItems: MenuItem[] = demo
     ? [
@@ -567,13 +571,19 @@ function SpaceSection() {
           type="checkbox"
           role="switch"
           checked={on}
-          disabled={!paired}
-          onChange={(e) => void core.setClaudeMemory(CURRENT_SPACE, e.target.checked)}
+          disabled={!paired || !known}
+          onChange={(e) => {
+            if (known) void core.setClaudeMemory(space, e.target.checked);
+          }}
         />
         <span className="switch__track" aria-hidden="true" />
         {CLAUDE_MEMORY_LABEL}
       </label>
-      {!paired ? (
+      {!known ? (
+        <p className="muted" data-testid="claude-memory-unknown">
+          {CLAUDE_MEMORY_UNKNOWN_SPACE}
+        </p>
+      ) : !paired ? (
         <p className="muted" data-testid="claude-memory-locked">
           {CLAUDE_MEMORY_LOCKED}
         </p>
