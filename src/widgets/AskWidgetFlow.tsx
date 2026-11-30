@@ -401,7 +401,8 @@ export function AskWidgetFlow({ account, onClose, onAdded }: { account: AccountC
             Edit
           </button>
         )}
-        <button type="button" className="button button--primary" disabled={busy} onClick={add}>
+        {/* One primary action: while the preview waits on its account, that's the notice's. */}
+        <button type="button" className={`button${specHeld ? "" : " button--primary"}`} disabled={busy} onClick={add}>
           Add to Home
         </button>
       </>

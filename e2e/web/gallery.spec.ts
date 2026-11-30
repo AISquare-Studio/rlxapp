@@ -126,6 +126,16 @@ for (const theme of ["dark", "light"] as const) {
   test(`declarative widgets, the Ask flow and Settings › Widgets in ${label}`, async ({ page }) => {
     const widgets = EXAMPLE_SPECS.filter((s) => s.source.kind === "connector").map((spec) => ({ id: `w-${spec.id}`, type: "declarative", spec }));
     await openShell(page, { theme, widgets, os: "macos" });
+    // Before Linear is signed in, a preview that reads it waits: its notice has the one primary action.
+    await page.getByRole("button", { name: "Add widget" }).click();
+    await page.getByRole("dialog", { name: "Add a widget" }).getByRole("button", { name: /^Ask Nova/ }).click();
+    const asking = page.getByRole("dialog", { name: "Ask Nova to make a widget" });
+    await asking.getByRole("textbox").fill("Today's checklist from Linear");
+    await asking.getByRole("button", { name: "Make it" }).click();
+    await asking.getByTestId("account-notice").waitFor();
+    await page.waitForTimeout(300);
+    await shot(page, `${label}-59-ask-widget-held`);
+    await asking.getByRole("button", { name: "Close" }).click();
     // Linear needs sign-in on every mock account (task #23): sign it in, so every layout draws.
     await page.getByRole("button", { name: /^Connect Linear on slot/ }).first().click();
     // The pointer leaves the tiles, so no tile's tools show.
@@ -336,6 +346,18 @@ for (const theme of ["dark", "light"] as const) {
     await page.locator("#service").scrollIntoViewIfNeeded();
     await page.waitForTimeout(300);
     await shot(page, `${label}-29-settings-service-developer-off`);
+  });
+
+  test(`a long tile title in ${label}`, async ({ page }) => {
+    // One line at rest; in full while the header is focused (or hovered), the tools over its end.
+    const long = "Open pull requests waiting on my review in web, api, mobile, docs and infra repo";
+    const specs = [EXAMPLE_SPECS[0]!, EXAMPLE_SPECS.find((s) => s.id === "signups-this-week")!, { ...EXAMPLE_SPECS[0]!, id: "long-prs", title: long }];
+    await openShell(page, { theme, widgets: specs.map((spec) => ({ id: `w-${spec.id}`, type: "declarative", spec })) });
+    const tile = page.getByRole("region", { name: long, exact: true });
+    await tile.getByTestId("declarative-body").waitFor();
+    await tile.getByRole("button", { name: `${long} settings` }).focus();
+    await page.waitForTimeout(400);
+    await shot(page, `${label}-60-tile-title-focus`);
   });
 
   // Task #21: the window chrome per OS, "+ New session", and every step of an SSH session.

@@ -343,11 +343,16 @@ describe("Ask Nova to make a widget", () => {
     expect(notice.textContent).toMatch(/Linear/);
     const checklistRuns = async () => (await services.engine.runs()).filter((r) => r.kind === "widget_refresh" && r.title.startsWith("Today's checklist"));
     expect(await checklistRuns()).toHaveLength(0);
+    // One primary action while it's held: the notice's Connect. Add to Home stays, quiet.
+    const primaries = () => [...dialog.querySelectorAll(".button--primary")].map((b) => b.textContent);
+    expect(primaries()).toEqual([expect.stringMatching(/^Connect Linear on slot/)]);
+    expect(within(dialog).getByRole("button", { name: "Add to Home" }).hasAttribute("disabled")).toBe(false);
     fireEvent.click(within(notice).getAllByRole("button", { name: /^Connect Linear on slot/ })[0]!);
     // Signed in: the preview runs its one dry-run refresh and draws.
     expect(await within(preview).findByText("Sign off the pricing copy")).toBeTruthy();
     expect(within(preview).queryByTestId("account-notice")).toBeNull();
     expect(await checklistRuns()).toHaveLength(1);
+    expect(primaries()).toEqual(["Add to Home"]);
   });
 
   it("edits the simple fields (title, layout, how often, source) and previews the change", async () => {

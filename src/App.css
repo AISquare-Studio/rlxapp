@@ -725,10 +725,13 @@ input[type="color"] {
 }
 
 .widget__header {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--rlx-space-2);
+  /* The tools' height (.icon-button--sm), so revealing them never moves the tile's content. */
+  min-height: 26px;
   cursor: grab;
 }
 
@@ -2520,9 +2523,18 @@ input[type="color"] {
   margin: 0;
 }
 
-/* A widget's own tools appear on hover or focus anywhere in it; its items reveal their own text. */
+/*
+ * A widget's own tools appear on hover or focus anywhere in it, over the header's end: they take
+ * no room at rest, so the title keeps the whole line. Its items reveal their own text.
+ */
 .widget .widget__tools {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  padding-left: var(--rlx-space-2);
+  background: var(--rlx-panel);
   opacity: 0;
+  transform: translateY(-50%);
   transition: opacity var(--rlx-motion);
 }
 
@@ -2533,7 +2545,11 @@ input[type="color"] {
 
 @media (hover: none) {
   .widget .widget__tools {
+    position: static;
+    padding-left: 0;
+    background: none;
     opacity: 1;
+    transform: none;
   }
 }
 
@@ -3313,19 +3329,58 @@ label.account-option,
 /* Calm: grouped by spacing, one border width, no dividers between rows, secondary text revealed. */
 .widget__title {
   display: flex;
+  flex: 1 1 auto;
   align-items: center;
   gap: var(--rlx-space-2);
   min-width: 0;
 }
 
+/* One line, however long; the full title is on the header's hover or focus (.widget__full). */
+.widget__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .widget__icon {
   display: inline-flex;
+  flex: none;
   color: var(--rlx-muted);
 }
 
 .widget__badge {
+  flex: none;
   color: var(--rlx-muted);
   font-weight: 500;
+}
+
+/* A cut-off (or tool-covered) title in full, under the header while it's hovered or focused. */
+.widget__full {
+  position: absolute;
+  top: calc(100% + var(--rlx-space-1));
+  right: 0;
+  left: 0;
+  z-index: 5;
+  margin: 0;
+  padding: var(--rlx-space-2) var(--rlx-space-3);
+  background: var(--rlx-surface);
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  border-radius: var(--rlx-radius-sm);
+  box-shadow: var(--rlx-shadow-overlay);
+  font-size: var(--rlx-text-md);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity var(--rlx-motion);
+}
+
+.widget__header:hover .widget__full,
+.widget__header:focus-within .widget__full {
+  visibility: visible;
+  opacity: 1;
 }
 
 .decl {

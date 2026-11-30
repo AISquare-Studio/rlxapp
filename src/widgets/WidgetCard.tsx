@@ -1,4 +1,4 @@
-import type { DragEvent, ReactNode } from "react";
+import { useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { Icon, type IconName } from "../ui/Icon.tsx";
 
 export interface WidgetCardProps {
@@ -20,9 +20,35 @@ export interface WidgetCardProps {
   children: ReactNode;
 }
 
-/** A widget's frame: title, status line, its own actions, and reorder/remove controls. */
+/**
+ * Whether a title needs its full text shown: when it's cut off, or when the tools (revealed over
+ * the header's right end) would cover it. Measured whenever the header, the title or the tools
+ * resize (a new title resizes its box).
+ */
+function useClipped() {
+  const header = useRef<HTMLElement>(null);
+  const name = useRef<HTMLSpanElement>(null);
+  const tools = useRef<HTMLDivElement>(null);
+  const [clipped, setClipped] = useState(false);
+  useEffect(() => {
+    const [h, n, t] = [header.current, name.current, tools.current];
+    if (!h || !n || !t || typeof ResizeObserver === "undefined") return;
+    // The title's room while the tools show. offsetLeft is from the header (it's positioned).
+    const observer = new ResizeObserver(() => setClipped(n.offsetLeft + n.scrollWidth > h.clientWidth - t.offsetWidth));
+    for (const el of [h, n, t]) observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  return { header, name, tools, clipped };
+}
+
+/**
+ * A widget's frame: title, status line, its own actions, and reorder/remove controls. The title
+ * keeps one line; the tools take no room until hover or focus, when they show over the header's
+ * end, and a title they'd cover (or that's cut off) shows in full on the header's hover or focus.
+ */
 export function WidgetCard(props: WidgetCardProps) {
   const { id, title, index, count, wide, tall, status, actions, icon, badge, onMove, onRemove, onDropWidget, children } = props;
+  const { header, name, tools, clipped } = useClipped();
   const onDragStart = (event: DragEvent) => {
     event.dataTransfer.setData("text/x-rlx-widget", id);
     event.dataTransfer.effectAllowed = "move";
@@ -42,17 +68,24 @@ export function WidgetCard(props: WidgetCardProps) {
       onDragOver={(e) => e.preventDefault()}
       onDrop={onDrop}
     >
-      <header className="widget__header" draggable onDragStart={onDragStart}>
+      <header className="widget__header" ref={header} draggable onDragStart={onDragStart}>
         <h3 className="widget__title">
           {icon ? (
             <span className="widget__icon" aria-hidden="true">
               <Icon name={icon} size={16} />
             </span>
           ) : null}
-          {title}
+          <span className="widget__name" ref={name}>
+            {title}
+          </span>
           {badge ? <span className="mode-chip widget__badge">{badge}</span> : null}
         </h3>
-        <div className="widget__tools">
+        {clipped ? (
+          <p className="widget__full" aria-hidden="true" data-testid="widget-full-title">
+            {title}
+          </p>
+        ) : null}
+        <div className="widget__tools" ref={tools}>
           {actions}
           <button type="button" className="icon-button icon-button--sm" aria-label={`Move ${title} earlier`} disabled={index === 0} onClick={() => onMove(index - 1)}>
             <Icon name="left" size={16} />
