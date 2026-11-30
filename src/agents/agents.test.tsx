@@ -255,7 +255,7 @@ describe("Start of day", () => {
     fireEvent.click(within(draft).getByRole("button", { name: "Undo" }));
     expect(within(draft).queryByText(/Sending in 10 seconds/)).toBeNull();
     fireEvent.click(within(draft).getByRole("button", { name: /Send/ }));
-    // After the hold, the gate withdraws the item at the host, then sends once the host confirms.
+    // After the hold, the gate claims the send at the host under its rule, then sends once the host confirms.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10_000);
     });

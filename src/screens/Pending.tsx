@@ -1,7 +1,21 @@
 import { useId, useRef, useState, type FormEvent } from "react";
 import { connectorLabel } from "../core/connectors.ts";
 import { isReadOnly, requestWhy } from "../core/pairing.ts";
-import { APPROVE_CHOICE, PAIR_APPROVE, assumedItems, closedItems, decidedLine, openItems, type PendingAnswer, type PendingItem, type SuggestedAnswer } from "../core/pending.ts";
+import {
+  APPROVE_CHOICE,
+  PAIR_APPROVE,
+  STALE_APPROVAL_MS,
+  assumedItems,
+  closedItems,
+  decidedLine,
+  openItems,
+  sentByRule,
+  sentItems,
+  staleLine,
+  type PendingAnswer,
+  type PendingItem,
+  type SuggestedAnswer,
+} from "../core/pending.ts";
 import type { PairingDecider } from "../engine/demo.ts";
 import { useNow } from "../engine/hooks.ts";
 import { useApp } from "../state/context.ts";
@@ -20,6 +34,7 @@ export function Pending() {
   const { state, demo, toast } = useApp();
   const now = useNow(30_000);
   const open = openItems(state.pending);
+  const sent = sentItems(state.pending);
   const assumed = assumedItems(state.pending);
   const closed = closedItems(state.pending);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -54,6 +69,14 @@ export function Pending() {
         { label: "A new item arrives (demo)", onSelect: () => demo.addPendingItem() },
         // Another surface decides the oldest open approval. Only a paired app device's Approve
         // sends; the terminal's gets rlxd's not_gate, which the terminal shows, not the app.
+        {
+          // Approved on Desk PC a day and a minute ago, while this app wasn't looking: too old to send unseen.
+          label: "Approve on another device yesterday (demo)",
+          onSelect: () =>
+            void demo.decideApprovalElsewhere("device", "approve", STALE_APPROVAL_MS + 60_000).then((result) => {
+              if (!result) toast("No approval is waiting.", "info");
+            }),
+        },
         ...(["device", "terminal"] as const).flatMap((from) =>
           (["approve", "discard"] as const).map((decision) => ({
             label: `${decision === "approve" ? "Approve" : "Discard"} ${from === "device" ? "on another device" : "in the terminal"} (demo)`,
@@ -111,6 +134,19 @@ export function Pending() {
           </p>
         )}
       </section>
+
+      {sent.length ? (
+        <section className="pending__section" aria-labelledby="pending-sent-title" data-testid="pending-sent">
+          <h2 className="section-title" id="pending-sent-title">
+            Sent for you: confirm
+          </h2>
+          <ul className="card-list">
+            {sent.map((item) => (
+              <SentCard key={item.id} item={item} now={now} />
+            ))}
+          </ul>
+        </section>
+      ) : null}
 
       {assumed.length ? (
         <section className="pending__section" aria-labelledby="pending-assumed-title" data-testid="pending-assumed">
@@ -176,6 +212,8 @@ function PendingCard({ item, now, onAnswered }: { item: PendingItem; now: number
   const approval = item.kind === "approval";
   // Until this device is paired it answers nothing: the card shows, its answers wait.
   const readOnly = isReadOnly(state.pairing);
+  // An approval too old to send unseen: one quiet line, and Approve reads "Send now".
+  const stale = staleLine(item, (then) => ago(now, then));
   // A send (or a pairing) is decided only by its two answers, never dismissed from a menu.
   const more: MenuItem[] = approval
     ? item.draftId
@@ -199,6 +237,11 @@ function PendingCard({ item, now, onAnswered }: { item: PendingItem; now: number
         </span>
       </div>
       <p className="pending-card__text">{item.text}</p>
+      {stale ? (
+        <p className="muted pending-card__note" data-testid="pending-stale">
+          {stale}
+        </p>
+      ) : null}
       {item.draft ? <DraftPreview item={item} /> : null}
       {item.pairing ? (
         <details className="fold" data-testid="pairing-request-why">
@@ -214,7 +257,13 @@ function PendingCard({ item, now, onAnswered }: { item: PendingItem; now: number
           terminal and enter the code {item.pairing.device} shows.
         </p>
       ) : (
-        <Answers item={item} primary={item.pairing ? PAIR_APPROVE : approval ? APPROVE_CHOICE : undefined} onAnswer={answer} disabled={readOnly} />
+        <Answers
+          item={item}
+          primary={item.pairing ? PAIR_APPROVE : approval ? APPROVE_CHOICE : undefined}
+          rename={stale ? { [APPROVE_CHOICE]: "Send now" } : undefined}
+          onAnswer={answer}
+          disabled={readOnly}
+        />
       )}
       {item.note ? <p className="muted pending-card__note">Your note: “{item.note}”. Nothing was sent.</p> : null}
     </li>
@@ -269,12 +318,15 @@ function Answers({
   item,
   primary,
   exclude,
+  rename,
   onAnswer,
   disabled = false,
 }: {
   item: PendingItem;
   primary?: string;
   exclude?: string;
+  /** A suggested answer's button text, when the card words it otherwise ("Send now"); the answer is the same. */
+  rename?: Record<string, string>;
   onAnswer: (answer: PendingAnswer) => void;
   /** Read-only (this device isn't paired): the answers show, and wait. */
   disabled?: boolean;
@@ -308,7 +360,7 @@ function Answers({
               disabled={disabled}
               onClick={() => onAnswer({ kind: "choice", label: s.label })}
             >
-              {s.label}
+              {rename?.[s.label] ?? s.label}
               {s.description ? (
                 <span id={`${hintId}-${i}`} hidden>
                   {s.description}
@@ -338,6 +390,34 @@ function Answers({
         </form>
       )}
     </div>
+  );
+}
+
+/**
+ * A draft the gate sent under its rule (Auto, a standing approval). It went out once; the host
+ * keeps it open, owner-only, until the person has seen it. One quiet line and one action.
+ */
+function SentCard({ item, now }: { item: PendingItem; now: number }) {
+  const { core } = useApp();
+  const titleId = useId();
+  const at = item.carriedBy?.at ?? item.sourceResolved?.at;
+  return (
+    <li className="card pending-card reveal-host" data-testid="sent-card" aria-labelledby={titleId}>
+      <div className="pending-card__head">
+        <strong id={titleId} className="pending-card__title">
+          {item.title}
+        </strong>
+      </div>
+      <p className="muted pending-card__note" data-testid="sent-line">
+        {sentByRule(item.carriedBy?.rule)}
+        {at !== undefined ? ` · ${ago(now, at)}` : ""}
+      </p>
+      <div className="button-row">
+        <button type="button" className="button button--sm button--primary" onClick={() => void core.confirmSent(item.id)}>
+          OK
+        </button>
+      </div>
+    </li>
   );
 }
 

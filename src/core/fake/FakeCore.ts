@@ -47,6 +47,7 @@ import {
   isGateDevice,
   newestSeq,
   normalisePending,
+  type CarryRule,
   type NewPendingItem,
   type PendingAnswer,
   type PendingDraft,
@@ -139,8 +140,11 @@ export class FakeCore implements Core {
   private readonly followed = new Map<RunId, Unsubscribe>();
   /** Approval items whose host-confirmed decision this gate carried out (or is claiming): each at most once. */
   private readonly executed = new Set<string>();
-  /** Items the gate is withdrawing itself (Auto, a standing approval), with its reason. */
-  private readonly withdrawals = new Map<string, { by: "auto" | "standing approval"; reason: string }>();
+  /**
+   * Drafts whose claim under a rule (Auto, a standing approval) came back `stale_approval`, by
+   * item id: they wait for the person's Send now. This app's own note; the host's item is unchanged.
+   */
+  private readonly staleRules = new Map<string, CarryRule>();
   /** Auto's holds, by draft id, so Undo can stop one. */
   private readonly holds = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly jobs = new Map<string, WidgetJob>();
@@ -1185,14 +1189,15 @@ export class FakeCore implements Core {
         id,
         setTimeout(() => {
           this.holds.delete(id);
-          void this.withdrawAndSend(id, "auto");
+          void this.sendUnderRule(id, "auto");
         }, HOLD_MS),
       );
       return "held";
     }
     if (mode === "preapproved" && covered) {
-      await this.withdrawAndSend(id, "standing approval");
-      return this.sent(id) ? "sent" : "refused";
+      await this.sendUnderRule(id, "standing");
+      if (this.sent(id)) return "sent";
+      return this.state.pending.some((i) => i.draftId === id && i.staleRule) ? "stale" : "refused";
     }
     return "refused";
   }
@@ -1233,11 +1238,17 @@ export class FakeCore implements Core {
   }
 
   /**
-   * The gate sends without the owner (Auto's hold, a standing approval): it withdraws the item at
-   * the host first, and sends only if the host confirms its withdrawal. If a surface decided the
-   * draft meanwhile, that decision is what the gate carries out.
+   * The gate sends without the owner (Auto's hold, a standing approval). It takes the same
+   * first-wins claim at the host as an approval does, under its rule (`pending.carry {id, auto:
+   * true, rule}`, rlx #691 6.3), and sends only what the host confirmed. The host records the rule,
+   * never an answer or a dismissal by the person, and keeps the item open for the person's
+   * confirm. Otherwise nothing is sent:
+   * - a Discard that landed first, on any device, closed the item (`not_open`): the draft goes;
+   * - another device claimed it first (`already_carried`): it was sent there, and the draft goes;
+   * - the draft waited more than 24 h (`stale_approval`): it waits for the person's Send now;
+   * - a person decided it meanwhile (`not_approved`): that decision is what the gate carries out.
    */
-  private async withdrawAndSend(draftId: string, by: "auto" | "standing approval"): Promise<void> {
+  private async sendUnderRule(draftId: string, rule: CarryRule): Promise<void> {
     const draft = this.state.drafts.find((d) => d.id === draftId);
     if (!draft) return;
     // Auto's hold ended, or a standing approval covers it, while this device is unconfirmed:
@@ -1249,17 +1260,29 @@ export class FakeCore implements Core {
     }
     const item = await this.itemFor(draft);
     if (!item) return;
-    // Checked again after that wait: the host is never told "Sent by Auto…" about a send this
-    // device, unpaired or updated meanwhile, won't make.
+    // Checked again after that wait: the host is never asked to claim a send this device,
+    // unpaired or updated meanwhile, won't make.
     if (!isConfirmed(this.state.pairing)) {
       this.holdBack(draftId);
       return;
     }
-    const reason = by === "auto" ? "Sent by Auto after its 10-second hold" : "Sent under your standing approval";
-    this.withdrawals.set(item.id, { by, reason });
-    const confirmed = await this.engine.pending.dismiss(item.id, reason).catch(() => null);
-    if (confirmed) await this.executeGate(confirmed);
-    this.withdrawals.delete(item.id);
+    const claim = await this.engine.pending.carry(item.id, { rule }).catch((error: unknown) => {
+      console.error("pending.carry() failed", error);
+      return null;
+    });
+    if (claim?.ok) {
+      this.executed.add(item.id);
+      this.sendDraft(draftId, rule === "auto" ? "auto" : "standing approval");
+    } else if (claim?.error === "stale_approval") {
+      this.staleRules.set(item.id, rule);
+    } else if (claim?.error === "already_carried") {
+      this.executed.add(item.id);
+      this.dropDraft(draftId);
+    } else if (claim?.item) {
+      await this.executeGate(claim.item);
+    }
+    // Nothing was claimed here (the host refused, or didn't answer): a draft still held waits, unsent.
+    if (this.state.drafts.find((d) => d.id === draftId)?.status === "held") this.patchDraft(draftId, { status: "pending" });
     await this.readPending();
   }
 
@@ -1267,8 +1290,9 @@ export class FakeCore implements Core {
    * The gate carries out a decision the host recorded, once per item:
    * - an Approve that a paired app device made (this one, or another): the gate claims the send
    *   at the host first (`pending.carry`), and sends only what it claimed. If another device, or
-   *   this one before a relaunch, claimed it already, it was sent: the local draft goes, unsent;
-   * - the gate's own confirmed withdrawal (Auto's hold, a standing approval) sends under that;
+   *   this one before a relaunch, claimed it already, it was sent: the local draft goes, unsent.
+   *   An Approve more than 24 h old isn't sent (`stale_approval`): the host reopens the item,
+   *   and the person confirms it again here;
    * - a Discard from any surface, or a dismissal, sends nothing.
    * An Approve that names no paired app device never sends (rlxd answers the TUI, the CLI,
    * Remote and an unpaired device `not_gate`; this check fails closed if a host ever records one).
@@ -1278,12 +1302,6 @@ export class FakeCore implements Core {
   private async executeGate(item: PendingItem): Promise<void> {
     // A pairing request is rlxd's gate's to carry out, never a send.
     if (item.kind !== "approval" || item.pairing || item.status === "open" || item.status === "assumed" || this.executed.has(item.id)) return;
-    const own = this.withdrawals.get(item.id);
-    if (item.status === "dismissed" && own && item.delivery === own.reason) {
-      this.executed.add(item.id);
-      this.deliver(item, own.by);
-      return;
-    }
     if (item.status === "dismissed" || item.answer === DISCARD_CHOICE) {
       this.executed.add(item.id);
       if (item.draftId) this.dropDraft(item.draftId);
@@ -1302,7 +1320,8 @@ export class FakeCore implements Core {
     if (claim?.ok) this.deliver(item, "owner");
     else if (claim?.error === "already_carried" && item.draftId) this.dropDraft(item.draftId);
     // The host didn't answer: the next read tries the claim again (it is still once, at the host).
-    else if (!claim) this.executed.delete(item.id);
+    // A stale approval came back open: the person's fresh Approve is a new decision to carry out.
+    else if (!claim || claim.error === "stale_approval") this.executed.delete(item.id);
   }
 
   /**
@@ -1400,9 +1419,20 @@ export class FakeCore implements Core {
   private applyPending(hostItems: PendingItem[], seen: number, gateDevices: string[]): void {
     // The owner-only rule holds whatever the host says (it fails closed). This device never shows
     // a request to pair itself (it can't vouch for itself), nor any pairing request before it
-    // knows which device it is.
+    // knows which device it is. A draft whose claim under a rule came back stale says so while it
+    // is still open; once decided, the note goes.
+    for (const id of this.staleRules.keys()) {
+      const item = hostItems.find((i) => i.id === id);
+      if (item?.status !== "open" || item.sourceResolved) this.staleRules.delete(id);
+    }
     const self = pairingDevice(this.state.pairing);
-    const items = hostItems.filter((item) => !item.pairing || (self !== undefined && !isOwnPairingRequest(item, self))).map(normalisePending);
+    const items = hostItems
+      .filter((item) => !item.pairing || (self !== undefined && !isOwnPairingRequest(item, self)))
+      .map(normalisePending)
+      .map((item) => {
+        const rule = this.staleRules.get(item.id);
+        return rule ? { ...item, staleRule: rule } : item;
+      });
     // While the section is on screen here (a visible window), what arrives counts as seen, on every device.
     const newest = newestSeq(items);
     const open = this.viewing?.kind === "pending";
@@ -1422,12 +1452,15 @@ export class FakeCore implements Core {
    */
   private followGateDecisions(items: PendingItem[]): void {
     for (const item of items) {
-      if (item.kind !== "approval" || item.pairing || item.status === "open" || this.executed.has(item.id)) continue;
+      if (item.kind !== "approval" || item.pairing || this.executed.has(item.id)) continue;
+      // Claimed already (by a person's approval, or by the gate under its rule, which leaves the
+      // item open for a confirm): it was sent once, so a local copy of its draft goes, unsent.
       if (item.carriedBy) {
         this.executed.add(item.id);
         if (item.draftId) this.dropDraft(item.draftId);
         continue;
       }
+      if (item.status === "open") continue;
       void this.executeGate(item);
     }
   }
@@ -1478,6 +1511,13 @@ export class FakeCore implements Core {
     if (item.kind === "approval" && answer.kind === "choice" && answer.label !== APPROVE_CHOICE && answer.label !== DISCARD_CHOICE) return;
     const confirmed = await this.engine.pending.answer(id, answer).catch(() => null);
     if (confirmed) await this.executeGate(confirmed);
+    await this.readPending();
+  }
+
+  async confirmSent(id: string): Promise<void> {
+    const item = this.state.pending.find((i) => i.id === id);
+    if (item?.status !== "open" || !item.sourceResolved) return;
+    await this.engine.pending.confirm(id).catch(() => null);
     await this.readPending();
   }
 

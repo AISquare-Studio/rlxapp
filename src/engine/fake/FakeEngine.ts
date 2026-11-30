@@ -221,8 +221,8 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls, Previe
     this.pending.openElsewhere();
   }
 
-  decideApprovalElsewhere(from: keyof typeof ELSEWHERE, decision: "approve" | "discard"): Promise<PendingCall | null> {
-    return this.pending.decideElsewhere(from, decision);
+  decideApprovalElsewhere(from: keyof typeof ELSEWHERE, decision: "approve" | "discard", agoMs?: number): Promise<PendingCall | null> {
+    return this.pending.decideElsewhere(from, decision, agoMs);
   }
 
   pairingScenario(): PairingScenario {

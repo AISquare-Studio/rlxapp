@@ -11,13 +11,17 @@ import {
   canAssume,
   closedItems,
   decidedLine,
+  STALE_APPROVAL_MS,
   isGateDevice,
   isOwnerOnly,
+  isStaleApproval,
   newestSeq,
   normalisePending,
   openItems,
   osBadge,
   pendingUnread,
+  sentItems,
+  staleLine,
   type NewPendingItem,
   type PendingDevice,
   type PendingItem,
@@ -390,8 +394,8 @@ describe("who decides a send (rlx #691 6.3)", () => {
     });
     expect(pending.dismissFrom(REMOTE, "pnd-seed-absent-write")).toMatchObject({ ok: false, error: "not_open" });
     const held = await pending.add({ ...fresh({ key: "draft:d9", kind: "approval", topic: "sending" }), suggested: [{ label: APPROVE_CHOICE }, { label: DISCARD_CHOICE }] });
-    const withdrawn = await pending.dismiss(held.id, "Sent by Auto after its 10-second hold");
-    expect(withdrawn).toMatchObject({ status: "dismissed", dismissedBy: "asker", delivery: "Sent by Auto after its 10-second hold" });
+    const withdrawn = await pending.dismiss(held.id, "No longer needed");
+    expect(withdrawn).toMatchObject({ status: "dismissed", dismissedBy: "asker", delivery: "No longer needed" });
     expect(withdrawn?.answeredDevice).toBeUndefined();
   });
 
@@ -408,11 +412,131 @@ describe("who decides a send (rlx #691 6.3)", () => {
     expect(await pending.carry("nope")).toEqual({ ok: false, error: "not_found" });
   });
 
+  /** A draft the app's gate holds: the `app_draft` source, which a rule may send. */
+  const heldDraft = (pending: FakePending, id: string) =>
+    pending.add({ ...fresh({ key: `draft:${id}`, kind: "approval", topic: "sending" }), draftId: id, suggested: [{ label: APPROVE_CHOICE }, { label: DISCARD_CHOICE }] });
+  const HOUR = 60 * 60_000;
+
+  it("claims a draft under its rule (carry with auto): the first claim wins, recorded by its rule, never by the person", async () => {
+    const { pending, tick } = store(seedPending(0));
+    const held = await heldDraft(pending, "d1");
+    tick(5);
+    const sent = await pending.carry(held.id, { rule: "auto" });
+    expect(sent).toMatchObject({
+      ok: true,
+      item: { status: "open", sourceResolved: { how: "gate_decided", origin: "unknown", at: 5 }, carriedBy: { device: "Work laptop", at: 5, rule: "auto" }, delivery: "Sent by Auto" },
+    });
+    // Never the person's: no answer, no dismissal, no device that decided.
+    for (const field of ["answer", "answeredBy", "answeredAt", "answeredDevice", "dismissedBy"]) expect(sent.item).not.toHaveProperty(field);
+    // Another device's claim, under any rule, loses: nothing is sent twice.
+    expect(pending.carryFrom(OTHER_DEVICE, held.id, { rule: "standing" })).toMatchObject({ ok: false, error: "already_carried", item: { carriedBy: { device: "Work laptop" } } });
+    // Only an app device claims; only the app's own drafts go under a rule.
+    const other = await heldDraft(pending, "d2");
+    for (const device of [TUI, CLI, REMOTE]) expect(pending.carryFrom(device, other.id, { rule: "auto" })).toMatchObject({ ok: false, error: "not_gate" });
+    expect(await pending.carry("pnd-seed-absent-write", { rule: "auto" })).toMatchObject({ ok: false, error: "not_approved" });
+    // A standing approval's claim says so.
+    expect(await pending.carry(other.id, { rule: "standing" })).toMatchObject({ ok: true, item: { carriedBy: { rule: "standing" }, delivery: "Sent under your standing approval" } });
+    // It isn't a decision any more: an Approve or Discard gets already_answered. A later Discard
+    // only closes the item: the send already went, and the claim stays on it.
+    expect(await pending.answerFrom(OTHER_DEVICE, held.id, discard)).toMatchObject({ ok: false, error: "already_answered" });
+    expect(pending.dismissFrom(OTHER_DEVICE, held.id)).toMatchObject({ ok: true, item: { status: "dismissed", carriedBy: { device: "Work laptop", rule: "auto" } } });
+    // The person confirms what the rule sent: answered "elsewhere", and nothing more is sent.
+    expect(await pending.confirm(other.id)).toMatchObject({ status: "answered", answeredBy: "elsewhere", confirmed: true, carriedBy: { rule: "standing" } });
+    expect(await pending.confirm("pnd-seed-board")).toMatchObject({ status: "open" });
+  });
+
+  it("lets a Discard that landed first win over a rule's claim: not_open, and nothing is claimed", async () => {
+    const { pending } = store();
+    const byTerminal = await heldDraft(pending, "d1");
+    const byDesk = await heldDraft(pending, "d2");
+    expect(pending.dismissFrom(TUI, byTerminal.id)).toMatchObject({ ok: true });
+    await pending.answerFrom(OTHER_DEVICE, byDesk.id, discard);
+    for (const id of [byTerminal.id, byDesk.id]) {
+      expect(await pending.carry(id, { rule: "auto" })).toMatchObject({ ok: false, error: "not_open" });
+      expect(await pending.show(id)).not.toHaveProperty("carriedBy");
+    }
+  });
+
+  it("refuses a claim more than 24 h after the approval, by the host's clock; a person's stale approval comes back open", async () => {
+    const { pending, tick } = store(seedPending(0));
+    const approval = async () => {
+      const added = await pending.add({ ...fresh({ key: `absent:${Math.random()}`, kind: "approval", topic: "sending" }), suggested: [{ label: APPROVE_CHOICE }, { label: DISCARD_CHOICE }] });
+      await pending.answerFrom(OTHER_DEVICE, added.id, approve);
+      return added.id;
+    };
+    const fresh1 = await approval();
+    const exact = await approval();
+    const stale = await approval();
+    tick(24 * HOUR - 60_000);
+    expect(await pending.carry(fresh1)).toMatchObject({ ok: true });
+    tick(60_000);
+    // Exactly 24 h is still fresh.
+    expect(await pending.carry(exact)).toMatchObject({ ok: true });
+    tick(60_000);
+    const refused = await pending.carry(stale);
+    expect(refused).toMatchObject({ ok: false, error: "stale_approval", item: { status: "open", reopened: { reason: "stale_approval", previous: { answeredAt: 0, answeredDevice: OTHER_DEVICE } } } });
+    const reopened = await pending.show(stale);
+    expect(reopened).toMatchObject({ status: "open" });
+    for (const field of ["answer", "answeredBy", "answeredAt", "answeredDevice", "carriedBy"]) expect(reopened).not.toHaveProperty(field);
+    // Not claimable as it is: it wasn't approved again.
+    expect(await pending.carry(stale)).toMatchObject({ ok: false, error: "not_approved" });
+    // The fresh confirm is the person's Approve again, from a paired app device only.
+    for (const device of [TUI, CLI, REMOTE]) expect(await pending.answerFrom(device, stale, approve)).toMatchObject({ ok: false, error: "not_gate", item: { status: "open" } });
+    expect(await pending.answer(stale, approve)).toMatchObject({ status: "answered", answeredDevice: THIS_DEVICE });
+    expect(await pending.show(stale)).not.toHaveProperty("reopened");
+    expect(await pending.carry(stale)).toMatchObject({ ok: true, item: { carriedBy: { device: "Work laptop" } } });
+  });
+
+  it("fails closed on a clock that reads earlier than the approval, and holds a draft under a rule to the same 24 h", async () => {
+    const { pending, tick, at } = store();
+    const skewed = await pending.add({ ...fresh({ key: "absent:skew", kind: "approval", topic: "sending" }), suggested: [{ label: APPROVE_CHOICE }, { label: DISCARD_CHOICE }] });
+    // Recorded a minute ahead of the host's clock now: the clock went back.
+    await pending.answerFrom(OTHER_DEVICE, skewed.id, approve, at() + 60_000);
+    expect(await pending.carry(skewed.id)).toMatchObject({ ok: false, error: "stale_approval", item: { status: "open" } });
+    // A draft under a rule is as old as its item. A stale one stays open, exactly as it was.
+    const held = await heldDraft(pending, "d1");
+    tick(24 * HOUR + 60_000);
+    expect(await pending.carry(held.id, { rule: "auto" })).toMatchObject({ ok: false, error: "stale_approval" });
+    const after = await pending.show(held.id);
+    expect(after).toMatchObject({ status: "open" });
+    for (const field of ["sourceResolved", "carriedBy", "reopened", "answer"]) expect(after).not.toHaveProperty(field);
+  });
+
+  it("words the 24 h rule in one quiet line, and keeps what a rule sent out of the waiting list", () => {
+    const now = 50 * HOUR;
+    const words = (then: number) => (now - then >= 24 * HOUR && now - then < 48 * HOUR ? "yesterday" : "earlier");
+    const approval = (patch: Partial<PendingItem>) => item({ kind: "approval", suggested: [{ label: APPROVE_CHOICE }, { label: DISCARD_CHOICE }], ...patch });
+    expect(staleLine(approval({ reopened: { reason: "stale_approval", previous: { answeredAt: now - 25 * HOUR, answeredDevice: OTHER_DEVICE } } }), words)).toBe(
+      "Approved yesterday on Desk PC · confirm to send now",
+    );
+    expect(staleLine(approval({ staleRule: "auto" }), words)).toBe("Held over a day under Auto · confirm to send now");
+    expect(staleLine(approval({ staleRule: "standing" }), words)).toBe("Held over a day under your standing approval · confirm to send now");
+    expect(staleLine(approval({}), words)).toBeNull();
+    expect(staleLine(approval({ status: "answered", staleRule: "auto" }), words)).toBeNull();
+    const sent = approval({ id: "sent", sourceResolved: { how: "gate_decided", origin: "unknown", at: 1 }, carriedBy: { device: "Work laptop", at: 1, rule: "auto" } });
+    const waiting = approval({ id: "waiting" });
+    expect(openItems([sent, waiting]).map((i) => i.id)).toEqual(["waiting"]);
+    expect(sentItems([sent, waiting]).map((i) => i.id)).toEqual(["sent"]);
+  });
+
+  it("decides staleness with the host's times alone, failing closed", () => {
+    expect(isStaleApproval(0, STALE_APPROVAL_MS)).toBe(false);
+    expect(isStaleApproval(0, STALE_APPROVAL_MS + 1)).toBe(true);
+    expect(isStaleApproval(10, 9)).toBe(true);
+    expect(isStaleApproval(undefined, 0)).toBe(true);
+    expect(isStaleApproval(Number.NaN, 0)).toBe(true);
+  });
+
   it("plays the demo's other surfaces on the oldest open approval", async () => {
     const { pending } = store(seedPending(0));
     expect(await pending.decideElsewhere("terminal", "approve")).toMatchObject({ ok: false, error: "not_gate", item: { id: "pnd-seed-absent-write" } });
     expect(await pending.decideElsewhere("terminal", "discard")).toMatchObject({ ok: true, item: { status: "dismissed", answeredDevice: ELSEWHERE.terminal } });
     expect(await pending.decideElsewhere("device", "approve")).toBeNull();
+    // An Approve made a day ago, while this app wasn't looking.
+    const { pending: later, tick } = store(seedPending(0));
+    tick(48 * HOUR);
+    expect(await later.decideElsewhere("device", "approve", 25 * HOUR)).toMatchObject({ ok: true, item: { answeredAt: 23 * HOUR, answeredDevice: OTHER_DEVICE } });
+    expect(await later.carry("pnd-seed-absent-write")).toMatchObject({ ok: false, error: "stale_approval" });
   });
 
   it("says who decided in one quiet line, the same on every device", () => {

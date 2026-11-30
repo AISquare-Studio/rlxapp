@@ -274,6 +274,11 @@ export interface Core {
   askToPair(): Promise<void>;
   /** `rlxd gate unpair <device>`: only while this device is paired. Resolves whether it was unpaired. */
   unpairDevice(name: string): Promise<boolean>;
+  /**
+   * The person saw a draft the gate sent under its rule (Auto, a standing approval): the item it
+   * left open for their confirm closes. Nothing is sent.
+   */
+  confirmSent(id: string): Promise<void>;
   /** Closes an open item unanswered; an approval's draft is discarded. */
   dismissPending(id: string): Promise<void>;
   /** The section was seen: the shared marker moves to the newest item (`view` does this too). */

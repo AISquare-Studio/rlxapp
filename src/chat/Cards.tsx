@@ -124,7 +124,11 @@ function EmailDraftCard({ draftId }: { draftId: string }) {
 
   const send = () => {
     // The core's gate decides: sent now, or held for Auto's 10 seconds.
-    void core.send(draft.id).then((result) => result === "sent" && toast(`Sent to ${draft.destination}`, "success"));
+    void core.send(draft.id).then((result) => {
+      if (result === "sent") toast(`Sent to ${draft.destination}`, "success");
+      // Too old to send unseen under a standing approval: the person confirms it in Pending.
+      else if (result === "stale") toast("This draft waited over a day. Confirm it in Pending on you to send it.", "info");
+    });
   };
 
   return (

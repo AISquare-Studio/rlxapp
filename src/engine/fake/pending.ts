@@ -14,7 +14,10 @@ import {
   canAssume,
   isGateDevice,
   isOwnerOnly,
+  isStaleApproval,
   newestSeq,
+  sentByRule,
+  type CarryRule,
   type NewPendingItem,
   type PendingAnswer,
   type PendingCall,
@@ -145,16 +148,63 @@ export class FakePending implements PendingApi {
     return Promise.resolve(result.ok ? result.item : (result.item ?? null));
   }
 
-  carry(id: string): Promise<PendingCall> {
+  carry(id: string, auto?: { rule: CarryRule }): Promise<PendingCall> {
+    return Promise.resolve(this.carryFrom(this.hooks.device, id, auto));
+  }
+
+  confirm(id: string): Promise<PendingItem | null> {
     const item = this.find(id);
-    if (!item) return Promise.resolve({ ok: false, error: "not_found" });
-    // Only an app connection in the gate role claims a send (`not_gate` otherwise).
-    if (!this.isPairedApp(this.hooks.device)) return Promise.resolve({ ok: false, error: "not_gate", item: structuredClone(item) });
-    if (item.carriedBy) return Promise.resolve({ ok: false, error: "already_carried", item: structuredClone(item) });
+    if (!item) return Promise.resolve(null);
+    // Only what happened at the source waits for a confirm here: a draft the gate sent under its rule.
+    if (item.status !== "open" || !item.sourceResolved) return Promise.resolve(structuredClone(item));
+    return Promise.resolve(this.patch(id, { status: "answered", answeredBy: "elsewhere", answeredAt: this.hooks.now(), confirmed: true }));
+  }
+
+  /**
+   * A claim from any client (rlx #691 6.3), in rlxd's order: the caller (only a paired app
+   * device claims: `not_gate`), an earlier claim (`already_carried`), what the item is
+   * (`not_open`, `not_approved`), then its age by the host's clock (`stale_approval`).
+   */
+  carryFrom(device: PendingDevice, id: string, auto?: { rule: CarryRule }): PendingCall {
+    const item = this.find(id);
+    if (!item) return { ok: false, error: "not_found" };
+    const refuse = (error: "not_gate" | "already_carried" | "not_open" | "not_approved" | "stale_approval", at: PendingItem = item): PendingCall => ({
+      ok: false,
+      error,
+      item: structuredClone(at),
+    });
+    if (!this.isPairedApp(device)) return refuse("not_gate");
+    if (item.carriedBy) return refuse("already_carried");
+    const now = this.hooks.now();
+    const carriedBy = { device: device.name ?? "", at: now };
+
+    if (auto) {
+      // Only a draft the app's gate holds, still open, with no answer: the person's decisions
+      // send only through their own approval. A Discard that landed first closed it.
+      if (item.kind !== "approval" || !item.draftId) return refuse("not_approved");
+      if (item.status !== "open" || item.sourceResolved) return refuse("not_open");
+      // A draft under a rule is as old as its item: a stale one stays open, as it was.
+      if (isStaleApproval(item.createdAt, now)) return refuse("stale_approval");
+      const sent = this.patch(id, {
+        sourceResolved: { how: "gate_decided", origin: "unknown", at: now },
+        carriedBy: { ...carriedBy, rule: auto.rule },
+        delivery: sentByRule(auto.rule),
+      });
+      return sent ? { ok: true, item: sent } : { ok: false, error: "not_found" };
+    }
+
     const approved = item.kind === "approval" && item.status === "answered" && item.answer === APPROVE_CHOICE && this.isPairedApp(item.answeredDevice);
-    if (!approved) return Promise.resolve({ ok: false, error: "not_approved", item: structuredClone(item) });
-    const carried = this.patch(id, { carriedBy: { device: this.hooks.device.name ?? "", at: this.hooks.now() } });
-    return Promise.resolve(carried ? { ok: true, item: carried } : { ok: false, error: "not_found" });
+    if (!approved) return refuse("not_approved");
+    if (isStaleApproval(item.answeredAt, now)) {
+      // The person's approval went stale: the item comes back open in the same commit
+      // (`pending.reopened {reason: "stale_approval"}`), its answer cleared and kept as `previous`.
+      const { answer: _a, answeredBy: _b, answeredAt, answeredDevice, delivery: _d, ...rest } = item;
+      const reopened: PendingItem = { ...rest, status: "open", reopened: { reason: "stale_approval", previous: { answeredAt, answeredDevice } } };
+      this.replace(reopened);
+      return refuse("stale_approval", reopened);
+    }
+    const carried = this.patch(id, { carriedBy });
+    return carried ? { ok: true, item: carried } : { ok: false, error: "not_found" };
   }
 
   /**
@@ -163,20 +213,22 @@ export class FakePending implements PendingApi {
    * app device answers an approval: `not_gate`), then the status (the first answer wins:
    * `already_answered`), then the answer itself (`bad_answer`).
    */
-  async answerFrom(device: PendingDevice, id: string, answer: PendingAnswer): Promise<PendingCall> {
+  async answerFrom(device: PendingDevice, id: string, answer: PendingAnswer, answeredAt?: number): Promise<PendingCall> {
     const item = this.find(id);
     if (!item) return { ok: false, error: "not_found" };
     const refuse = (error: "not_gate" | "already_answered" | "bad_answer"): PendingCall => ({ ok: false, error, item: structuredClone(item) });
     if (item.kind === "approval" && !this.isPairedApp(device)) return refuse("not_gate");
     // A device never vouches for itself: its own pairing request is never its to answer.
     if (item.pairing && item.pairing.device === device.name) return refuse("not_gate");
-    if (item.status !== "open" && item.status !== "assumed") return refuse("already_answered");
+    // A draft the gate already sent under its rule is decided: it waits only for a confirm.
+    if ((item.status !== "open" && item.status !== "assumed") || item.sourceResolved) return refuse("already_answered");
     const text = answer.kind === "choice" ? answer.label : answer.text.trim();
     const applies = text !== "" && (answer.kind === "text" || item.suggested.some((s) => s.label === answer.label));
     if (!applies) return refuse("bad_answer");
-    const at = this.hooks.now();
+    const at = answeredAt ?? this.hooks.now();
     const done = (patch: Partial<PendingItem>): PendingCall => {
-      const next = this.patch(id, patch);
+      // A fresh decision replaces a stale one: the item no longer says it was reopened.
+      const next = this.patch(id, patch.status ? { ...patch, reopened: undefined } : patch);
       return next ? { ok: true, item: next } : { ok: false, error: "not_found" };
     };
 
@@ -227,7 +279,8 @@ export class FakePending implements PendingApi {
   /**
    * A dismissal from any client. The person may dismiss from every surface, so an
    * approval's Discard works from the TUI, the CLI and Remote too: a dismissal never sends. With
-   * a `reason`, the item's asker withdraws it (the app's gate, sending under Auto).
+   * a `reason`, the item's asker withdraws it and says why. The gate never withdraws a send this
+   * way: under Auto or a standing approval it claims it (`carry` with its rule).
    */
   dismissFrom(device: PendingDevice, id: string, reason?: string): PendingCall {
     const item = this.find(id);
@@ -327,7 +380,13 @@ export class FakePending implements PendingApi {
   /** Time passes for the list: every item is `ms` older, then the manager makes its pass. */
   advance(ms: number): void {
     const back = (t: number | undefined) => (t === undefined ? undefined : t - ms);
-    this.items = this.items.map((item) => ({ ...item, createdAt: item.createdAt - ms, assumeAfter: back(item.assumeAfter), answeredAt: back(item.answeredAt) }));
+    this.items = this.items.map((item) => ({
+      ...item,
+      createdAt: item.createdAt - ms,
+      assumeAfter: back(item.assumeAfter),
+      answeredAt: back(item.answeredAt),
+      ...(item.reopened ? { reopened: { ...item.reopened, previous: { ...item.reopened.previous, answeredAt: back(item.reopened.previous.answeredAt) } } } : {}),
+    }));
     if (!this.assumeDue()) this.changed();
   }
 
@@ -342,11 +401,13 @@ export class FakePending implements PendingApi {
    * Discard. Any other surface's Discard is a dismissal, since only the app answers a gate item;
    * its Approve gets `not_gate`, and nothing changes. Null when no approval is open.
    */
-  async decideElsewhere(from: keyof typeof ELSEWHERE, decision: "approve" | "discard"): Promise<PendingCall | null> {
-    const item = this.items.filter((i) => i.kind === "approval" && !i.pairing && i.status === "open").sort((a, b) => a.createdAt - b.createdAt)[0];
+  async decideElsewhere(from: keyof typeof ELSEWHERE, decision: "approve" | "discard", agoMs = 0): Promise<PendingCall | null> {
+    // The oldest send approval still waiting on a decision: never a pairing request, nor one the gate already sent under its rule.
+    const item = this.items.filter((i) => i.kind === "approval" && !i.pairing && i.status === "open" && !i.sourceResolved).sort((a, b) => a.createdAt - b.createdAt)[0];
     if (!item) return null;
     const device: PendingDevice = ELSEWHERE[from];
-    if (decision === "approve") return this.answerFrom(device, item.id, { kind: "choice", label: APPROVE_CHOICE });
+    // With `agoMs`, it was approved that long ago, while this app wasn't looking: its claim comes only now.
+    if (decision === "approve") return this.answerFrom(device, item.id, { kind: "choice", label: APPROVE_CHOICE }, this.hooks.now() - agoMs);
     return device.surface === "app" ? this.answerFrom(device, item.id, { kind: "choice", label: DISCARD_CHOICE }) : this.dismissFrom(device, item.id);
   }
 
@@ -369,11 +430,19 @@ export class FakePending implements PendingApi {
     return this.items.find((item) => item.id === id);
   }
 
+  private replace(next: PendingItem): void {
+    this.items = this.items.map((item) => (item.id === next.id ? next : item));
+    this.changed();
+  }
+
   private patch(id: string, patch: Partial<PendingItem>): PendingItem | null {
     let next: PendingItem | null = null;
     this.items = this.items.map((item) => {
       if (item.id !== id) return item;
-      next = { ...item, ...patch };
+      const merged: PendingItem = { ...item, ...patch };
+      // A field the patch clears is gone, as it is from the host's item: not kept as undefined.
+      for (const [key, value] of Object.entries(patch)) if (value === undefined) delete merged[key as keyof PendingItem];
+      next = merged;
       return next;
     });
     this.changed();
