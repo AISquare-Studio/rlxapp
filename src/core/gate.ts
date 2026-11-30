@@ -23,4 +23,5 @@ export function sendCheck(draft: Draft, settings: Pick<Settings, "sendModes">, a
 }
 
 /** What `Core.send` did: sent now, held for Auto's 10 seconds, or refused (it needs the owner). */
-export type SendResult = "sent" | "held" | "refused";
+/** `stale`: a standing approval's claim found the draft more than 24 h old; it waits for the person's Send now in Pending. */
+export type SendResult = "sent" | "held" | "refused" | "stale";

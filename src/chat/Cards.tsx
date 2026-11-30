@@ -3,6 +3,7 @@ import { SignOff } from "../brand/SignOff.tsx";
 import { connectorLabel } from "../core/connectors.ts";
 import { sendCheck } from "../core/gate.ts";
 import { isReadOnly } from "../core/pairing.ts";
+import { heldOverADayLine } from "../core/pending.ts";
 import { scheduleLabel } from "../state/agents.ts";
 import { useApp } from "../state/context.ts";
 import type { Card, Message, PriorityItem, SourceLink } from "../state/model.ts";
@@ -111,6 +112,8 @@ function EmailDraftCard({ draftId }: { draftId: string }) {
   }
 
   const { mode, covered, canSend } = sendCheck(draft, state.settings, state.approvals);
+  // Auto's hold (or a standing approval) found it over a day old: one quiet line says where to confirm it.
+  const heldOverADay = heldOverADayLine(state.pending.find((i) => i.draftId === draft.id));
   const hint =
     draft.status === "held"
       ? "Sending in 10 seconds. You can undo."
@@ -124,7 +127,11 @@ function EmailDraftCard({ draftId }: { draftId: string }) {
 
   const send = () => {
     // The core's gate decides: sent now, or held for Auto's 10 seconds.
-    void core.send(draft.id).then((result) => result === "sent" && toast(`Sent to ${draft.destination}`, "success"));
+    void core.send(draft.id).then((result) => {
+      if (result === "sent") toast(`Sent to ${draft.destination}`, "success");
+      // Too old to send unseen under a standing approval: the person confirms it in Pending.
+      else if (result === "stale") toast("This draft waited over a day. Confirm it in Pending on you to send it.", "info");
+    });
   };
 
   return (
@@ -200,10 +207,16 @@ function EmailDraftCard({ draftId }: { draftId: string }) {
                 ...(readOnly ? [] : [{ label: "Discard", onSelect: () => void core.discardDraft(draft.id) }]),
               ]}
             />
-            <span className="muted card-msg__hint reveal">{hint}</span>
+            {/* Held over a day, the line below says what to do: the mode's hint would only compete with it. */}
+            {heldOverADay ? null : <span className="muted card-msg__hint reveal">{hint}</span>}
           </>
         )}
       </div>
+      {heldOverADay && draft.status !== "held" ? (
+        <p className="muted card-msg__hint draft__held-over" data-testid="draft-held-over-a-day">
+          {heldOverADay}
+        </p>
+      ) : null}
     </div>
   );
 }

@@ -5,7 +5,7 @@
  * `RlxEngine` lives in the Rust core and talks to rlxd; the UI shell runs on `FakeEngine`
  * (./fake/), which implements the same shapes with scripted, mock data.
  */
-import type { NewPendingItem, PendingAnswer, PendingCall, PendingItem } from "../core/pending.ts";
+import type { CarryFailure, CarryRule, NewPendingItem, PendingAnswer, PendingCall, PendingItem } from "../core/pending.ts";
 
 export type RunId = string;
 
@@ -266,16 +266,47 @@ export interface PendingApi {
   /**
    * `pending.dismiss`: closes an open item without an answer. Without a `reason`, the person
    * dismissed it (an approval's Discard from any surface: it never sends); with one, its asker
-   * withdrew it and says why (e.g. the gate sent the draft under Auto).
+   * withdrew it and says why. The gate never withdraws a send: it claims it (`carry`).
    */
   dismiss(id: string, reason?: string): Promise<PendingItem | null>;
   /**
    * `pending.carry` (rlx #691, 6.3): claims an approved item's send for this device, once across
    * every device and relaunch. The first claim wins; a later one gets `already_carried`, and an
    * item that wasn't approved by a paired app device gets `not_approved`. The app sends only
-   * what it claimed.
+   * what it claimed. Only an app-role connection claims (`not_gate` otherwise).
+   *
+   * With `auto`, the gate claims a draft it sends under its rule (Auto after its hold, or a
+   * standing approval): `pending.carry {id, auto: true, rule}`. Only an open draft item with no
+   * answer; the host records the rule (`source_resolved {how: "gate_decided"}`), never an answer
+   * or a dismissal by the person, and the item stays open for the person's confirm. A Discard
+   * that landed first closed it: `not_open`, and nothing is sent.
+   *
+   * The 24 h rule (Decision 1 (c)): a claim more than 24 h after the approval gets
+   * `stale_approval`. Only times the host recorded on its own clock count, failing closed on
+   * skew: the person's `answeredAt`, or, under a rule, the item's `createdAt`, which the host
+   * stamps when it first lists the draft (a source's own time is never taken). A person's stale
+   * approval comes back open (`reopened`), so the person approves it again in the app; a stale
+   * draft under a rule stays open as it was.
+   *
+   * Once claimed, an answer or a Discard from any surface gets `already_carried`: a send that
+   * went can't be recalled, and is never recorded as "nothing was sent".
    */
-  carry(id: string): Promise<PendingCall>;
+  carry(id: string, auto?: { rule: CarryRule }): Promise<PendingCall>;
+  /**
+   * `pending.carry {id, failed}` (provisional; align to rlx #691 6.3's outcome report, where a
+   * failed delivery reopens the item): this device claimed the send, and its sink refused before
+   * anything went (an unpair or an update landed mid-claim). The host clears the claim, records
+   * "Not sent: this device isn't confirmed", and reopens the item for a fresh confirm
+   * (`reopened {reason: "not_sent"}`), so the next Send isn't lost to this device's own claim.
+   * Only the device that holds the claim may report it (`already_carried` otherwise).
+   */
+  carryFailed(id: string, failure: CarryFailure): Promise<PendingCall>;
+  /**
+   * `pending.confirm`: the person accepts what happened at the source, here a draft the gate sent
+   * under its rule (`sourceResolved`). It closes as answered `elsewhere`, and nothing is sent.
+   * Resolves with the item, unchanged if there was nothing to confirm; null for an unknown id.
+   */
+  confirm(id: string): Promise<PendingItem | null>;
   /**
    * `pending.seen`: the per-user last-seen marker (the newest item seq seen, on any device).
    * With a seq it moves the marker forward to it (never back); resolves with the marker.

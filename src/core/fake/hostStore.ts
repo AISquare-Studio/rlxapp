@@ -23,6 +23,7 @@ export class LocalHostStore implements HostStore {
       if (!raw) return null;
       const parsed = JSON.parse(raw) as Partial<HostData>;
       const data: HostData = { settings: parsed.settings ?? {}, agents: Array.isArray(parsed.agents) ? parsed.agents : [] };
+      if (parsed.staleRules && typeof parsed.staleRules === "object") data.staleRules = parsed.staleRules;
       return typeof parsed.migratedFrom === "string" ? { ...data, migratedFrom: parsed.migratedFrom } : data;
     } catch {
       return null;

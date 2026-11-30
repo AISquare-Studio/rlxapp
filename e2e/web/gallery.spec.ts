@@ -259,6 +259,75 @@ for (const theme of ["dark", "light"] as const) {
     await shot(page, `${label}-37-settings-pending-off`);
   });
 
+  test(`a stale approval and a send by Auto in ${label}`, async ({ page }) => {
+    test.setTimeout(90_000);
+    await openShell(page, { theme });
+    const nav = page.getByRole("navigation", { name: "Navigation" });
+    await nav.getByRole("button", { name: /^Pending on you/ }).click();
+    // Desk PC approved the denied post a day and a minute ago: too old to send unseen.
+    await page.getByRole("button", { name: "More actions for Pending on you" }).click();
+    await page.getByRole("menuitem", { name: "Approve on another device yesterday (demo)" }).click();
+    const stale = page.getByTestId("pending-card").filter({ has: page.getByTestId("pending-stale") });
+    await stale.waitFor();
+    await stale.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(300);
+    await shot(page, `${label}-68-pending-stale-approval`);
+
+    // Auto sends the Start of day agent's drafted reply: it waits in Pending for the person to see.
+    await nav.getByRole("button", { name: "Settings" }).click();
+    await page.getByRole("group", { name: "Gmail" }).getByRole("radio", { name: "Auto" }).click();
+    await page.getByLabel("Type AUTO to confirm").fill("AUTO");
+    await page.getByRole("button", { name: "Turn on Auto" }).click();
+    await page.getByRole("button", { name: "Manager, setup assistant" }).click();
+    await page.getByLabel("Message Manager").fill("Every weekday at 9 give me a start of day briefing");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await page.getByTestId("proposal-card").getByRole("button", { name: "Confirm" }).click();
+    await page.getByRole("button", { name: "Dashboard" }).click();
+    await page.getByRole("region", { name: "Start of day" }).getByRole("button", { name: /Simulate 9:00/ }).click();
+    await page.getByRole("alert", { name: "Notification: Start of day" }).getByRole("button", { name: "Open" }).click();
+    const draft = page.getByTestId("messages").getByTestId("email-draft-card").first();
+    await draft.getByRole("button", { name: /Send/ }).click();
+    await draft.getByText("Sent", { exact: true }).waitFor({ timeout: 20_000 });
+    await nav.getByRole("button", { name: /^Pending on you/ }).click();
+    const sent = page.getByTestId("pending-sent");
+    await sent.waitFor();
+    await page.locator(".toast").first().waitFor({ state: "detached", timeout: 6000 }).catch(() => {});
+    await sent.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(300);
+    await shot(page, `${label}-69-pending-sent-by-auto`);
+  });
+
+  test(`a draft held over a day under Auto in ${label}`, async ({ page }) => {
+    test.setTimeout(90_000);
+    await openShell(page, { theme });
+    const nav = page.getByRole("navigation", { name: "Navigation" });
+    await nav.getByRole("button", { name: "Settings" }).click();
+    await page.getByRole("group", { name: "Gmail" }).getByRole("radio", { name: "Auto" }).click();
+    await page.getByLabel("Type AUTO to confirm").fill("AUTO");
+    await page.getByRole("button", { name: "Turn on Auto" }).click();
+    await page.getByRole("button", { name: "Manager, setup assistant" }).click();
+    await page.getByLabel("Message Manager").fill("Every weekday at 9 give me a start of day briefing");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await page.getByTestId("proposal-card").getByRole("button", { name: "Confirm" }).click();
+    await page.getByRole("button", { name: "Dashboard" }).click();
+    await page.getByRole("region", { name: "Start of day" }).getByRole("button", { name: /Simulate 9:00/ }).click();
+    await page.getByRole("alert", { name: "Notification: Start of day" }).getByRole("button", { name: "Open" }).click();
+    await page.getByTestId("messages").getByTestId("email-draft-card").first().getByRole("button", { name: /Send/ }).click();
+    // The app slept through Auto's hold: a day passed by the host's clock.
+    await nav.getByRole("button", { name: /^Pending on you/ }).click();
+    await page.getByRole("button", { name: "More actions for Pending on you" }).click();
+    await page.getByRole("menuitem", { name: "Skip ahead a day (demo)" }).click();
+    await page.getByTestId("pending-stale").filter({ hasText: "under Auto" }).waitFor({ timeout: 20_000 });
+    await page.getByRole("list", { name: "Agent channels" }).getByRole("button", { name: /^Start of day/ }).click();
+    const draft = page.getByTestId("messages").getByTestId("email-draft-card").first();
+    await draft.getByTestId("draft-held-over-a-day").waitFor();
+    await page.locator(".toast").first().waitFor({ state: "detached", timeout: 6000 }).catch(() => {});
+    await draft.scrollIntoViewIfNeeded();
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(300);
+    await shot(page, `${label}-70-chat-draft-held-over-a-day`);
+  });
+
   test(`Using account in ${label}`, async ({ page }) => {
     await openShell(page, { theme });
     const slack = page.getByRole("region", { name: "Slack digest" });

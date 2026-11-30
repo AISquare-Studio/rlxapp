@@ -65,8 +65,12 @@ export interface DemoControls {
    * ("Desk PC"), or `terminal`, rlx's TUI. Only a paired app device's Approve sends; the
    * terminal's gets `not_gate` and changes nothing. A Discard from either never sends.
    * Resolves with rlxd's answer to that surface, or null when no approval is open.
+   *
+   * With `agoMs`, the Approve was made that long ago while this app wasn't looking, so its claim
+   * comes only now: past 24 h, the host refuses it (`stale_approval`) and the person confirms it
+   * again here.
    */
-  decideApprovalElsewhere(from: "device" | "terminal", decision: "approve" | "discard"): Promise<PendingCall | null>;
+  decideApprovalElsewhere(from: "device" | "terminal", decision: "approve" | "discard", agoMs?: number): Promise<PendingCall | null>;
 
   // ---- pairing this device (unsigned builds) ---------------------------------------------------
   /** This device's pairing scenario now. */

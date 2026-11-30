@@ -88,15 +88,65 @@ export type PendingRefusal =
   | "already_answered"
   /** The item is closed: nothing to dismiss. */
   | "not_open"
-  /** `pending.carry`: another device claimed this send first (rlx #691, 6.3). */
+  /**
+   * `pending.carry`: another device claimed this send first (rlx #691, 6.3). Also an answer or a
+   * Discard after the gate's claim under its rule: the send already went, and a Discard can't
+   * recall it.
+   */
   | "already_carried"
   /** `pending.carry` of an item that wasn't approved. */
   | "not_approved"
+  /**
+   * `pending.carry` more than 24 h after the approval (rlx #691 6.3, Decision 1 (c)): nothing is
+   * claimed or sent. A person's stale approval comes back open (`reopened`); the person confirms
+   * it again in the app, from a paired app device.
+   */
+  | "stale_approval"
   /** An answer that doesn't fit the item: a choice that isn't one of its suggestions, or empty text. */
   | "bad_answer"
   | "not_found";
 
 export type PendingCall = { ok: true; item: PendingItem } | { ok: false; error: PendingRefusal; item?: PendingItem };
+
+/**
+ * The rule that sent a draft without the person: Auto, after its hold, or a standing approval
+ * (rlx #691 6.3, `pending.carry {id, auto: true, rule}`). The host records it (`delivery.rule`),
+ * never an answer or a dismissal by the person.
+ */
+export type CarryRule = "auto" | "standing";
+
+/** Why the host reopened an approval item (`pending.reopened`). */
+export type ReopenReason = "stale_approval" | "not_sent";
+
+/**
+ * Why a claimed send never went, as the claiming app reports it (`pending.carry {id, failed}`,
+ * align to rlx #691 6.3's outcome report): the sink refused because this device wasn't confirmed
+ * (an unpair or an update landed while the claim was in flight).
+ */
+export type CarryFailure = "not_confirmed";
+
+/** The host's record of a claimed send that never went: never "Sent". */
+export const NOT_SENT_UNCONFIRMED = "Not sent: this device isn't confirmed";
+
+/** What the app says when a Discard comes after a rule's send: it can't recall it. */
+export function alreadySentLine(rule: CarryRule | undefined): string {
+  return `Already sent under ${rule === "standing" ? "your standing approval" : "Auto"}: a Discard can't recall it.`;
+}
+
+/**
+ * A send claimed more than this long after its approval needs a fresh confirm (rlx #691 6.3,
+ * Decision 1 (c)): a stale approval never fires unseen days later.
+ */
+export const STALE_APPROVAL_MS = 24 * 60 * 60_000;
+
+/**
+ * Whether an approval made at `approvedAt` is too old to send at `now`, by the host's clock.
+ * Fails closed: no approval time, or a clock that reads earlier than the approval (skew), is
+ * stale. Exactly 24 h is still fresh.
+ */
+export function isStaleApproval(approvedAt: number | undefined, now: number): boolean {
+  return approvedAt === undefined || !Number.isFinite(approvedAt) || now < approvedAt || now - approvedAt > STALE_APPROVAL_MS;
+}
 
 /**
  * What an approval would send. A draft the app's gate holds has a `draftId` too; a write rlxd
@@ -132,12 +182,18 @@ export interface PendingItem {
   topic?: PendingTopic;
   /** Only the owner can decide: the asker marked it, or its topic is one of OWNER_ONLY_TOPICS. Never assumed. */
   ownerOnly: boolean;
+  /**
+   * When the host first listed it, on the host's own clock (the design's `created`). The host
+   * stamps it: a source's own time is never taken, so a client's clock never ages an item
+   * (rlx #691 6.3 (c): a draft under a rule is aged from this).
+   */
   createdAt: number;
   /** After this, the manager may assume the first suggested answer (never for owner-only items). */
   assumeAfter?: number;
   status: PendingStatus;
   answer?: string;
-  answeredBy?: "person" | "manager-assumed";
+  /** `elsewhere`: the person confirmed what happened at the source (a send the gate made under its rule). */
+  answeredBy?: "person" | "manager-assumed" | "elsewhere";
   answeredAt?: number;
   /**
    * Who decided it, and from where. On an answer, rlxd's `answered_device`; on a dismissal, the
@@ -146,8 +202,29 @@ export interface PendingItem {
   answeredDevice?: PendingDevice;
   /** Who closed it unanswered (`dismissed_by`): the person, its asker withdrawing it, or its source. */
   dismissedBy?: "person" | "asker" | "source";
-  /** The device whose app claimed an approved send (`pending.carry`, rlx #691 6.3): it is sent once, by that one device. */
-  carriedBy?: { device: string; at: number };
+  /**
+   * The device whose app claimed the send (`pending.carry`, rlx #691 6.3): it is sent once, by
+   * that one device. `rule` is set when the gate sent it under Auto or a standing approval.
+   */
+  carriedBy?: { device: string; at: number; rule?: CarryRule };
+  /**
+   * The gate decided it, not the person (`source_resolved {how: "gate_decided", origin:
+   * "unknown"}`): a draft sent under its rule. Owner-only, so it stays open until the person
+   * confirms it (`pending.confirm`).
+   */
+  sourceResolved?: { how: "gate_decided"; origin: "unknown"; at: number };
+  /**
+   * The host reopened it (`pending.reopened`): a claim found the person's approval more than
+   * 24 h old (`stale_approval`), or the device that claimed the send reported it never went
+   * (`not_sent`: its sink refused, as this device wasn't confirmed). `previous` is the approval
+   * it cleared, if any. Either way it waits for the person's fresh confirm.
+   */
+  reopened?: { reason: ReopenReason; previous: { answeredAt?: number; answeredDevice?: PendingDevice; rule?: CarryRule } };
+  /**
+   * Set by this app's core, never by the host: its gate's claim under `rule` came back
+   * `stale_approval` (the draft waited more than 24 h), so it waits for the person's Send now.
+   */
+  staleRule?: CarryRule;
   /** What the answer did: where it was delivered ("Posted on the board for coder-api"). */
   delivery?: string;
   /** The owner kept the manager's assumed answer. */
@@ -195,6 +272,9 @@ export type NewPendingItem = Omit<
   | "answeredDevice"
   | "dismissedBy"
   | "carriedBy"
+  | "sourceResolved"
+  | "reopened"
+  | "staleRule"
   | "delivery"
   | "confirmed"
   | "changed"
@@ -261,9 +341,53 @@ export function canAssume(item: PendingItem, now: number): boolean {
   return item.status === "open" && !isOwnerOnly(item) && item.assumeAfter !== undefined && now >= item.assumeAfter && item.suggested.length > 0;
 }
 
-/** Open items, oldest first: what waits longest comes first. An owner-only item is never "assumed": it waits here. */
+/**
+ * Open items, oldest first: what waits longest comes first. An owner-only item is never "assumed": it waits here.
+ * A draft the gate already sent under its rule isn't waiting on a decision: it is in sentItems().
+ */
 export function openItems(items: PendingItem[]): PendingItem[] {
-  return items.filter((item) => item.status === "open" || (item.status === "assumed" && isOwnerOnly(item))).sort((a, b) => a.createdAt - b.createdAt);
+  return items
+    .filter((item) => (item.status === "open" && !item.sourceResolved) || (item.status === "assumed" && isOwnerOnly(item)))
+    .sort((a, b) => a.createdAt - b.createdAt);
+}
+
+/** Drafts the gate sent under Auto or a standing approval, open for the person to confirm: newest first. */
+export function sentItems(items: PendingItem[]): PendingItem[] {
+  return items.filter((item) => item.status === "open" && item.sourceResolved).sort((a, b) => (b.carriedBy?.at ?? 0) - (a.carriedBy?.at ?? 0));
+}
+
+/** What a rule's send says, the same on every device: "Sent by Auto", "Sent under your standing approval". */
+export function sentByRule(rule: CarryRule | undefined): string {
+  return rule === "standing" ? "Sent under your standing approval" : "Sent by Auto";
+}
+
+/**
+ * A stale approval's one quiet line, or null when the item isn't waiting on a fresh confirm:
+ * "Approved yesterday on Desk PC · confirm to send now" (the person's approval, reopened by the
+ * host), or "Held over a day under Auto · confirm to send now" (the gate's claim came back stale).
+ * `ago` words a time ("yesterday", "3 days ago").
+ */
+export function staleLine(item: PendingItem, ago: (then: number) => string): string | null {
+  if (item.kind !== "approval" || item.status !== "open") return null;
+  if (item.reopened?.reason === "stale_approval") {
+    const { answeredAt, answeredDevice } = item.reopened.previous;
+    const when = answeredAt !== undefined ? ` ${ago(answeredAt)}` : "";
+    const where = answeredDevice ? ` ${decidedWhere(answeredDevice)}` : "";
+    return `Approved${when}${where} · confirm to send now`;
+  }
+  // The device that claimed it reported its send never went (it wasn't confirmed then).
+  if (item.reopened?.reason === "not_sent") return "Not sent: this device wasn't confirmed · confirm to send now";
+  if (item.staleRule) return `Held over a day ${item.staleRule === "standing" ? "under your standing approval" : "under Auto"} · confirm to send now`;
+  return null;
+}
+
+/**
+ * On the draft's own card (chat), the one quiet line when its rule can't send it any more (Auto's
+ * hold, or a standing approval, found it over a day old): the person confirms it in Pending.
+ */
+export function heldOverADayLine(item: PendingItem | undefined): string | null {
+  if (item?.kind !== "approval" || item.status !== "open" || !item.staleRule) return null;
+  return `Held over a day ${item.staleRule === "standing" ? "under your standing approval" : "under Auto"}: confirm it in Pending on you to send it.`;
 }
 
 /** What the manager assumed and the owner hasn't confirmed or changed yet: never an owner-only item. */

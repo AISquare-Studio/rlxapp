@@ -8,7 +8,7 @@ import { GMAIL, LINEAR, SLACK } from "../connectors.ts";
 import { DEVICE_STORAGE_KEY, DeviceStore, LEGACY_SETTINGS_KEY, migrateLegacySettings, type DeviceStorage } from "../device.ts";
 import { HOLD_MS } from "../gate.ts";
 import { MemoryHostStore, type HostStore } from "../host.ts";
-import { APPROVE_CHOICE, DISCARD_CHOICE, decidedLine, pendingUnread, type PendingDevice, type PendingItem } from "../pending.ts";
+import { APPROVE_CHOICE, DISCARD_CHOICE, decidedLine, pendingUnread, staleLine, type PendingDevice, type PendingItem } from "../pending.ts";
 import { EXAMPLE_SPECS, OPEN_PRS_SPEC } from "../widgetExamples.ts";
 import { usesAccount } from "../widgets.ts";
 import { FakeCore } from "./FakeCore.ts";
@@ -319,7 +319,7 @@ describe("FakeCore send gate", () => {
     vi.advanceTimersByTime(HOLD_MS);
     expect(core.snapshot().activity.some((a) => a.id === "act-d-seed-1")).toBe(false);
     await expect(core.send("d-seed-1")).resolves.toBe("held");
-    // After the hold, the gate withdraws the item at the host, then sends once the host confirms.
+    // After the hold, the gate claims the send at the host under its rule, then sends once the host confirms.
     await vi.advanceTimersByTimeAsync(HOLD_MS);
     await vi.waitFor(() => expect(core.snapshot().activity[0]).toMatchObject({ id: "act-d-seed-1", approvedBy: "auto" }));
     expect(core.snapshot().drafts).toEqual([]);
@@ -923,6 +923,260 @@ describe("FakeCore: only a paired app device approves a send", () => {
     expect(carry).not.toHaveBeenCalled();
     expect(byIdOf(second.core, item)?.carriedBy).toBeUndefined();
   });
+
+  // ---- Auto and standing approvals take the same claim; a stale approval waits (rlx #691 6.3) ----
+
+  const DAY = 24 * 60 * 60_000;
+  const discard = { kind: "choice", label: DISCARD_CHOICE } as const;
+  /** The seed's denied write, approved on Desk PC `ago` ms before the host's `now`. */
+  const approvedAgo = (now: number, ago: number) =>
+    seedPending(now).map((i) =>
+      i.id === "pnd-seed-absent-write"
+        ? { ...i, status: "answered" as const, answer: APPROVE_CHOICE, answeredBy: "person" as const, answeredAt: now - ago, answeredDevice: OTHER_DEVICE }
+        : i,
+    );
+
+  it("(a) Auto claims at the host first, then sends once, recorded by its rule: never answered or dismissed by the person", async () => {
+    vi.useFakeTimers();
+    const { core, engine } = make({ settings: { sendModes: { [SLACK]: "auto" } } });
+    const carry = vi.spyOn(engine.pending, "carry");
+    const dismiss = vi.spyOn(engine.pending, "dismiss");
+    await vi.waitFor(() => expect(itemOf(core, "d-seed-1")?.status).toBe("open"));
+    const id = itemOf(core, "d-seed-1")!.id;
+    await expect(core.send("d-seed-1")).resolves.toBe("held");
+    // Nothing is claimed or sent during the hold.
+    expect(carry).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(HOLD_MS);
+    await vi.waitFor(() => expect(sends(core, "d-seed-1")).toBe(1));
+    expect(carry).toHaveBeenCalledWith(id, { rule: "auto" });
+    expect(dismiss).not.toHaveBeenCalled();
+    expect(core.snapshot().activity.find((a) => a.id === "act-d-seed-1")?.approvedBy).toBe("auto");
+    const item = itemOf(core, "d-seed-1")!;
+    expect(item).toMatchObject({ status: "open", sourceResolved: { how: "gate_decided", origin: "unknown" }, carriedBy: { device: "Work laptop", rule: "auto" } });
+    for (const field of ["answer", "answeredBy", "answeredDevice", "dismissedBy"]) expect(item).not.toHaveProperty(field);
+    // Owner-only, so it stays for the person to see; they confirm it, and nothing is sent again.
+    await core.confirmSent(item.id);
+    expect(byIdOf(core, item.id)).toMatchObject({ status: "answered", answeredBy: "elsewhere", confirmed: true });
+    await core.markPendingSeen();
+    expect(sends(core, "d-seed-1")).toBe(1);
+  });
+
+  it("(a) a standing approval takes the same claim, under its own rule", async () => {
+    const { core, engine } = make({ settings: { sendModes: { [SLACK]: "preapproved" } } });
+    const carry = vi.spyOn(engine.pending, "carry");
+    const id = await core.createDraft({ origin: "widget", connector: SLACK, destination: "#dev", body: "CI is green.", context: "" });
+    await expect(core.send(id)).resolves.toBe("sent");
+    expect(carry).toHaveBeenCalledWith(itemOf(core, id)!.id, { rule: "standing" });
+    expect(sends(core, id)).toBe(1);
+    expect(core.snapshot().activity.find((a) => a.id === `act-${id}`)?.approvedBy).toBe("standing approval");
+    expect(itemOf(core, id)).toMatchObject({ status: "open", carriedBy: { rule: "standing" } });
+    expect(itemOf(core, id)?.answeredBy).toBeUndefined();
+  });
+
+  it("(b) a Discard on another device that lands before the claim wins: nothing is sent", async () => {
+    vi.useFakeTimers();
+    const { core, engine } = make({ settings: { sendModes: { [SLACK]: "auto" } } });
+    const fromDesk = await core.createDraft({ origin: "widget", connector: SLACK, destination: "#ops", body: "Deploy at 5.", context: "" });
+    const fromTerminal = await core.createDraft({ origin: "widget", connector: SLACK, destination: "#qa", body: "Freeze at 4.", context: "" });
+    await expect(core.send(fromDesk)).resolves.toBe("held");
+    await expect(core.send(fromTerminal)).resolves.toBe("held");
+    // During Auto's hold: Desk PC discards one, and the terminal the other.
+    await engine.pending.answerFrom(OTHER_DEVICE, itemOf(core, fromDesk)!.id, discard);
+    expect(engine.pending.dismissFrom(SURFACES[0]!, itemOf(core, fromTerminal)!.id)).toMatchObject({ ok: true });
+    await vi.advanceTimersByTimeAsync(HOLD_MS);
+    await vi.waitFor(() => expect(core.snapshot().drafts.filter((d) => d.id === fromDesk || d.id === fromTerminal)).toEqual([]));
+    await core.markPendingSeen();
+    expect(sends(core, fromDesk) + sends(core, fromTerminal)).toBe(0);
+    for (const id of [fromDesk, fromTerminal]) expect(itemOf(core, id)?.carriedBy).toBeUndefined();
+  });
+
+  it("never leaves a draft held when the host refuses the rule's claim: it waits, unsent", async () => {
+    vi.useFakeTimers();
+    const { core, engine } = make({ settings: { sendModes: { [SLACK]: "auto" } } });
+    await vi.waitFor(() => expect(itemOf(core, "d-seed-1")?.status).toBe("open"));
+    // rlxd refuses the claim (this connection lost the gate role) before the core has seen why.
+    vi.spyOn(engine.pending, "carry").mockResolvedValue({ ok: false, error: "not_gate", item: itemOf(core, "d-seed-1")! });
+    await expect(core.send("d-seed-1")).resolves.toBe("held");
+    await vi.advanceTimersByTimeAsync(HOLD_MS);
+    await vi.waitFor(() => expect(core.snapshot().drafts.find((d) => d.id === "d-seed-1")?.status).toBe("pending"));
+    expect(sends(core, "d-seed-1")).toBe(0);
+  });
+
+  it("(c) an approval claimed 24 h + 1 min after it isn't sent and asks for a fresh confirm; one at 23 h 59 min is sent", async () => {
+    let clock = Date.now();
+    const staleEngine = new FakeEngine({ stepMs: 5, now: () => clock, pending: approvedAgo(clock, DAY + 60_000) });
+    const stale = make({ engine: staleEngine, now: () => clock }).core;
+    await vi.waitFor(() => expect(byIdOf(stale, "pnd-seed-absent-write")?.reopened?.reason).toBe("stale_approval"));
+    await stale.markPendingSeen();
+    expect(sends(stale, "pnd-seed-absent-write")).toBe(0);
+    const reopened = byIdOf(stale, "pnd-seed-absent-write")!;
+    expect(reopened).toMatchObject({ status: "open", reopened: { previous: { answeredDevice: OTHER_DEVICE } } });
+    expect(staleLine(reopened, (then) => (clock - then > DAY ? "yesterday" : "today"))).toBe("Approved yesterday on Desk PC · confirm to send now");
+    // Send now: the person's fresh Approve, from this paired device. Sent once, by the owner.
+    await stale.answerPending("pnd-seed-absent-write", { kind: "choice", label: APPROVE_CHOICE });
+    await vi.waitFor(() => expect(sends(stale, "pnd-seed-absent-write")).toBe(1));
+    expect(stale.snapshot().activity.find((a) => a.id === "act-pnd-seed-absent-write")?.approvedBy).toBe("owner");
+
+    clock = Date.now();
+    const freshEngine = new FakeEngine({ stepMs: 5, now: () => clock, pending: approvedAgo(clock, DAY - 60_000) });
+    const fresh = make({ engine: freshEngine, now: () => clock }).core;
+    await vi.waitFor(() => expect(sends(fresh, "pnd-seed-absent-write")).toBe(1));
+    expect(byIdOf(fresh, "pnd-seed-absent-write")?.reopened).toBeUndefined();
+  });
+
+  it("(c) a draft held over a day under Auto, or a standing approval, isn't sent: it waits for the person's Send now", async () => {
+    vi.useFakeTimers();
+    const { core, engine } = make({ settings: { sendModes: { [SLACK]: "auto" } } });
+    await vi.waitFor(() => expect(itemOf(core, "d-seed-1")?.status).toBe("open"));
+    await expect(core.send("d-seed-1")).resolves.toBe("held");
+    // The app was asleep through the hold: a day passed before Auto's claim.
+    engine.advancePendingClock(DAY + 60_000);
+    await vi.advanceTimersByTimeAsync(HOLD_MS);
+    await vi.waitFor(() => expect(itemOf(core, "d-seed-1")?.staleRule).toBe("auto"));
+    expect(sends(core, "d-seed-1")).toBe(0);
+    expect(itemOf(core, "d-seed-1")).toMatchObject({ status: "open" });
+    expect(itemOf(core, "d-seed-1")?.carriedBy).toBeUndefined();
+    expect(core.snapshot().drafts.find((d) => d.id === "d-seed-1")?.status).toBe("pending");
+    await core.answerPending(itemOf(core, "d-seed-1")!.id, { kind: "choice", label: APPROVE_CHOICE });
+    await vi.waitFor(() => expect(sends(core, "d-seed-1")).toBe(1));
+    expect(itemOf(core, "d-seed-1")?.staleRule).toBeUndefined();
+
+    // A standing approval: the send says so, and nothing goes.
+    await core.setSendMode(SLACK, "preapproved");
+    const old = await core.createDraft({ origin: "widget", connector: SLACK, destination: "#dev", body: "CI is green.", context: "" });
+    engine.advancePendingClock(DAY + 60_000);
+    await expect(core.send(old)).resolves.toBe("stale");
+    expect(sends(core, old)).toBe(0);
+    expect(itemOf(core, old)?.staleRule).toBe("standing");
+  });
+
+  it("(c) a draft held over a day, then sent in Auto mode, needs the person's confirm even though they just pressed Send", async () => {
+    vi.useFakeTimers();
+    const { core, engine } = make({ settings: { sendModes: { [SLACK]: "auto" } } });
+    await vi.waitFor(() => expect(itemOf(core, "d-seed-1")?.status).toBe("open"));
+    // The gate held the draft for the person a day and a minute ago; they press Send only now.
+    engine.advancePendingClock(DAY + 60_000);
+    await expect(core.send("d-seed-1")).resolves.toBe("held");
+    await vi.advanceTimersByTimeAsync(HOLD_MS);
+    await vi.waitFor(() => expect(itemOf(core, "d-seed-1")?.staleRule).toBe("auto"));
+    expect(sends(core, "d-seed-1")).toBe(0);
+    expect(staleLine(itemOf(core, "d-seed-1")!, () => "")).toBe("Held over a day under Auto · confirm to send now");
+    // Send now is the person's Approve: sent once, by the owner.
+    await core.answerPending(itemOf(core, "d-seed-1")!.id, { kind: "choice", label: APPROVE_CHOICE });
+    await vi.waitFor(() => expect(sends(core, "d-seed-1")).toBe(1));
+    expect(core.snapshot().activity.find((a) => a.id === "act-d-seed-1")?.approvedBy).toBe("owner");
+  });
+
+  it("(c) ages a send under a rule by the host's own clock: an app clock 10 h fast still finds a draft the host listed 30 h ago stale", async () => {
+    let host = Date.now();
+    const engine = new FakeEngine({ stepMs: 5, now: () => host });
+    // The app's clock runs 10 h ahead of the host's: the draft it makes says so.
+    const { core } = make({ engine, now: () => host + 10 * 60 * 60_000, settings: { sendModes: { [SLACK]: "preapproved" } } });
+    const id = await core.createDraft({ origin: "widget", connector: SLACK, destination: "#dev", body: "CI is green.", context: "" });
+    await vi.waitFor(() => expect(itemOf(core, id)?.status).toBe("open"));
+    // The host listed it at its own time, whatever the app's draft said.
+    expect(itemOf(core, id)?.createdAt).toBe(host);
+    host += 30 * 60 * 60_000;
+    // By the app's clock it is 20 h old; by the host's, 30 h. The host's decides: stale.
+    await expect(core.send(id)).resolves.toBe("stale");
+    expect(sends(core, id)).toBe(0);
+    expect(itemOf(core, id)).toMatchObject({ status: "open", staleRule: "standing" });
+    expect(itemOf(core, id)?.carriedBy).toBeUndefined();
+  });
+
+  it("(c) the reason a draft waits survives a relaunch, and Send says so at once instead of holding it again", async () => {
+    vi.useFakeTimers();
+    const engine = new FakeEngine({ stepMs: 5 });
+    const host = new MemoryHostStore();
+    const storage = new MemoryStorage();
+    const first = make({ engine, host, storage, settings: { sendModes: { [SLACK]: "auto" } } });
+    await vi.waitFor(() => expect(itemOf(first.core, "d-seed-1")?.status).toBe("open"));
+    engine.advancePendingClock(DAY + 60_000);
+    await expect(first.core.send("d-seed-1")).resolves.toBe("held");
+    await vi.advanceTimersByTimeAsync(HOLD_MS);
+    await vi.waitFor(() => expect(itemOf(first.core, "d-seed-1")?.staleRule).toBe("auto"));
+    const id = itemOf(first.core, "d-seed-1")!.id;
+    expect(host.load()?.staleRules).toEqual({ [id]: "auto" });
+    // Pressing Send again doesn't hold it for another 10 seconds: it is stale, at once.
+    const carry = vi.spyOn(engine.pending, "carry");
+    await expect(first.core.send("d-seed-1")).resolves.toBe("stale");
+    expect(carry).not.toHaveBeenCalled();
+    first.core.dispose();
+
+    const second = make({ engine, host, storage, settings: { sendModes: { [SLACK]: "auto" } } });
+    await vi.waitFor(() => expect(itemOf(second.core, "d-seed-1")?.staleRule).toBe("auto"));
+    expect(staleLine(itemOf(second.core, "d-seed-1")!, () => "")).toBe("Held over a day under Auto · confirm to send now");
+    // Once the person decides it, the note goes, here and in the host's data.
+    await second.core.answerPending(id, { kind: "choice", label: APPROVE_CHOICE });
+    await vi.waitFor(() => expect(sends(second.core, "d-seed-1")).toBe(1));
+    expect(host.load()?.staleRules).toBeUndefined();
+  });
+
+  it("(b) a Discard after a rule's send is refused, here and from the terminal: never 'Discarded: nothing was sent'", async () => {
+    vi.useFakeTimers();
+    const { core, engine } = make({ settings: { sendModes: { [SLACK]: "auto" } } });
+    await vi.waitFor(() => expect(itemOf(core, "d-seed-1")?.status).toBe("open"));
+    const id = itemOf(core, "d-seed-1")!.id;
+    await core.send("d-seed-1");
+    await vi.advanceTimersByTimeAsync(HOLD_MS);
+    await vi.waitFor(() => expect(sends(core, "d-seed-1")).toBe(1));
+    // The terminal, and another device, discard it after the send: refused.
+    expect(engine.pending.dismissFrom(SURFACES[0]!, id)).toMatchObject({ ok: false, error: "already_carried" });
+    expect(await engine.pending.answerFrom(OTHER_DEVICE, id, discard)).toMatchObject({ ok: false, error: "already_carried" });
+    // This device's Discard, from a card it rendered before the send landed: refused too.
+    await core.answerPending(id, discard);
+    const item = byIdOf(core, id)!;
+    expect(item).toMatchObject({ status: "open", sourceResolved: { how: "gate_decided" }, carriedBy: { rule: "auto" }, delivery: "Sent by Auto" });
+    expect(item.dismissedBy).toBeUndefined();
+    expect(decidedLine(item, core.snapshot().gateDevices) ?? "").not.toMatch(/Discarded|nothing was sent/);
+    expect(sends(core, "d-seed-1")).toBe(1);
+  });
+
+  it("(c) fails closed on a host clock that reads earlier than the approval", async () => {
+    const clock = Date.now();
+    const engine = new FakeEngine({ stepMs: 5, now: () => clock, pending: approvedAgo(clock, -60_000) });
+    const { core } = make({ engine, now: () => clock });
+    await vi.waitFor(() => expect(byIdOf(core, "pnd-seed-absent-write")?.reopened?.reason).toBe("stale_approval"));
+    await core.markPendingSeen();
+    expect(sends(core, "pnd-seed-absent-write")).toBe(0);
+  });
+
+  it("(d) a fresh confirm from the terminal, the CLI or Remote gets not_gate, and nothing is sent", async () => {
+    const clock = Date.now();
+    const engine = new FakeEngine({ stepMs: 5, now: () => clock, pending: approvedAgo(clock, 2 * DAY) });
+    const { core } = make({ engine, now: () => clock });
+    await vi.waitFor(() => expect(byIdOf(core, "pnd-seed-absent-write")?.reopened?.reason).toBe("stale_approval"));
+    for (const device of SURFACES) {
+      expect(await engine.pending.answerFrom(device, "pnd-seed-absent-write", approve)).toMatchObject({ ok: false, error: "not_gate", item: { status: "open" } });
+    }
+    await core.markPendingSeen();
+    expect(byIdOf(core, "pnd-seed-absent-write")?.status).toBe("open");
+    expect(sends(core, "pnd-seed-absent-write")).toBe(0);
+  });
+
+  it("(e) a relaunch never sends again: not what a rule sent, nor a stale approval", async () => {
+    vi.useFakeTimers();
+    const clock = Date.now();
+    const engine = new FakeEngine({ stepMs: 5, pending: approvedAgo(clock, DAY + 60_000) });
+    const host = new MemoryHostStore();
+    const storage = new MemoryStorage();
+    const first = make({ engine, host, storage, settings: { sendModes: { [SLACK]: "auto" } } });
+    await vi.waitFor(() => expect(itemOf(first.core, "d-seed-1")?.status).toBe("open"));
+    await first.core.send("d-seed-1");
+    await vi.advanceTimersByTimeAsync(HOLD_MS);
+    await vi.waitFor(() => expect(sends(first.core, "d-seed-1")).toBe(1));
+    await vi.waitFor(() => expect(byIdOf(first.core, "pnd-seed-absent-write")?.reopened).toBeTruthy());
+    first.core.dispose();
+
+    const carry = vi.spyOn(engine.pending, "carry");
+    const second = make({ engine, host, storage });
+    await vi.waitFor(() => expect(itemOf(second.core, "d-seed-1")?.carriedBy?.rule).toBe("auto"));
+    await second.core.markPendingSeen();
+    // The seed's copy of the draft goes, unsent; the stale approval waits for the person.
+    expect(second.core.snapshot().drafts.some((d) => d.id === "d-seed-1")).toBe(false);
+    expect(sends(second.core, "d-seed-1") + sends(second.core, "pnd-seed-absent-write")).toBe(0);
+    expect(carry).not.toHaveBeenCalled();
+  });
 });
 
 describe("FakeCore Pending on you", () => {
@@ -1135,18 +1389,6 @@ describe("FakeCore Pending on you", () => {
     await core.discardDraft(id);
     await vi.waitFor(() => expect(core.snapshot().pending.find((i) => i.draftId === id)?.answer).toBe(DISCARD_CHOICE));
     expect(core.snapshot().pending.find((i) => i.draftId === "d-seed-1")).toMatchObject({ status: "answered", answer: APPROVE_CHOICE });
-  });
-
-  it("withdraws the item of a draft the gate sent without the owner (Auto, a standing approval): never answered by them", async () => {
-    vi.useFakeTimers();
-    const { core } = make({ settings: { sendModes: { [SLACK]: "auto" } } });
-    await vi.waitFor(() => expect(core.snapshot().pending.some((i) => i.draftId === "d-seed-1")).toBe(true));
-    await expect(core.send("d-seed-1")).resolves.toBe("held");
-    await vi.advanceTimersByTimeAsync(HOLD_MS);
-    await vi.waitFor(() => expect(core.snapshot().pending.find((i) => i.draftId === "d-seed-1")?.status).toBe("dismissed"));
-    const item = core.snapshot().pending.find((i) => i.draftId === "d-seed-1");
-    expect(item).toMatchObject({ delivery: "Sent by Auto after its 10-second hold" });
-    expect(item?.answeredBy).toBeUndefined();
   });
 
   it("closes a draft's item even when the draft is decided before its item arrives", async () => {
