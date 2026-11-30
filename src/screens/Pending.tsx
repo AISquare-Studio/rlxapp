@@ -204,6 +204,10 @@ function useAnswer(item: PendingItem, onDone?: () => void) {
       // moment ago): the host refused it. Say so: it can't recall the send.
       else if (answer.kind === "choice" && answer.label === DISCARD_CHOICE && after?.sourceResolved) toast(alreadySentLine(after.carriedBy?.rule), "info");
       else if (after?.status === "open" && after.note) toast(`Note passed to ${item.asker}. Nothing was sent.`, "info");
+      // An Approve the core refused because this window doesn't hold the draft: never a success.
+      else if (answer.kind === "choice" && answer.label === APPROVE_CHOICE && after?.status === "open" && item.draftId && !core.snapshot().drafts.some((d) => d.id === item.draftId)) {
+        toast("This draft isn't on this device, so nothing was sent.", "info");
+      }
       else if (after && after.status !== "open" && after.status !== "assumed") toast(after.delivery ?? "Answered", "success");
       if (after?.status !== "open") onDone?.();
     });
@@ -219,6 +223,8 @@ function PendingCard({ item, now, onAnswered }: { item: PendingItem; now: number
   const readOnly = isReadOnly(state.pairing);
   // An approval too old to send unseen: one quiet line, and Approve reads "Send now".
   const stale = staleLine(item, (then) => ago(now, then));
+  // A draft another window holds: this one can't send it, so its Approve waits (it fails closed).
+  const away = approval && item.draftId !== undefined && !state.drafts.some((d) => d.id === item.draftId);
   // A send (or a pairing) is decided only by its two answers, never dismissed from a menu.
   const more: MenuItem[] = approval
     ? item.draftId
@@ -247,6 +253,11 @@ function PendingCard({ item, now, onAnswered }: { item: PendingItem; now: number
           {stale}
         </p>
       ) : null}
+      {away ? (
+        <p className="muted pending-card__note" data-testid="pending-draft-away">
+          This draft isn't on this device
+        </p>
+      ) : null}
       {item.draft ? <DraftPreview item={item} /> : null}
       {item.pairing ? (
         <details className="fold" data-testid="pairing-request-why">
@@ -268,6 +279,7 @@ function PendingCard({ item, now, onAnswered }: { item: PendingItem; now: number
           rename={stale ? { [APPROVE_CHOICE]: "Send now" } : undefined}
           onAnswer={answer}
           disabled={readOnly}
+          held={away ? [APPROVE_CHOICE] : undefined}
         />
       )}
       {item.note ? <p className="muted pending-card__note">Your note: “{item.note}”. Nothing was sent.</p> : null}
@@ -326,6 +338,7 @@ function Answers({
   rename,
   onAnswer,
   disabled = false,
+  held,
 }: {
   item: PendingItem;
   primary?: string;
@@ -335,6 +348,8 @@ function Answers({
   onAnswer: (answer: PendingAnswer) => void;
   /** Read-only (this device isn't paired): the answers show, and wait. */
   disabled?: boolean;
+  /** Answers that wait while something they need is missing: Approve, while this window doesn't hold the draft. */
+  held?: string[];
 }) {
   const [text, setText] = useState("");
   const [hint, setHint] = useState<SuggestedAnswer | null>(null);
@@ -362,7 +377,7 @@ function Answers({
               onBlur={() => setHint(null)}
               onMouseEnter={() => setHint(s)}
               onMouseLeave={() => setHint(null)}
-              disabled={disabled}
+              disabled={disabled || (held?.includes(s.label) ?? false)}
               onClick={() => onAnswer({ kind: "choice", label: s.label })}
             >
               {rename?.[s.label] ?? s.label}

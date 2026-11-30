@@ -1,6 +1,10 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { App } from "../App.tsx";
+import { SLACK } from "../core/connectors.ts";
+import { DeviceStore } from "../core/device.ts";
+import { FakeCore } from "../core/fake/FakeCore.ts";
+import { MemoryHostStore } from "../core/host.ts";
 import { OTHER_DEVICE } from "../engine/fake/pending.ts";
 import { browserPlatform } from "../platform/index.ts";
 import { DEFAULT_SETTINGS } from "../state/model.ts";
@@ -132,6 +136,25 @@ describe("Pending on you", () => {
     expect(body.textContent).toMatch(/slip to next week\.$/);
     // A short send needs no fold.
     expect(within(cardOf("To #launch")).queryByRole("button", { name: "Show all" })).toBeNull();
+  });
+
+  it("says a draft another window holds isn't on this device, and holds its Approve (it fails closed)", async () => {
+    const { nav, engine } = await openApp();
+    // Another window on this host holds the draft: its item reaches this one too.
+    const other = new FakeCore({ engine, device: new DeviceStore(null), host: new MemoryHostStore() });
+    try {
+      await other.createDraft({ origin: "widget", connector: SLACK, destination: "#elsewhere", body: "From the other window.", context: "" });
+      await waitFor(() => expect(count()).toBe("8"));
+      await openPending(nav);
+      const away = cardOf("To #elsewhere");
+      expect(within(away).getByTestId("pending-draft-away").textContent).toBe("This draft isn't on this device");
+      expect(within(away).getByRole<HTMLButtonElement>("button", { name: /^Approve and send/ }).disabled).toBe(true);
+      expect(within(away).getByRole<HTMLButtonElement>("button", { name: /^Discard/ }).disabled).toBe(false);
+      // This window's own draft has no such line.
+      expect(within(cardOf("To #launch")).queryByTestId("pending-draft-away")).toBeNull();
+    } finally {
+      other.dispose();
+    }
   });
 
   it("offers no Dismiss on an approval: only Approve or Discard decides a send", async () => {

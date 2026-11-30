@@ -112,6 +112,9 @@ export function asSentence(text: string): string {
 
 type Finished = Extract<RunEvent, { type: "finished" }>;
 
+/** A claim, as the host recorded it: which device, and when. */
+const claimKey = (carried: NonNullable<PendingItem["carriedBy"]>) => `${carried.device}@${carried.at}`;
+
 /** A widget's data job while anyone watches it. */
 interface WidgetJob {
   widget: WidgetInstance;
@@ -153,6 +156,16 @@ export class FakeCore implements Core {
   private readonly unsent = new Set<string>();
   /** Reports of a claim that didn't send, in flight: one at a time per item. */
   private readonly reporting = new Set<string>();
+  /** The claims the host granted this core, by item: which device and when (`carriedBy`). */
+  private readonly claims = new Map<string, string>();
+  /**
+   * This core's own claims that its sink refused and the host took back (the report). A read
+   * from before the report still shows such a claim: it is never taken for a send made elsewhere,
+   * so the draft is never dropped for it. A newer claim (another device, another window) is.
+   */
+  private readonly reported = new Map<string, string>();
+  /** Reads of the list issued up to here are older than a report the host took: they're never applied. */
+  private pendingFloor = 0;
   /** Auto's holds, by draft id, so Undo can stop one. */
   private readonly holds = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly jobs = new Map<string, WidgetJob>();
@@ -1288,6 +1301,7 @@ export class FakeCore implements Core {
       return null;
     });
     if (claim?.ok) {
+      this.claimed(item.id, claim.item);
       // The sink re-checks the pairing: if an unpair or an update landed mid-claim, nothing went,
       // and the host hears so (never "Sent").
       if (!this.sendDraft(draftId, rule === "auto" ? "auto" : "standing approval")) await this.reportNotSent(item.id);
@@ -1339,6 +1353,7 @@ export class FakeCore implements Core {
       return null;
     });
     if (claim?.ok) {
+      this.claimed(item.id, claim.item);
       if (!this.deliver(item, "owner")) await this.reportNotSent(item.id);
     } else if (claim?.error === "already_carried" && this.unsent.has(item.id)) await this.reportNotSent(item.id);
     else if (claim?.error === "already_carried" && item.draftId) this.dropDraft(item.draftId);
@@ -1390,12 +1405,25 @@ export class FakeCore implements Core {
       // Not taken (rlxd didn't answer, or another device holds the claim): it stays here, and the
       // next read reports it again. Taken, or nothing left to report: the next decision is a new one.
       if (!report || (!report.ok && report.error === "already_carried")) return false;
+      // Taken: a read from before it (one a pairing change issued mid-claim, say) still shows this
+      // device's claim. It's never applied, and the claim is remembered as this device's own
+      // reported one, so no read can take it for a send made elsewhere and drop the draft.
+      const claim = this.claims.get(itemId);
+      if (claim) this.reported.set(itemId, claim);
+      this.claims.delete(itemId);
+      this.pendingFloor = this.pendingReadsIssued;
       this.unsent.delete(itemId);
       this.executed.delete(itemId);
+      void this.readPending();
       return true;
     } finally {
       this.reporting.delete(itemId);
     }
+  }
+
+  /** The host granted this core a claim: remembered, so a report of it can be told from a send made elsewhere. */
+  private claimed(itemId: string, item: PendingItem): void {
+    if (item.carriedBy) this.claims.set(itemId, claimKey(item.carriedBy));
   }
 
   private setStaleRule(itemId: string, rule: CarryRule): void {
@@ -1465,7 +1493,8 @@ export class FakeCore implements Core {
           return this.state.gateDevices;
         }),
       ]);
-      if (this.disposed || read < this.pendingReadsApplied) return;
+      // Older than a newer read, or than a report the host took: never applied.
+      if (this.disposed || read < this.pendingReadsApplied || read <= this.pendingFloor) return;
       this.pendingReadsApplied = read;
       this.applyPending(items, seen, devices);
     } catch (error: unknown) {
@@ -1525,6 +1554,8 @@ export class FakeCore implements Core {
       if (this.executed.has(item.id)) continue;
       // Claimed already (by a person's approval, or by the gate under its rule, which leaves the
       // item open for a confirm): it was sent once, so a local copy of its draft goes, unsent.
+      // Never for this device's own claim that the host took back: nothing went, and the draft waits.
+      if (item.carriedBy && this.reported.get(item.id) === claimKey(item.carriedBy)) continue;
       if (item.carriedBy) {
         this.executed.add(item.id);
         if (item.draftId) this.dropDraft(item.draftId);
@@ -1579,9 +1610,17 @@ export class FakeCore implements Core {
     // The gate's decisions: only an explicit Approve or Discard, recorded by the host first.
     // Any other choice decides nothing; free text goes to the list as a note and never sends.
     if (item.kind === "approval" && answer.kind === "choice" && answer.label !== APPROVE_CHOICE && answer.label !== DISCARD_CHOICE) return;
+    // An Approve of a draft this window doesn't hold fails closed: it couldn't send it, so the host
+    // never records an approval nothing here carries out. A Discard still works.
+    if (item.kind === "approval" && answer.kind === "choice" && answer.label === APPROVE_CHOICE && !this.holdsDraft(item)) return;
     const confirmed = await this.engine.pending.answer(id, answer).catch(() => null);
     if (confirmed) await this.executeGate(confirmed);
     await this.readPending();
+  }
+
+  /** Whether this window holds an approval's draft (a denied write carries its own content). */
+  private holdsDraft(item: PendingItem): boolean {
+    return !item.draftId || this.state.drafts.some((d) => d.id === item.draftId);
   }
 
   async confirmSent(id: string): Promise<void> {

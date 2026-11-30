@@ -290,6 +290,84 @@ describe("FakeCore: unsigned pairing, confirmed only from outside the app", () =
     expect(core.snapshot().drafts.some((d) => d.id === id)).toBe(false);
   });
 
+  for (const mode of ["preapproved", "auto"] as const) {
+    it(`(c) ${mode === "auto" ? "Auto" : "a standing approval"}: a read from before the report never drops the draft; re-paired, Send now sends it exactly once`, async () => {
+      if (mode === "auto") vi.useFakeTimers();
+      const tick = () => (mode === "auto" ? vi.advanceTimersByTimeAsync(0) : new Promise((r) => setTimeout(r, 0)));
+      const { engine, core } = make({ seed: true }, { sendModes: { [SLACK]: mode } });
+      await vi.waitFor(() => expect(pairing(core)?.state).toBe("paired"));
+      const id = await core.createDraft({ origin: "widget", connector: SLACK, destination: "#dev", body: "CI is green.", context: "" });
+      // Every read of the list issued once the claim is granted waits, each with the host's list as
+      // it was when it was asked: the pairing change's read still shows this device's claim.
+      const list = engine.pending.list.bind(engine.pending);
+      const waiting: (() => void)[] = [];
+      let holding = false;
+      vi.spyOn(engine.pending, "list").mockImplementation(async () => {
+        const items = await list();
+        if (!holding) return items;
+        return new Promise((resolve) => waiting.push(() => resolve(items)));
+      });
+      const carry = engine.pending.carry.bind(engine.pending);
+      vi.spyOn(engine.pending, "carry").mockImplementationOnce(async (itemId, auto) => {
+        const claim = await carry(itemId, auto);
+        // The update lands while the claim is in flight: the pairing change reads the list now.
+        holding = true;
+        engine.setPairingScenario("updated");
+        await leftGate(core);
+        await vi.waitFor(() => expect(waiting.length).toBeGreaterThan(0));
+        return claim;
+      });
+      const failed = vi.spyOn(engine.pending, "carryFailed");
+      const sending = core.send(id);
+      // Auto holds it 10 s first, then claims it under its rule.
+      if (mode === "auto") await vi.advanceTimersByTimeAsync(HOLD_MS);
+      // The sink refused, and the host took the report: the item is reopened, the claim released.
+      await vi.waitFor(() => expect(failed).toHaveBeenCalledTimes(1));
+      await expect(failed.mock.results[0]?.value).resolves.toMatchObject({ ok: true, item: { reopened: { reason: "not_sent" } } });
+      // Only now do the reads land, oldest first: the first still shows this device's claim.
+      holding = false;
+      for (const land of waiting.splice(0)) {
+        land();
+        await tick();
+      }
+      await expect(sending).resolves.toBe(mode === "auto" ? "held" : "refused");
+      await core.markPendingSeen();
+      expect(core.snapshot().drafts.find((d) => d.id === id)?.status).toBe("pending");
+      expect(core.snapshot().activity.some((a) => a.id === `act-${id}`)).toBe(false);
+      const item = core.snapshot().pending.find((i) => i.draftId === id)!;
+      expect(item).toMatchObject({ status: "open", reopened: { reason: "not_sent" } });
+      expect(item.carriedBy).toBeUndefined();
+
+      // Re-paired from outside: Pending's Send now sends it, exactly once.
+      await engine.decideOwnPairing("device", "approve");
+      await vi.waitFor(() => expect(pairing(core)?.state).toBe("paired"));
+      await core.answerPending(item.id, { kind: "choice", label: APPROVE_CHOICE });
+      await vi.waitFor(() => expect(core.snapshot().activity.filter((a) => a.id === `act-${id}`)).toHaveLength(1));
+      await core.markPendingSeen();
+      expect(core.snapshot().activity.filter((a) => a.id === `act-${id}`)).toHaveLength(1);
+      expect(core.snapshot().drafts.some((d) => d.id === id)).toBe(false);
+    });
+  }
+
+  it("(c) an Approve of a draft this window doesn't hold fails closed: the host records nothing, and nothing is sent", async () => {
+    const engine = new FakeEngine({ stepMs: 5, seed: false });
+    const holder = new FakeCore({ engine, device: new DeviceStore(null), host: new MemoryHostStore() });
+    const other = new FakeCore({ engine, device: new DeviceStore(null), host: new MemoryHostStore() });
+    cores.push(holder, other);
+    await vi.waitFor(() => expect(pairing(other)?.state).toBe("paired"));
+    const id = await holder.createDraft({ origin: "widget", connector: SLACK, destination: "#dev", body: "CI is green.", context: "" });
+    await vi.waitFor(() => expect(other.snapshot().pending.some((i) => i.draftId === id)).toBe(true));
+    const item = other.snapshot().pending.find((i) => i.draftId === id)!;
+    const answer = vi.spyOn(engine.pending, "answer");
+    await other.answerPending(item.id, { kind: "choice", label: APPROVE_CHOICE });
+    expect(answer).not.toHaveBeenCalled();
+    await expect(engine.pending.show(item.id)).resolves.toMatchObject({ status: "open" });
+    expect(holder.snapshot().activity.some((a) => a.id === `act-${id}`)).toBe(false);
+    // The window that holds it approves and sends it, once.
+    await holder.answerPending(item.id, { kind: "choice", label: APPROVE_CHOICE });
+    await vi.waitFor(() => expect(holder.snapshot().activity.filter((a) => a.id === `act-${id}`)).toHaveLength(1));
+  });
+
   it("(c) re-checks before it claims: an update landing while the draft's item is added asks the host nothing", async () => {
     const { engine, core } = make({ seed: true }, { sendModes: { [SLACK]: "preapproved" } });
     await vi.waitFor(() => expect(pairing(core)?.state).toBe("paired"));

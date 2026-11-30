@@ -207,7 +207,8 @@ function EmailDraftCard({ draftId }: { draftId: string }) {
                 ...(readOnly ? [] : [{ label: "Discard", onSelect: () => void core.discardDraft(draft.id) }]),
               ]}
             />
-            <span className="muted card-msg__hint reveal">{hint}</span>
+            {/* Held over a day, the line below says what to do: the mode's hint would only compete with it. */}
+            {heldOverADay ? null : <span className="muted card-msg__hint reveal">{hint}</span>}
           </>
         )}
       </div>
