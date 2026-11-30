@@ -1,5 +1,5 @@
 import { Fragment } from "react";
-import { accountSummary, ambiguous, autoSummary, clock, connectorOn, connectorStatus, findConnector, isConnected, isLimited } from "../core/accounts.ts";
+import { accountSummary, ambiguous, autoLine as autoLineFor, clock, connectorStatus, findConnector, isConnected, isLimited, savedLine } from "../core/accounts.ts";
 import { connectorLabel, type ConnectorId } from "../core/connectors.ts";
 import { useNow } from "../engine/hooks.ts";
 import { AUTO_ACCOUNT, type AccountChoice } from "../engine/types.ts";
@@ -39,7 +39,7 @@ export function AccountPicker({
   // Auto's saved answers for these connectors: shown while they stand, even when their account
   // needs a sign-in (the run waits for it).
   const saved = connectors.filter((c) => preferences[c]);
-  const autoLine = auto.kind === "ready" && auto.why === "preference" ? `${autoSummary(auto)}, as you chose` : autoSummary(auto);
+  const autoLine = autoLineFor(auto, connectors, preferences);
   return (
     <fieldset className="account-picker" data-testid="account-picker" aria-label={legend ? undefined : "Using account"}>
       {legend ? <legend>Using account</legend> : null}
@@ -105,10 +105,10 @@ export function AccountPicker({
       })}
       {saved.map((c) => {
         const preference = preferences[c];
-        const account = list?.find((a) => a.id === preference?.account);
+        if (!preference) return null;
         return (
           <p key={c} className="muted account-picker__saved">
-            For {connectorLabel(c)}, Auto uses {account ? `${connectorOn(account, c, true)} on ${account.name}` : "the account you chose"}.{" "}
+            {savedLine(c, preference, list)}{" "}
             <button type="button" className="button button--sm button--quiet" onClick={() => void core.forgetPreference(c)}>
               Ask again
             </button>

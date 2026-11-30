@@ -294,7 +294,7 @@ for (const theme of ["dark", "light"] as const) {
     await slack.screenshot({ path: `docs/gallery/${label}-36-slack-two-workspaces.png` });
     await slack.getByRole("button", { name: "Team workspace (slot 1)" }).click();
     await settings.click();
-    await slack.getByText(/For Slack, Auto uses/).waitFor();
+    await slack.getByText(/For Slack, you chose/).waitFor();
     await page.waitForTimeout(300);
     await slack.screenshot({ path: `docs/gallery/${label}-37-slack-saved-preference.png` });
 
