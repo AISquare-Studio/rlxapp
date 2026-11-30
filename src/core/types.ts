@@ -13,7 +13,7 @@
  * handoff addendum §4), so every device on that host sees them; device-local settings stay in
  * this device's `DeviceStore`. `FakeCore` (./fake/) implements this over any `Engine`.
  */
-import type { AccountChoice, ClaudeAccount, HostSettings, PairedDevice, Unsubscribe } from "../engine/types.ts";
+import type { AccountChoice, ClaudeAccount, HostSettings, PairedDevice, RoutingChange, RoutingKey, SettingsActor, SpacePreference, Unsubscribe } from "../engine/types.ts";
 import type { WidgetPolicy } from "../platform/widgetHost.ts";
 import type { Agent } from "../state/agents.ts";
 import type { ActivityItem, Card, Draft, Message, Notice, Proposal, SendMode, Settings, StandingApproval, WidgetInstance } from "../state/model.ts";
@@ -115,6 +115,13 @@ export interface CoreSnapshot {
    * confirm it. Their cards say the host's CLI decides them (`rlxd gate approve <id>`, with the code).
    */
   selfConfirmRefused: string[];
+  /**
+   * The host's routing preferences beyond `settings.connectorAccounts` (which is
+   * `routing.connectors`' value): each key's version as this device last read it, the spaces'
+   * choices, and the recent changes to either key, newest first, each with who made it. `self` is
+   * this app's own connection, so a change made elsewhere can be told apart. Empty until read.
+   */
+  routing: { versions: Record<RoutingKey, number>; spaces: Record<string, SpacePreference>; changes: RoutingChange[]; self: SettingsActor | null };
   /** The rlx service's settings (start at login, its tray icon, Custom HTML widgets), from the engine; null until read. */
   service: HostSettings | null;
   /** This device's widget policy from the core (where widgets render, Custom HTML eligibility); null until read. */
@@ -247,6 +254,13 @@ export interface Core {
   preferAccount(connector: ConnectorId, account: string): Promise<void>;
   /** Forgets that answer: Auto asks again. */
   forgetPreference(connector: ConnectorId): Promise<void>;
+  /**
+   * Puts back what a routing change changed (the picker's Undo, or a history entry's Revert),
+   * through `settings.set` with the version this device last read: if the key changed again since,
+   * nothing is overwritten (`changed_again`) and the latest is read. `gone`: that change isn't in
+   * the history any more. It never sends anything.
+   */
+  revertRoutingChange(version: number): Promise<"reverted" | "changed_again" | "gone">;
   /** The owner chose to wait for a limited account: its held work runs when the limit resets. */
   waitFor(account: string): Promise<void>;
 

@@ -328,13 +328,46 @@ for (const theme of ["dark", "light"] as const) {
     await shot(page, `${label}-70-chat-draft-held-over-a-day`);
   });
 
+  // Routing written elsewhere, shown with who set it, revertible; and the account a send names.
+  test(`routing changes and the send's account in ${label}`, async ({ page }) => {
+    await openShell(page, { theme });
+    const slack = page.getByRole("region", { name: "Slack digest" });
+    await slack.getByText(/Priya Shah/).first().waitFor();
+    await slack.getByRole("button", { name: "Slack digest settings" }).click();
+    const picker = slack.getByRole("group", { name: "Using account" });
+    const menu = async (item: string) => {
+      await picker.getByRole("button", { name: "More for Using account" }).click();
+      await page.getByRole("menuitem", { name: item }).click();
+    };
+    await menu("The manager agent changes Slack's account (demo)");
+    await picker.getByTestId("routing-changed").waitFor();
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(300);
+    await slack.screenshot({ path: `docs/gallery/${label}-71-slack-changed-by.png` });
+
+    await menu("The manager agent sets space acme's account (demo)");
+    await menu("Routing history");
+    await page.getByRole("dialog", { name: "Routing history" }).getByTestId("routing-history-entry").nth(1).waitFor();
+    await page.waitForTimeout(300);
+    await shot(page, `${label}-72-routing-history`);
+    await page.keyboard.press("Escape");
+
+    await page.getByRole("navigation", { name: "Navigation" }).getByRole("button", { name: /^Pending on you/ }).click();
+    const launch = page.getByTestId("pending-card").filter({ hasText: "Post in #launch" });
+    await launch.getByTestId("send-account").waitFor();
+    await launch.scrollIntoViewIfNeeded();
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(300);
+    await shot(page, `${label}-73-pending-send-account`);
+  });
+
   test(`Using account in ${label}`, async ({ page }) => {
     await openShell(page, { theme });
     const slack = page.getByRole("region", { name: "Slack digest" });
     const settings = slack.getByRole("button", { name: "Slack digest settings" });
     const demo = async (item: string) => {
       await settings.click();
-      await slack.getByRole("button", { name: "Account demos" }).click();
+      await slack.getByRole("button", { name: "More for Using account" }).click();
       await page.getByRole("menuitem", { name: item }).click();
       await settings.click();
     };
@@ -400,7 +433,7 @@ for (const theme of ["dark", "light"] as const) {
     const demo = async (item: string) => {
       await nav.getByRole("button", { name: "Dashboard" }).click();
       await slack.getByRole("button", { name: "Slack digest settings" }).click();
-      await slack.getByRole("button", { name: "Account demos" }).click();
+      await slack.getByRole("button", { name: "More for Using account" }).click();
       await page.getByRole("menuitem", { name: item }).click();
       await slack.getByRole("button", { name: "Slack digest settings" }).click();
     };

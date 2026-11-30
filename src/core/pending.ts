@@ -162,6 +162,11 @@ export interface PendingDraft {
   body: string;
   /** The tool call's exact arguments, as rlxd recorded them. */
   args?: Record<string, unknown>;
+  /**
+   * The account the run used, as rlxd recorded it ("slot-1"): a write rlx held goes out on it.
+   * Absent for a draft the app holds, which goes out on the account Auto routes its connector to.
+   */
+  account?: string;
 }
 
 export interface PendingItem {

@@ -19,6 +19,8 @@ import {
   type SuggestedAnswer,
 } from "../core/pending.ts";
 import type { PairingDecider } from "../engine/demo.ts";
+import { SendAccountLine } from "../accounts/SendAccountLine.tsx";
+import { useSendAccount } from "../accounts/useSendAccount.ts";
 import { useNow } from "../engine/hooks.ts";
 import { useApp } from "../state/context.ts";
 import { CenterNav } from "../ui/CenterNav.tsx";
@@ -225,6 +227,9 @@ function PendingCard({ item, now, onAnswered }: { item: PendingItem; now: number
   const stale = staleLine(item, (then) => ago(now, then));
   // A draft another window holds: this one can't send it, so its Approve waits (it fails closed).
   const away = approval && item.draftId !== undefined && !state.drafts.some((d) => d.id === item.draftId);
+  // A send names the account it goes out on; while that can't be said, Approve waits (it fails closed).
+  const send = approval && item.draft && !item.pairing ? item.draft : undefined;
+  const sent = useSendAccount(send?.connector, send?.account);
   // A send (or a pairing) is decided only by its two answers, never dismissed from a menu.
   const more: MenuItem[] = approval
     ? item.draftId
@@ -248,6 +253,7 @@ function PendingCard({ item, now, onAnswered }: { item: PendingItem; now: number
         </span>
       </div>
       <p className="pending-card__text">{item.text}</p>
+      {send ? <SendAccountLine connector={send.connector} sent={sent} /> : null}
       {stale ? (
         <p className="muted pending-card__note" data-testid="pending-stale">
           {stale}
@@ -279,7 +285,7 @@ function PendingCard({ item, now, onAnswered }: { item: PendingItem; now: number
           rename={stale ? { [APPROVE_CHOICE]: "Send now" } : undefined}
           onAnswer={answer}
           disabled={readOnly}
-          held={away ? [APPROVE_CHOICE] : undefined}
+          held={away || (send && !sent) ? [APPROVE_CHOICE] : undefined}
         />
       )}
       {item.note ? <p className="muted pending-card__note">Your note: “{item.note}”. Nothing was sent.</p> : null}
@@ -348,7 +354,7 @@ function Answers({
   onAnswer: (answer: PendingAnswer) => void;
   /** Read-only (this device isn't paired): the answers show, and wait. */
   disabled?: boolean;
-  /** Answers that wait while something they need is missing: Approve, while this window doesn't hold the draft. */
+  /** Answers that wait while something they need is missing: Approve, while this window doesn't hold the draft or the send's account can't be named. */
   held?: string[];
 }) {
   const [text, setText] = useState("");

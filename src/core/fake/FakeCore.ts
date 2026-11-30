@@ -20,6 +20,10 @@ import {
   type GatePaired,
   type GateRefusal,
   type PairedDevice,
+  type RoutingChange,
+  type RoutingKey,
+  type RoutingValue,
+  type SpacePreference,
   type RunEvent,
   type RunId,
   type RunStatus,
@@ -29,7 +33,8 @@ import {
 } from "../../engine/types.ts";
 import { MANAGER_ID, START_OF_DAY_ID, avatarFor, jobIdFor, nextWake, scheduleLabel, seedAgents, wakeLabel, type Agent } from "../../state/agents.ts";
 import { signOffText, type ActivityItem, type Card, type Draft, type Message, type Proposal, type SendMode, type Settings, type WidgetInstance } from "../../state/model.ts";
-import { canRun, findConnector, holdReason, route, type Route } from "../accounts.ts";
+import { canRun, findConnector, holdReason, route, type ConnectorPreferences, type Route } from "../accounts.ts";
+import { revertedValue, sendAccount } from "../routing.ts";
 import type { WidgetPolicy } from "../../platform/widgetHost.ts";
 import type { ConnectorId } from "../connectors.ts";
 import { CUSTOM_HTML_DEFAULT, customHtmlOn, customHtmlStatus } from "../customHtml.ts";
@@ -130,6 +135,8 @@ interface WidgetJob {
 
 /** How soon a failed first read of this device's pairing is tried again. */
 const GATE_RETRY_MS = 5_000;
+/** How many recent routing changes the core keeps for the picker and its history. */
+const ROUTING_SHOWN = 20;
 
 export class FakeCore implements Core {
   private state: CoreSnapshot;
@@ -178,6 +185,9 @@ export class FakeCore implements Core {
   private pendingReadsIssued = 0;
   private pendingReadsApplied = 0;
   private disposed = false;
+  /** routing reads, numbered like runs() reads: a slow older read never overwrites a newer one. */
+  private routingReadsIssued = 0;
+  private routingReadsApplied = 0;
   /** The host blob's migration marker, kept on every save. */
   private readonly migratedFrom?: string;
   /** accounts() reads, numbered like runs() reads. */
@@ -232,6 +242,7 @@ export class FakeCore implements Core {
       pairing: null,
       devices: [],
       selfConfirmRefused: [],
+      routing: { versions: { "routing.connectors": 0, "routing.spaces": 0 }, spaces: {}, changes: [], self: null },
       service: null,
       accounts: { list: null, refreshing: false, connecting: null, waitingFor: [] },
       widgetPolicy: null,
@@ -247,6 +258,9 @@ export class FakeCore implements Core {
     this.offs.push(this.engine.onAccountsChanged(() => this.readAccounts()));
     this.offs.push(this.engine.gate.onChanged(() => void this.readGate()));
     this.gateRead = this.readGate();
+    // The host's routing preferences, and who changes them from any surface.
+    this.offs.push(this.engine.routing.onChanged(() => void this.readRouting()));
+    void this.startRouting();
     this.readRuns();
     void this.readPending();
     this.readAccounts();
@@ -621,15 +635,88 @@ export class FakeCore implements Core {
   async preferAccount(connector: ConnectorId, account: string): Promise<void> {
     const found = this.state.accounts.list?.find((a) => a.id === account);
     const identity = found ? findConnector(found, connector)?.identity : undefined;
-    const connectorAccounts = { ...this.state.settings.connectorAccounts, [connector]: identity ? { account, identity } : { account } };
-    this.set({ settings: { ...this.state.settings, connectorAccounts } });
-    this.retryHeld();
+    await this.writeRouting((current) => ({ ...current, [connector]: identity ? { account, identity } : { account } }));
   }
 
   async forgetPreference(connector: ConnectorId): Promise<void> {
-    const { [connector]: _forgotten, ...connectorAccounts } = this.state.settings.connectorAccounts;
-    this.set({ settings: { ...this.state.settings, connectorAccounts } });
+    await this.writeRouting((current) => {
+      const { [connector]: _forgotten, ...rest } = current;
+      return rest;
+    });
+  }
+
+  async revertRoutingChange(version: number): Promise<"reverted" | "changed_again" | "gone"> {
+    const change = this.state.routing.changes.find((c) => c.version === version);
+    if (!change) return "gone";
+    const current: RoutingValue = change.key === "routing.connectors" ? this.state.settings.connectorAccounts : this.state.routing.spaces;
+    // Only over what this device read: a change made since gets `conflict`, and nothing is overwritten.
+    const result = await this.engine.routing.set(change.key, revertedValue(current, change), this.state.routing.versions[change.key]).catch(() => null);
+    await this.readRouting();
+    return result?.ok ? "reverted" : "changed_again";
+  }
+
+  /** Whether the account a send on `connector` goes out on can be named (the run's own `account`, or Auto's route now). */
+  private accountKnown(connector: ConnectorId, account?: string): boolean {
+    return sendAccount(this.state.accounts.list, connector, this.state.settings.connectorAccounts, this.now(), account) !== null;
+  }
+
+  // ---- routing preferences (the host's `routing.connectors` and `routing.spaces`) ----------------
+
+  /**
+   * The first read. A host with no `routing.connectors` yet takes this host's saved answers once,
+   * so nothing is lost moving them to the key every surface writes.
+   */
+  private async startRouting(): Promise<void> {
+    const saved = this.state.settings.connectorAccounts;
+    const now = await this.engine.routing.get("routing.connectors").catch(() => null);
+    if (now && now.version === 0 && Object.keys(saved).length) await this.engine.routing.set("routing.connectors", saved, 0).catch(() => null);
+    await this.readRouting();
+  }
+
+  /** Reads both keys and their recent changes (who, when, before and after); held work retries when the connectors' changed. */
+  private async readRouting(): Promise<void> {
+    const read = ++this.routingReadsIssued;
+    let connectors: { value: RoutingValue; version: number };
+    let spaces: { value: RoutingValue; version: number };
+    let changes: RoutingChange[];
+    try {
+      [connectors, spaces, changes] = await Promise.all([
+        this.engine.routing.get("routing.connectors"),
+        this.engine.routing.get("routing.spaces"),
+        this.engine.routing.history(ROUTING_SHOWN),
+      ]);
+    } catch (error: unknown) {
+      console.error("routing read failed", error);
+      return;
+    }
+    if (this.disposed || read < this.routingReadsApplied) return;
+    this.routingReadsApplied = read;
+    const value = connectors.value as ConnectorPreferences;
+    const changed = JSON.stringify(value) !== JSON.stringify(this.state.settings.connectorAccounts);
+    const versions: Record<RoutingKey, number> = { "routing.connectors": connectors.version, "routing.spaces": spaces.version };
+    this.set({
+      settings: { ...this.state.settings, connectorAccounts: value },
+      routing: { versions, spaces: spaces.value as Record<string, SpacePreference>, changes, self: this.engine.routing.self() },
+    });
+    if (changed) this.retryHeld();
+  }
+
+  /**
+   * This person's own change to `routing.connectors`. It shows at once (and held work retries),
+   * then goes to the host over the version this device read: if another surface changed it first,
+   * the latest is read and the change is made again over it, once.
+   */
+  private async writeRouting(next: (current: ConnectorPreferences) => ConnectorPreferences): Promise<void> {
+    const version = this.state.routing.versions["routing.connectors"];
+    const value = next(this.state.settings.connectorAccounts);
+    this.set({ settings: { ...this.state.settings, connectorAccounts: value } });
     this.retryHeld();
+    let result = await this.engine.routing.set("routing.connectors", value, version).catch(() => null);
+    if (result && !result.ok && result.error === "conflict") {
+      await this.readRouting();
+      result = await this.engine.routing.set("routing.connectors", next(this.state.settings.connectorAccounts), this.state.routing.versions["routing.connectors"]).catch(() => null);
+    }
+    await this.readRouting();
   }
 
   async waitFor(account: string): Promise<void> {
@@ -1202,6 +1289,8 @@ export class FakeCore implements Core {
     if (paired !== true && !(await paired)) return "refused";
     const draft = this.state.drafts.find((d) => d.id === id);
     if (!draft || draft.status === "held") return "refused";
+    // Never a send whose account can't be named: it fails closed.
+    if (!this.accountKnown(draft.connector)) return "refused";
     const { mode, covered } = sendCheck(draft, this.state.settings, this.state.approvals);
     if (draft.status === "approved") {
       await this.decide(id, APPROVE_CHOICE);
@@ -1258,6 +1347,8 @@ export class FakeCore implements Core {
     if (paired !== true && !(await paired)) return;
     const draft = this.state.drafts.find((d) => d.id === draftId);
     if (!draft) return;
+    // An Approve waits until the account it goes out on can be named; a Discard never waits.
+    if (label === APPROVE_CHOICE && !this.accountKnown(draft.connector)) return;
     const item = await this.itemFor(draft);
     if (!item) return;
     const confirmed = await this.engine.pending.answer(item.id, { kind: "choice", label }).catch(() => null);
@@ -1613,6 +1704,8 @@ export class FakeCore implements Core {
     // An Approve of a draft this window doesn't hold fails closed: it couldn't send it, so the host
     // never records an approval nothing here carries out. A Discard still works.
     if (item.kind === "approval" && answer.kind === "choice" && answer.label === APPROVE_CHOICE && !this.holdsDraft(item)) return;
+    // A send is approved only once the account it goes out on can be named: it fails closed.
+    if (item.kind === "approval" && item.draft && answer.kind === "choice" && answer.label === APPROVE_CHOICE && !this.accountKnown(item.draft.connector, item.draft.account)) return;
     const confirmed = await this.engine.pending.answer(id, answer).catch(() => null);
     if (confirmed) await this.executeGate(confirmed);
     await this.readPending();

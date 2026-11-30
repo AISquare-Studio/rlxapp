@@ -3258,7 +3258,8 @@ label.account-option,
   cursor: default;
 }
 
-.account-picker__saved {
+.account-picker__saved,
+.account-picker__changed {
   margin: var(--rlx-space-2) 0 0;
   font-size: var(--rlx-text-sm);
 }
@@ -3970,4 +3971,36 @@ label.account-option,
   margin: 0 0 var(--rlx-space-2);
   max-width: 60ch;
   font-size: var(--rlx-text-sm);
+}
+
+/* ---- routing preferences: who changed them, and the account a send goes out on --------------- */
+/* "Routing history": who and when, then each from → to, one quiet line apiece. Grouped by space. */
+.routing-history {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-4);
+}
+
+.routing-history__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--rlx-space-2);
+}
+
+.routing-history__line {
+  margin: var(--rlx-space-1) 0 0;
+  font-size: var(--rlx-text-sm);
+  overflow-wrap: anywhere;
+}
+
+/* A send card's account: "From slot 2 · Slack (Team workspace)". */
+.send-account {
+  margin: 0;
+  font-size: var(--rlx-text-sm);
+  overflow-wrap: anywhere;
 }

@@ -104,7 +104,7 @@ describe("Using account on widgets", () => {
     const { tile, picker } = await widgetPicker("Slack digest");
     await within(tile).findByTestId("slack-meta");
     const before = (await engine.runs()).filter((r) => r.kind === "widget_refresh" && r.agentId === "slack-agent").length;
-    pick("Account demos", "Slot 1 reaches its limit (demo)", picker);
+    pick("More for Using account", "Slot 1 reaches its limit (demo)", picker);
     const notice = await within(tile).findByTestId("account-notice");
     expect(notice.textContent).toMatch(/Slack is only connected on slot 1, limited until (tomorrow )?17:00\. Connect Slack on another account to avoid waiting\./);
     expect(radio(picker, /^Auto · waits for slot 1$/)).toBeTruthy();

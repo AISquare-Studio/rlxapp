@@ -1,7 +1,10 @@
 import { useState } from "react";
 import { SignOff } from "../brand/SignOff.tsx";
+import { SendAccountLine } from "../accounts/SendAccountLine.tsx";
 import { connectorLabel } from "../core/connectors.ts";
 import { isReadOnly } from "../core/pairing.ts";
+import { sendAccount } from "../core/routing.ts";
+import { useNow } from "../engine/hooks.ts";
 import { useApp } from "../state/context.ts";
 import type { Draft, StandingApproval } from "../state/model.ts";
 import { Icon } from "../ui/Icon.tsx";
@@ -49,13 +52,17 @@ function Drafts() {
   const { state, core, toast } = useApp();
   // Until this device is paired, nothing is approved or sent from here.
   const readOnly = isReadOnly(state.pairing);
+  const now = useNow(30_000);
   const [editing, setEditing] = useState<string | null>(null);
   const [text, setText] = useState("");
   const { agentName, ownerName } = state.settings;
   if (state.drafts.length === 0) return <p className="empty">No drafts waiting. Drafted replies from widgets and tasks land here.</p>;
   return (
     <ul className="card-list" data-testid="drafts">
-      {state.drafts.map((draft) => (
+      {state.drafts.map((draft) => {
+        // The account it goes out on, the one Auto routes it to; while that can't be named, it can't be approved.
+        const sent = sendAccount(state.accounts.list, draft.connector, state.settings.connectorAccounts, now);
+        return (
         <li key={draft.id} className="card draft reveal-host">
           <div className="card__head">
             <span className="badge">{connectorLabel(draft.connector)}</span>
@@ -65,6 +72,7 @@ function Drafts() {
             </span>
           </div>
           {draft.subject ? <div className="draft__subject">{draft.subject}</div> : null}
+          <SendAccountLine connector={draft.connector} sent={sent} />
           {draft.context ? (
             <details className="fold">
               <summary>Why this draft</summary>
@@ -107,7 +115,7 @@ function Drafts() {
                 <button
                   type="button"
                   className="button button--primary"
-                  disabled={readOnly}
+                  disabled={readOnly || !sent}
                   onClick={() => {
                     void core.approveAndSend(draft.id);
                     toast(`Sent to ${draft.destination}`, "success");
@@ -143,7 +151,8 @@ function Drafts() {
             )}
           </div>
         </li>
-      ))}
+        );
+      })}
     </ul>
   );
 }

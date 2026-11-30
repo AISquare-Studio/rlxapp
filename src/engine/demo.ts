@@ -7,7 +7,16 @@
  * which the window never gets.
  */
 
+import type { ConnectorId } from "../core/connectors.ts";
 import type { PendingCall } from "../core/pending.ts";
+import type { RoutingSet } from "./types.ts";
+
+/**
+ * Who changes a routing preference from outside this app: the manager agent (`rlx accounts
+ * prefer`, a CLI client), the user's terminal (rlx's TUI), the command line, or another paired app
+ * device. Remote may not (`role_not_allowed`).
+ */
+export type RoutingWriter = "manager" | "terminal" | "cli" | "device";
 
 /**
  * This device's pairing scenarios (unsigned builds, rlx #57's pin): paired; new (rlxd has never
@@ -100,6 +109,13 @@ export interface DemoControls {
   expirePairing(): boolean;
 
   /** The accounts' scenario now. */
+  /**
+   * Another surface changes Auto's saved account for `connector` (null: forgets it), as
+   * `settings.set` of `routing.connectors` from that client. Routing never sends anything.
+   */
+  changeRoutingElsewhere(who: RoutingWriter, connector: ConnectorId, account: string | null): RoutingSet;
+  /** Another surface sets (or, with null, clears) a space's account in `routing.spaces`. */
+  changeSpaceElsewhere(who: RoutingWriter, space: string, account: string | null): RoutingSet;
   accountScenario(): AccountScenario;
   /** Switches the accounts to a scenario; their connectors' changes fire as a refresh would. */
   setAccountScenario(scenario: AccountScenario): void;

@@ -312,6 +312,9 @@ describe("FakeCore send gate", () => {
   it("holds an Auto send for 10 seconds, with Undo", async () => {
     vi.useFakeTimers();
     const { core } = make({ settings: { sendModes: { [SLACK]: "auto" } } });
+    // The account it goes out on is named once the accounts are read: nothing sends before.
+    await vi.advanceTimersByTimeAsync(50);
+    await vi.waitFor(() => expect(core.snapshot().accounts.list).not.toBeNull());
     await expect(core.send("d-seed-1")).resolves.toBe("held");
     expect(core.snapshot().drafts[0]?.status).toBe("held");
     await core.undoSend("d-seed-1");

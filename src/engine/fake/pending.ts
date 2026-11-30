@@ -634,6 +634,8 @@ export function seedPending(now: number): PendingItem[] {
         destination: "#launch",
         body: LAUNCH_POST,
         args: { channel_id: "C0LAUNCH", message: LAUNCH_POST },
+        // The Slack agent's run used slot 1, where Slack is connected: the post goes out on it.
+        account: "slot-1",
       },
     },
     {

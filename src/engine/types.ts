@@ -5,6 +5,7 @@
  * `RlxEngine` lives in the Rust core and talks to rlxd; the UI shell runs on `FakeEngine`
  * (./fake/), which implements the same shapes with scripted, mock data.
  */
+import type { ConnectorPreference } from "../core/accounts.ts";
 import type { CarryFailure, CarryRule, NewPendingItem, PendingAnswer, PendingCall, PendingItem } from "../core/pending.ts";
 
 export type RunId = string;
@@ -431,6 +432,64 @@ export interface GateApi {
   onChanged(listener: () => void): Unsubscribe;
 }
 
+/**
+ * Who changed a setting, as rlxd's settings events say it: the connection's role, its `hello`'s
+ * client, and its paired device for an app (`by_role`, `by_device`; rlx #691 section 3). The first
+ * of the three conditions for letting the CLI and the TUI write `routing.*`: every change says who
+ * set it. // align to rlxd settings events
+ */
+export interface SettingsActor {
+  role: "app" | "cli" | "tui" | "remote";
+  /** The `hello`'s client: "rlx.app", "rlxd-cli", "rlx-tui", or the manager agent's verb ("rlx-manager"). */
+  client: string;
+  /** The paired device, for an app connection. */
+  device?: string;
+}
+
+/** The two routing keys (rlx #691 5.4). Each is one object. */
+export type RoutingKey = "routing.connectors" | "routing.spaces";
+
+/** One space's choice (`routing.spaces[<space>]`): its account, and per-connector choices that override `routing.connectors` there. */
+export interface SpacePreference {
+  account?: string;
+  connectors?: Record<string, ConnectorPreference>;
+}
+
+/** A routing key's value: connector or space name to its entry. */
+export type RoutingValue = Record<string, ConnectorPreference | SpacePreference>;
+
+/** One change to a routing key (`settings.history`'s entry): which key, who, when, and the value before and after. */
+export interface RoutingChange {
+  key: RoutingKey;
+  /** The home's version count after this change (one count for every key). */
+  version: number;
+  at: number;
+  by: SettingsActor;
+  value: RoutingValue;
+  previous: RoutingValue;
+}
+
+export type RoutingSet = { ok: true; version: number } | { ok: false; error: "conflict"; version: number } | { ok: false; error: "role_not_allowed" };
+
+/**
+ * The host's routing preferences (rlx #691 5.4): what Auto's question answered, written by the
+ * app, and by the CLI and the TUI (the manager agent's `rlx accounts prefer`). Every change says
+ * who made it; the app shows one made elsewhere and can revert it. Routing never sends anything by
+ * itself: every send stays the gate's. // align to rlxd settings events
+ */
+export interface RoutingApi {
+  /** `settings.get {key}`: the value and the version of its last change (0: never set). */
+  get(key: RoutingKey): Promise<{ value: RoutingValue; version: number }>;
+  /** `settings.set {key, value, expected_version?}` from this app's connection: `conflict` if the key changed since `expectedVersion`. */
+  set(key: RoutingKey, value: RoutingValue, expectedVersion?: number): Promise<RoutingSet>;
+  /** `settings.history {prefix: "routing.", limit?}`: the latest changes to either key, newest first. */
+  history(limit?: number): Promise<RoutingChange[]>;
+  /** `settings.changed` for a routing key, from any client. */
+  onChanged(listener: (change: RoutingChange) => void): Unsubscribe;
+  /** This app's own connection, as rlxd names it on its changes (its `hello` and its paired device). */
+  self(): SettingsActor;
+}
+
 export interface Engine {
   /** The protocol-version handshake. */
   hello(): Promise<EngineInfo>;
@@ -469,6 +528,8 @@ export interface Engine {
   onHostSettingsChanged(listener: (settings: HostSettings) => void): Unsubscribe;
   /** The host's "Pending on you" list and its unread marker. */
   readonly pending: PendingApi;
+  /** The host's routing preferences (`routing.connectors`, `routing.spaces`), with who changed them. */
+  readonly routing: RoutingApi;
   /**
    * The host's paired app devices, by name (rlxd's `gate.devices`): the gate role. Only their
    * Approve sends; this app's own device is among them.

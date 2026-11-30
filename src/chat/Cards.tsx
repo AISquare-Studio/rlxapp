@@ -1,6 +1,8 @@
 import { useId, useState } from "react";
 import { SignOff } from "../brand/SignOff.tsx";
 import { connectorLabel } from "../core/connectors.ts";
+import { SendAccountLine } from "../accounts/SendAccountLine.tsx";
+import { useSendAccount } from "../accounts/useSendAccount.ts";
 import { sendCheck } from "../core/gate.ts";
 import { isReadOnly } from "../core/pairing.ts";
 import { heldOverADayLine } from "../core/pending.ts";
@@ -93,6 +95,8 @@ function EmailDraftCard({ draftId }: { draftId: string }) {
   const draft = state.drafts.find((d) => d.id === draftId);
   const sent = state.activity.find((a) => a.id === `act-${draftId}`);
   const { agentName, ownerName } = state.settings;
+  // The account it goes out on; while that can't be named, it can't be sent or approved.
+  const account = useSendAccount(draft?.connector);
 
   if (!draft) {
     return (
@@ -141,6 +145,7 @@ function EmailDraftCard({ draftId }: { draftId: string }) {
         {draft.status === "approved" ? <span className="badge badge--sent">Approved</span> : <span className="badge">Draft</span>}
       </div>
       {draft.subject ? <div className="draft__subject">{draft.subject}</div> : null}
+      <SendAccountLine connector={draft.connector} sent={account} />
       {editing ? (
         <>
           <label className="field">
@@ -185,11 +190,11 @@ function EmailDraftCard({ draftId }: { draftId: string }) {
         {editing || draft.status === "held" ? null : (
           <>
             {canSend ? (
-              <button type="button" className="button button--primary" disabled={readOnly} onClick={send}>
+              <button type="button" className="button button--primary" disabled={readOnly || !account} onClick={send}>
                 <Icon name="send" size={16} /> Send
               </button>
             ) : (
-              <button type="button" className="button button--primary" disabled={readOnly} onClick={() => void core.approveDraft(draft.id)}>
+              <button type="button" className="button button--primary" disabled={readOnly || !account} onClick={() => void core.approveDraft(draft.id)}>
                 Approve
               </button>
             )}
