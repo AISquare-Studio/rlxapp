@@ -105,7 +105,7 @@ export function Pending() {
           <summary>Answered · {closed.length}</summary>
           <ul className="answered-list">
             {closed.map((item) => (
-              <AnsweredRow key={item.id} item={item} now={now} />
+              <AnsweredRow key={item.id} item={item} now={now} paired={state.gateDevices} />
             ))}
           </ul>
         </details>
@@ -333,10 +333,10 @@ function AssumedCard({ item, now }: { item: PendingItem; now: number }) {
   );
 }
 
-function AnsweredRow({ item, now }: { item: PendingItem; now: number }) {
+function AnsweredRow({ item, now, paired }: { item: PendingItem; now: number; paired: readonly string[] }) {
   const when = <span className="muted answered-row__when reveal">{item.answeredAt !== undefined ? ago(now, item.answeredAt) : ""}</span>;
   // A decided approval: one quiet line, what was decided and where, the same on every device.
-  const decided = decidedLine(item);
+  const decided = decidedLine(item, paired);
   if (decided) {
     return (
       <li className="answered-row reveal-host" data-testid="answered-row">

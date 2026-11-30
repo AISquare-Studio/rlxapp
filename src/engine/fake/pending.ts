@@ -32,6 +32,16 @@ export const ELSEWHERE = {
   terminal: { surface: "tui", client: "rlx" },
 } as const satisfies Record<string, PendingDevice>;
 
+/**
+ * What a source may say about a new item (`pending.add`). Everything else (status, answer, who
+ * decided, a claim) is the list's to set. Every field of NewPendingItem is listed or excluded on
+ * purpose: the check below fails to compile when one is added.
+ */
+const SOURCE_FIELDS = ["key", "project", "asker", "kind", "title", "text", "suggested", "topic", "createdAt", "assumeAfter", "runId", "draftId", "draft"] as const;
+type Unlisted = Exclude<keyof NewPendingItem, (typeof SOURCE_FIELDS)[number] | "ownerOnly">;
+const everyFieldDecided: [Unlisted] extends [never] ? true : never = true;
+void everyFieldDecided;
+
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 /** The manager assumes a safe item after this long, unless the item says otherwise (brief: 24 h). */
@@ -96,8 +106,14 @@ export class FakePending implements PendingApi {
     const known = input.key ? this.items.find((i) => i.key === input.key) : undefined;
     if (known) return Promise.resolve(structuredClone(known));
     this.ids += 1;
+    // Only what a source may say, field by field: never a status, an answer, who decided or a
+    // claim, whatever the input carries. A forged item can't arrive decided.
+    const said: Partial<NewPendingItem> = {};
+    for (const field of SOURCE_FIELDS) {
+      if (input[field] !== undefined) Object.assign(said, { [field]: structuredClone(input[field]) });
+    }
     const item: PendingItem = {
-      ...structuredClone(input),
+      ...(said as Omit<NewPendingItem, "ownerOnly">),
       id: `pnd-${this.ids}`,
       seq: ++this.head,
       // The list applies the owner-only rule itself, whatever the source said.
@@ -131,7 +147,7 @@ export class FakePending implements PendingApi {
 
   /**
    * An answer from any client: this app (`answer`), or another surface the demo and the tests
-   * play. rlxd's rules apply in its order (design §6.3, §8.3): the caller first (only a paired
+   * play. rlxd's rules apply in its order: the caller first (only a paired
    * app device answers an approval: `not_gate`), then the status (the first answer wins:
    * `already_answered`), then the answer itself (`bad_answer`).
    */
@@ -180,7 +196,7 @@ export class FakePending implements PendingApi {
   }
 
   /**
-   * A dismissal from any client. The person may dismiss from every surface (design §8.3), so an
+   * A dismissal from any client. The person may dismiss from every surface, so an
    * approval's Discard works from the TUI, the CLI and Remote too: a dismissal never sends. With
    * a `reason`, the item's asker withdraws it (the app's gate, sending under Auto).
    */
@@ -235,7 +251,8 @@ export class FakePending implements PendingApi {
     const at = this.hooks.now();
     let touched = false;
     this.items = this.items.map((item) => {
-      if (item.runId !== runId || item.status !== "open") return item;
+      // An approval is decided only by an explicit Approve or Discard, never by a run's reply.
+      if (item.runId !== runId || item.status !== "open" || item.kind === "approval") return item;
       touched = true;
       return reply
         ? { ...item, status: "answered", answer: reply, answeredBy: "person", answeredAt: at, delivery: "Answered in the run" }
@@ -298,7 +315,7 @@ export class FakePending implements PendingApi {
 
   /** A paired app device: the gate role, holding one of the host's per-device credentials. */
   private isPairedApp(device: PendingDevice | undefined): boolean {
-    return isGateDevice(device) && this.hooks.paired.includes(device?.name ?? "");
+    return isGateDevice(device, this.hooks.paired);
   }
 
   private find(id: string): PendingItem | undefined {

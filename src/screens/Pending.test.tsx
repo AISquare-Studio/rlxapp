@@ -130,7 +130,7 @@ describe("Pending on you", () => {
     expect(screen.getByRole("menuitem", { name: "Dismiss" })).toBeTruthy();
   });
 
-  it("follows another device's Approve, never the terminal's, and shows who decided in one quiet line (hub ruling 3)", async () => {
+  it("follows another device's Approve, never the terminal's, and shows who decided in one quiet line", async () => {
     const { nav, core } = await openApp();
     await openPending(nav);
     const demo = (name: string) => {

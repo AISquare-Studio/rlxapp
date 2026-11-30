@@ -9,7 +9,7 @@
  *
  * "Pending on you" is the host's list (`engine.pending`, rlxd's `pending.*`): the core follows it
  * into the snapshot, adds the drafts its gate holds as approval items, and acts on the gate's
- * decisions: an Approve only from a paired app device (hub ruling 3), a Discard from any surface.
+ * decisions: an Approve only from a paired app device, a Discard from any surface.
  */
 import { BRIEFING_SCHEMA, isAgentRun, widgetAuthorSchema, type Briefing } from "../../engine/runs.ts";
 import {
@@ -181,6 +181,7 @@ export class FakeCore implements Core {
       widgetData: {},
       pending: [],
       pendingMarker: { ...DEFAULT_PENDING_MARKER },
+      gateDevices: [],
       service: null,
       accounts: { list: null, refreshing: false, connecting: null, waitingFor: [] },
       widgetPolicy: null,
@@ -1218,8 +1219,10 @@ export class FakeCore implements Core {
    *   this one before a relaunch, claimed it already, it was sent: the local draft goes, unsent;
    * - the gate's own confirmed withdrawal (Auto's hold, a standing approval) sends under that;
    * - a Discard from any surface, or a dismissal, sends nothing.
-   * An Approve that names no paired app device never sends (rlxd answers the TUI, the CLI and
-   * Remote `not_gate`; this check fails closed if a host ever records one).
+   * An Approve that names no paired app device never sends (rlxd answers the TUI, the CLI,
+   * Remote and an unpaired device `not_gate`; this check fails closed if a host ever records one).
+   * And the gate claims only what it can deliver: a draft held in another window is that window's
+   * to claim, so a window without it never burns the claim and sends nothing.
    */
   private async executeGate(item: PendingItem): Promise<void> {
     if (item.kind !== "approval" || item.status === "open" || item.status === "assumed" || this.executed.has(item.id)) return;
@@ -1234,7 +1237,8 @@ export class FakeCore implements Core {
       if (item.draftId) this.dropDraft(item.draftId);
       return;
     }
-    if (item.answer !== APPROVE_CHOICE || !isGateDevice(item.answeredDevice)) return;
+    if (item.answer !== APPROVE_CHOICE || !isGateDevice(item.answeredDevice, this.state.gateDevices)) return;
+    if (!this.canDeliver(item)) return;
     this.executed.add(item.id);
     const claim = await this.engine.pending.carry(item.id).catch((error: unknown) => {
       console.error("pending.carry() failed", error);
@@ -1244,6 +1248,14 @@ export class FakeCore implements Core {
     else if (claim?.error === "already_carried" && item.draftId) this.dropDraft(item.draftId);
     // The host didn't answer: the next read tries the claim again (it is still once, at the host).
     else if (!claim) this.executed.delete(item.id);
+  }
+
+  /**
+   * What this core can send for an approval: a draft it holds, or a denied write's drafted
+   * content. Never a held draft's content from the list: the draft may have been edited here.
+   */
+  private canDeliver(item: PendingItem): boolean {
+    return item.draftId ? this.state.drafts.some((d) => d.id === item.draftId) : item.draft !== undefined;
   }
 
   /** Sends what an approval is about: the draft the gate holds, or a denied write's drafted content. */
@@ -1295,16 +1307,24 @@ export class FakeCore implements Core {
   private async readPending(): Promise<void> {
     const read = ++this.pendingReadsIssued;
     try {
-      const [items, seen] = await Promise.all([this.engine.pending.list(), this.engine.pending.seen()]);
+      const [items, seen, devices] = await Promise.all([
+        this.engine.pending.list(),
+        this.engine.pending.seen(),
+        // Who may approve a send. If the host can't say, the last list it gave stands.
+        this.engine.gateDevices().catch((error: unknown) => {
+          console.error("gateDevices() failed", error);
+          return this.state.gateDevices;
+        }),
+      ]);
       if (this.disposed || read < this.pendingReadsApplied) return;
       this.pendingReadsApplied = read;
-      this.applyPending(items, seen);
+      this.applyPending(items, seen, devices);
     } catch (error: unknown) {
       console.error("pending.list() failed", error);
     }
   }
 
-  private applyPending(hostItems: PendingItem[], seen: number): void {
+  private applyPending(hostItems: PendingItem[], seen: number, gateDevices: string[]): void {
     // The owner-only rule holds whatever the host says (it fails closed).
     const items = hostItems.map(normalisePending);
     // While the section is on screen here (a visible window), what arrives counts as seen, on every device.
@@ -1312,7 +1332,7 @@ export class FakeCore implements Core {
     const open = this.viewing?.kind === "pending";
     // The marker only moves forward, so a read that left before the latest move can't pull it back.
     const known = Math.max(seen, this.state.pendingMarker.seen);
-    this.set({ pending: items, pendingMarker: { ...this.state.pendingMarker, seen: open ? Math.max(known, newest) : known } });
+    this.set({ pending: items, gateDevices, pendingMarker: { ...this.state.pendingMarker, seen: open ? Math.max(known, newest) : known } });
     if (open && newest > known) void this.engine.pending.seen(newest).catch(() => {});
     this.followGateDecisions(items);
   }

@@ -259,8 +259,8 @@ export interface PendingApi {
    * as it now is (unchanged if the answer didn't apply), or null for an unknown id.
    *
    * The host records who answered (`answeredDevice`): this app's connection is its paired gate
-   * device. Only a paired app device decides an approval (hub ruling 3): the TUI, the CLI and
-   * Remote get `not_gate` from rlxd, and the item stays open.
+   * device. Only a paired app device decides an approval: the TUI, the CLI and Remote get
+   * `not_gate` from rlxd, and the item stays open.
    */
   answer(id: string, answer: PendingAnswer): Promise<PendingItem | null>;
   /**
@@ -325,6 +325,11 @@ export interface Engine {
   onHostSettingsChanged(listener: (settings: HostSettings) => void): Unsubscribe;
   /** The host's "Pending on you" list and its unread marker. */
   readonly pending: PendingApi;
+  /**
+   * The host's paired app devices, by name (rlxd's `gate.devices`): the gate role. Only their
+   * Approve sends; this app's own device is among them.
+   */
+  gateDevices(): Promise<string[]>;
   /**
    * Opens an https link in the owner's browser (the OS opener), after the core has checked it
    * against a widget's data and the owner clicked it. The main webview never opens windows.

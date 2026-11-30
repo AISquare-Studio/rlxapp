@@ -46,15 +46,12 @@ export interface SuggestedAnswer {
   description?: string;
 }
 
-/**
- * Where an answer or a dismissal came from: rlxd's `hello` role, as the pending design's
- * `answered_device.surface` names it (0.10.3-pending-api.md §3.2).
- */
+/** Where an answer or a dismissal came from: rlxd's `hello` role, as rlx's pending API names it (`answered_device.surface`). */
 export type PendingSurface = "app" | "tui" | "remote" | "cli" | "claude_code" | "manager";
 
 /**
- * Who decided an item: the design's `answered_device {surface, name, route, client}`. For the
- * app, `name` is the paired gate device's name (the per-device gate, multidevice brief §5).
+ * Who decided an item: rlx's `answered_device {surface, name, route, client}`. For the app,
+ * `name` is the paired gate device's name (rlxd's per-device gate).
  */
 export interface PendingDevice {
   surface: PendingSurface;
@@ -64,17 +61,18 @@ export interface PendingDevice {
 }
 
 /**
- * Only a paired app device approves a send (hub ruling 3, 2026-11-30). rlxd refuses every other
- * role's answer to a gate item with `not_gate`; the app checks it again before it sends, failing
- * closed: an answer that names no paired app device never sends.
+ * Only a paired app device approves a send (decided 2026-11-30). rlxd refuses every other role's
+ * answer to a gate item with `not_gate`; the app checks it again before it sends, failing closed:
+ * an answer that names no device among the host's paired app devices (`paired`, rlxd's
+ * `gate.devices`) never sends.
  */
-export function isGateDevice(device: PendingDevice | undefined): boolean {
-  return device?.surface === "app" && Boolean(device.name);
+export function isGateDevice(device: PendingDevice | undefined, paired: readonly string[]): boolean {
+  return device?.surface === "app" && Boolean(device.name) && paired.includes(device.name ?? "");
 }
 
-/** What rlxd answers a client whose call didn't apply (the design's error codes). */
+/** What rlxd answers a client whose call didn't apply (rlx's pending API error codes). */
 export type PendingRefusal =
-  /** A gate item answered from a role other than `app` (handoff §5.1), or from an app device that isn't paired. */
+  /** A gate item answered from a role other than `app`, or from an app device that isn't paired. */
   | "not_gate"
   /** Another answer committed first: the item shows who won and from which device. */
   | "already_answered"
@@ -136,7 +134,7 @@ export interface PendingItem {
    * device of its `pending.dismissed` history row (the item itself names none).
    */
   answeredDevice?: PendingDevice;
-  /** Who closed it unanswered (the design's `dismissed_by`): the person, its asker withdrawing it, or its source. */
+  /** Who closed it unanswered (`dismissed_by`): the person, its asker withdrawing it, or its source. */
   dismissedBy?: "person" | "asker" | "source";
   /** The device whose app claimed an approved send (`pending.carry`, rlx #691 6.3): it is sent once, by that one device. */
   carriedBy?: { device: string; at: number };
@@ -283,13 +281,16 @@ export function decidedWhere(device: PendingDevice): string {
  * A decided approval's one quiet line: the decision and where it was made ("Approved on Desk
  * PC", "Discarded in the terminal"), the same on every device. Null while it's open, and for a
  * close the person didn't make (the gate's own send under Auto: its delivery line says so).
+ * `paired` is the host's paired app devices: only their Approve sends, so only theirs reads "Approved".
  */
-export function decidedLine(item: PendingItem): string | null {
+export function decidedLine(item: PendingItem, paired: readonly string[]): string | null {
   if (item.kind !== "approval") return null;
-  const where = item.answeredDevice ? ` ${decidedWhere(item.answeredDevice)}` : "";
+  const device = item.answeredDevice;
+  const where = device ? ` ${decidedWhere(device)}` : "";
   if (item.status === "answered" && item.answer === APPROVE_CHOICE) {
     // Never claims a send the gate refused: only a paired app device's Approve sends.
-    return isGateDevice(item.answeredDevice) ? `Approved${where}` : "Not sent: only rlx.app approves a send";
+    if (isGateDevice(device, paired)) return `Approved${where}`;
+    return device?.surface === "app" && device.name ? `Not sent: ${device.name} isn't a paired device` : "Not sent: only rlx.app approves a send";
   }
   if (item.status === "answered" && item.answer === DISCARD_CHOICE) return `Discarded${where}`;
   if (item.status === "dismissed" && item.dismissedBy === "person") return `Discarded${where}`;

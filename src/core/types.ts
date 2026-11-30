@@ -98,6 +98,8 @@ export interface CoreSnapshot {
   pending: PendingItem[];
   /** The unread dot: the shared last-seen marker, and the host's mute and off switch. */
   pendingMarker: PendingMarker;
+  /** The host's paired app devices (`engine.gateDevices`), read with the list: only their Approve sends. Empty until read. */
+  gateDevices: string[];
   /** The rlx service's settings (start at login, its tray icon, Custom HTML widgets), from the engine; null until read. */
   service: HostSettings | null;
   /** This device's widget policy from the core (where widgets render, Custom HTML eligibility); null until read. */

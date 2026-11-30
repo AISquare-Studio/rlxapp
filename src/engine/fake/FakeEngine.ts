@@ -126,6 +126,8 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
   private readonly hostListeners = new Set<(settings: HostSettings) => void>();
   /** The host's "Pending on you" list (rlxd's `pending.*`). */
   readonly pending: FakePending;
+  /** The host's paired app devices (`gate.devices`). */
+  private readonly paired: string[];
   private scenario: AccountScenario = "measured";
   /** Every Claude account rlx has, with its connectors: the brief's measured map at first. */
   private claudeAccounts: ClaudeAccount[];
@@ -135,11 +137,12 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
     this.stepMs = options.stepMs ?? 1400;
     this.now = options.now ?? Date.now;
     const seed = options.seed ?? true;
+    this.paired = options.paired ?? [options.gateDevice?.name ?? THIS_DEVICE.name ?? "", OTHER_DEVICE.name ?? ""];
     this.pending = new FakePending(
       {
         now: () => this.now(),
         device: options.gateDevice ?? THIS_DEVICE,
-        paired: options.paired ?? [options.gateDevice?.name ?? THIS_DEVICE.name ?? "", OTHER_DEVICE.name ?? ""],
+        paired: this.paired,
         resumeRun: (run, reply) => this.resume(run, reply),
         setMuted: async (muted) => {
           await this.updateHostSettings({ pendingMuted: muted });
@@ -400,6 +403,10 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
   onRunsChanged(listener: () => void): Unsubscribe {
     this.changeListeners.add(listener);
     return () => this.changeListeners.delete(listener);
+  }
+
+  gateDevices(): Promise<string[]> {
+    return Promise.resolve([...this.paired]);
   }
 
   hostSettings(): Promise<HostSettings> {

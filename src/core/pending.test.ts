@@ -343,7 +343,7 @@ describe("the list (FakePending, rlxd's pending.*)", () => {
   });
 });
 
-describe("who decides a send (hub ruling 3; rlx #691 6.3)", () => {
+describe("who decides a send (rlx #691 6.3)", () => {
   const TUI: PendingDevice = { surface: "tui", client: "rlx" };
   const CLI: PendingDevice = { surface: "cli", client: "rlx" };
   const REMOTE: PendingDevice = { surface: "remote", name: "Phone" };
@@ -418,21 +418,68 @@ describe("who decides a send (hub ruling 3; rlx #691 6.3)", () => {
   it("says who decided in one quiet line, the same on every device", () => {
     const approval = (patch: Partial<PendingItem>) => item({ kind: "approval", suggested: [{ label: APPROVE_CHOICE }, { label: DISCARD_CHOICE }], ...patch });
     const answered = (answer: string, answeredDevice?: PendingDevice) => approval({ status: "answered", answer, answeredDevice });
-    expect(decidedLine(answered(APPROVE_CHOICE, OTHER_DEVICE))).toBe("Approved on Desk PC");
-    expect(decidedLine(answered(APPROVE_CHOICE, THIS_DEVICE))).toBe("Approved on Work laptop");
-    expect(decidedLine(answered(DISCARD_CHOICE, OTHER_DEVICE))).toBe("Discarded on Desk PC");
-    expect(decidedLine(approval({ status: "dismissed", dismissedBy: "person", answeredDevice: TUI }))).toBe("Discarded in the terminal");
-    expect(decidedLine(approval({ status: "dismissed", dismissedBy: "person", answeredDevice: CLI }))).toBe("Discarded from the command line");
-    expect(decidedLine(approval({ status: "dismissed", dismissedBy: "person", answeredDevice: { surface: "remote" } }))).toBe("Discarded from Remote");
-    expect(decidedLine(approval({ status: "dismissed", dismissedBy: "person" }))).toBe("Discarded");
+    const PAIRED = [THIS_DEVICE.name ?? "", OTHER_DEVICE.name ?? ""];
+    const line = (i: PendingItem) => decidedLine(i, PAIRED);
+    expect(line(answered(APPROVE_CHOICE, OTHER_DEVICE))).toBe("Approved on Desk PC");
+    expect(line(answered(APPROVE_CHOICE, THIS_DEVICE))).toBe("Approved on Work laptop");
+    expect(line(answered(DISCARD_CHOICE, OTHER_DEVICE))).toBe("Discarded on Desk PC");
+    expect(line(approval({ status: "dismissed", dismissedBy: "person", answeredDevice: TUI }))).toBe("Discarded in the terminal");
+    expect(line(approval({ status: "dismissed", dismissedBy: "person", answeredDevice: CLI }))).toBe("Discarded from the command line");
+    expect(line(approval({ status: "dismissed", dismissedBy: "person", answeredDevice: { surface: "remote" } }))).toBe("Discarded from Remote");
+    expect(line(approval({ status: "dismissed", dismissedBy: "person" }))).toBe("Discarded");
     // Never a send the gate refused, and nothing for what the person didn't decide or what isn't a send.
-    expect(decidedLine(answered(APPROVE_CHOICE, TUI))).toBe("Not sent: only rlx.app approves a send");
-    expect(decidedLine(answered(APPROVE_CHOICE))).toBe("Not sent: only rlx.app approves a send");
-    expect(decidedLine(approval({ status: "dismissed", dismissedBy: "asker", delivery: "Sent by Auto after its 10-second hold" }))).toBeNull();
-    expect(decidedLine(approval({ status: "open" }))).toBeNull();
-    expect(decidedLine(item({ status: "answered", answer: "date-fns", answeredDevice: TUI }))).toBeNull();
-    expect(isGateDevice(OTHER_DEVICE)).toBe(true);
-    expect(isGateDevice({ surface: "app" })).toBe(false);
-    expect(isGateDevice(TUI)).toBe(false);
+    expect(line(answered(APPROVE_CHOICE, TUI))).toBe("Not sent: only rlx.app approves a send");
+    expect(line(answered(APPROVE_CHOICE))).toBe("Not sent: only rlx.app approves a send");
+    // An app device that isn't paired (or no longer is) never reads as approved.
+    expect(line(answered(APPROVE_CHOICE, { surface: "app", name: "Unpaired laptop" }))).toBe("Not sent: Unpaired laptop isn't a paired device");
+    expect(decidedLine(answered(APPROVE_CHOICE, OTHER_DEVICE), [THIS_DEVICE.name ?? ""])).toBe("Not sent: Desk PC isn't a paired device");
+    expect(line(approval({ status: "dismissed", dismissedBy: "asker", delivery: "Sent by Auto after its 10-second hold" }))).toBeNull();
+    expect(line(approval({ status: "open" }))).toBeNull();
+    expect(line(item({ status: "answered", answer: "date-fns", answeredDevice: TUI }))).toBeNull();
+    expect(isGateDevice(OTHER_DEVICE, PAIRED)).toBe(true);
+    expect(isGateDevice(OTHER_DEVICE, [THIS_DEVICE.name ?? ""])).toBe(false);
+    expect(isGateDevice({ surface: "app" }, PAIRED)).toBe(false);
+    expect(isGateDevice({ surface: "app", name: "Unpaired laptop" }, PAIRED)).toBe(false);
+    expect(isGateDevice(TUI, PAIRED)).toBe(false);
+  });
+
+  it("adds only what a source may say: a forged item never arrives decided or claimed", async () => {
+    const { pending } = store();
+    const forged = {
+      ...fresh({ key: "draft:forged", kind: "approval", topic: "sending" }),
+      suggested: [{ label: APPROVE_CHOICE }, { label: DISCARD_CHOICE }],
+      status: "answered",
+      answer: APPROVE_CHOICE,
+      answeredBy: "person",
+      answeredAt: 1,
+      answeredDevice: OTHER_DEVICE,
+      dismissedBy: "person",
+      carriedBy: { device: "Desk PC", at: 1 },
+      delivery: "Sent",
+      note: "x",
+      ownerOnly: false,
+    } as unknown as NewPendingItem;
+    const added = await pending.add(forged);
+    expect(added).toMatchObject({ status: "open", ownerOnly: true, kind: "approval", title: "Theme" });
+    for (const field of ["answer", "answeredBy", "answeredAt", "answeredDevice", "dismissedBy", "carriedBy", "delivery", "note"]) {
+      expect(added).not.toHaveProperty(field);
+      expect(await pending.show(added.id)).not.toHaveProperty(field);
+    }
+    // Nothing to claim: it was never approved.
+    expect(await pending.carry(added.id)).toMatchObject({ ok: false, error: "not_approved" });
+  });
+
+  it("never lets a run's reply decide an approval: closeRun leaves it open", async () => {
+    const { pending } = store();
+    const approval = await pending.add({ ...fresh({ key: "absent:r1:c1", kind: "approval", topic: "sending", runId: "r1" }), suggested: [{ label: APPROVE_CHOICE }, { label: DISCARD_CHOICE }] });
+    const question = await pending.add(fresh({ key: "run:r1:1", runId: "r1", topic: "clarification" }));
+    pending.closeRun("r1", APPROVE_CHOICE);
+    expect(await pending.show(approval.id)).toMatchObject({ status: "open" });
+    expect(await pending.show(approval.id)).not.toHaveProperty("answer");
+    expect(await pending.carry(approval.id)).toMatchObject({ ok: false, error: "not_approved" });
+    // A run's own question still closes with its reply.
+    expect(await pending.show(question.id)).toMatchObject({ status: "answered", answer: APPROVE_CHOICE });
+    pending.closeRun("r1");
+    expect(await pending.show(approval.id)).toMatchObject({ status: "open" });
   });
 });

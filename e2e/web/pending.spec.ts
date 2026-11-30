@@ -105,7 +105,7 @@ test("the off switch hides the badge, the section and the cards, and brings them
   await expect(page.getByTestId("pending-card")).toHaveCount(7);
 });
 
-test("follows a send approval only from another paired app device; the terminal's Approve sends nothing, nor does its Discard (hub ruling 3)", async ({ page }) => {
+test("follows a send approval only from another paired app device; the terminal's Approve sends nothing, nor does its Discard", async ({ page }) => {
   await openShell(page);
   await nav(page).getByRole("button", { name: /^Pending on you/ }).click();
   await expect(count(page)).toHaveText("7");

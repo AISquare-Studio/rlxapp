@@ -237,7 +237,7 @@ for (const theme of ["dark", "light"] as const) {
     await shot(page, `${label}-36-pending-change`);
     await assumed.getByRole("button", { name: "Cancel" }).click();
 
-    // Who decided (hub ruling 3): another paired app device approves the denied write, and the
+    // Who decided: another paired app device approves the denied write, and the
     // terminal discards the held draft. Each decided approval shows one quiet line.
     const demo = async (name: string, left: string) => {
       await page.getByRole("button", { name: "More actions for Pending on you" }).click();

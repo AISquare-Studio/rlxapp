@@ -707,7 +707,7 @@ describe("FakeCore delivers what ran while the app was closed (F-d)", () => {
   });
 });
 
-describe("FakeCore: only a paired app device approves a send (hub ruling 3)", () => {
+describe("FakeCore: only a paired app device approves a send", () => {
   const SURFACES: PendingDevice[] = [{ surface: "tui", client: "rlx" }, { surface: "cli", client: "rlx" }, { surface: "remote", name: "Phone" }];
   const approve = { kind: "choice", label: APPROVE_CHOICE } as const;
   const itemOf = (core: FakeCore, draftId: string) => core.snapshot().pending.find((i) => i.draftId === draftId);
@@ -740,6 +740,24 @@ describe("FakeCore: only a paired app device approves a send (hub ruling 3)", ()
     await vi.waitFor(() => expect(one.snapshot().drafts.some((d) => d.id === "d-seed-1") || two.snapshot().drafts.some((d) => d.id === "d-seed-1")).toBe(false));
     expect(sends(one, "d-seed-1") + sends(two, "d-seed-1")).toBe(1);
     await expect(engine.pending.carry(itemOf(one, "d-seed-1")!.id)).resolves.toMatchObject({ ok: false, error: "already_carried" });
+  });
+
+  it("(a) sends it from the window that holds the draft, even when an older window hears first", async () => {
+    const engine = new FakeEngine({ stepMs: 5, seed: false });
+    const older = make({ engine }).core;
+    const newer = make({ engine }).core;
+    // Drafts are each window's own: this one is only in the newer window.
+    const id = await newer.createDraft(draftFor("ops team"));
+    await vi.waitFor(() => expect(itemOf(older, id)?.status).toBe("open"));
+    expect(older.snapshot().drafts.some((d) => d.id === id)).toBe(false);
+    const carry = vi.spyOn(engine.pending, "carry");
+    await engine.pending.answerFrom(OTHER_DEVICE, itemOf(newer, id)!.id, approve);
+    await vi.waitFor(() => expect(sends(newer, id)).toBe(1));
+    await older.markPendingSeen();
+    expect(sends(older, id)).toBe(0);
+    // Only the window that can send it asks for the claim, and it wins.
+    expect(carry).toHaveBeenCalledTimes(1);
+    expect(itemOf(newer, id)?.carriedBy).toMatchObject({ device: "Work laptop" });
   });
 
   it("(b) never sends an Approve from the terminal, the CLI or Remote: rlxd answers not_gate, and the item stays open", async () => {
@@ -777,7 +795,41 @@ describe("FakeCore: only a paired app device approves a send (hub ruling 3)", ()
     expect(carry).not.toHaveBeenCalled();
     expect(sends(core, "pnd-seed-absent-write")).toBe(0);
     expect(byIdOf(core, "pnd-seed-absent-write")?.carriedBy).toBeUndefined();
-    expect(decidedLine(byIdOf(core, "pnd-seed-absent-write")!)).toBe("Not sent: only rlx.app approves a send");
+    expect(decidedLine(byIdOf(core, "pnd-seed-absent-write")!, core.snapshot().gateDevices)).toBe("Not sent: only rlx.app approves a send");
+  });
+
+  it("(b) never sends an Approve the host recorded from an unpaired app device, and never says it was approved", async () => {
+    const at = Date.now();
+    const stranger: PendingDevice = { surface: "app", name: "Unpaired laptop", route: "local", client: "rlx.app" };
+    const seed = seedPending(at).map((i) =>
+      i.id === "pnd-seed-absent-write" ? { ...i, status: "answered" as const, answer: APPROVE_CHOICE, answeredBy: "person" as const, answeredAt: at, answeredDevice: stranger } : i,
+    );
+    const engine = new FakeEngine({ stepMs: 5, pending: seed });
+    const carry = vi.spyOn(engine.pending, "carry");
+    const { core } = make({ engine });
+    await vi.waitFor(() => expect(core.snapshot().gateDevices).toEqual(["Work laptop", "Desk PC"]));
+    await vi.waitFor(() => expect(byIdOf(core, "pnd-seed-absent-write")?.status).toBe("answered"));
+    await core.markPendingSeen();
+    // The core checks pairing itself, before any claim.
+    expect(carry).not.toHaveBeenCalled();
+    expect(sends(core, "pnd-seed-absent-write")).toBe(0);
+    expect(decidedLine(byIdOf(core, "pnd-seed-absent-write")!, core.snapshot().gateDevices)).toBe("Not sent: Unpaired laptop isn't a paired device");
+  });
+
+  it("(b) never sends an Approve from a device unpaired since it decided", async () => {
+    const at = Date.now();
+    const seed = seedPending(at).map((i) =>
+      i.id === "pnd-seed-absent-write" ? { ...i, status: "answered" as const, answer: APPROVE_CHOICE, answeredBy: "person" as const, answeredAt: at, answeredDevice: OTHER_DEVICE } : i,
+    );
+    // Desk PC was unpaired (`rlxd gate unpair`): only this device is left.
+    const engine = new FakeEngine({ stepMs: 5, pending: seed, paired: ["Work laptop"] });
+    const carry = vi.spyOn(engine.pending, "carry");
+    const { core } = make({ engine });
+    await vi.waitFor(() => expect(byIdOf(core, "pnd-seed-absent-write")?.status).toBe("answered"));
+    await core.markPendingSeen();
+    expect(carry).not.toHaveBeenCalled();
+    expect(sends(core, "pnd-seed-absent-write")).toBe(0);
+    expect(decidedLine(byIdOf(core, "pnd-seed-absent-write")!, core.snapshot().gateDevices)).toBe("Not sent: Desk PC isn't a paired device");
   });
 
   it("(c) drops the draft and never sends on a Discard from the terminal, the CLI, Remote or another app device", async () => {
@@ -789,7 +841,7 @@ describe("FakeCore: only a paired app device approves a send (hub ruling 3)", ()
     await vi.waitFor(() => expect(core.snapshot().drafts.filter((d) => drafts.includes(d.id))).toEqual([]));
     await core.markPendingSeen();
     for (const d of drafts) expect(sends(core, d)).toBe(0);
-    expect(drafts.map((d) => decidedLine(itemOf(core, d)!))).toEqual([
+    expect(drafts.map((d) => decidedLine(itemOf(core, d)!, core.snapshot().gateDevices))).toEqual([
       "Discarded in the terminal",
       "Discarded from the command line",
       "Discarded on Phone",
@@ -824,6 +876,26 @@ describe("FakeCore: only a paired app device approves a send (hub ruling 3)", ()
     expect(sends(second.core, "pnd-seed-absent-write")).toBe(0);
     // The claimed draft's local copy goes, unsent.
     expect(second.core.snapshot().drafts.some((d) => d.id === "d-seed-1")).toBe(false);
+  });
+
+  it("(d) never claims a draft no open window holds: after a relaunch there is no copy to send", async () => {
+    const engine = new FakeEngine({ stepMs: 5, seed: false });
+    const host = new MemoryHostStore();
+    const storage = new MemoryStorage();
+    const first = make({ engine, host, storage });
+    const id = await first.core.createDraft(draftFor("ops team"));
+    const item = itemOf(first.core, id)!.id;
+    first.core.dispose();
+    // Desk PC approves it while no window is open.
+    await engine.pending.answerFrom(OTHER_DEVICE, item, approve);
+    const carry = vi.spyOn(engine.pending, "carry");
+    const second = make({ engine, host, storage });
+    await vi.waitFor(() => expect(byIdOf(second.core, item)?.status).toBe("answered"));
+    await second.core.markPendingSeen();
+    expect(sends(second.core, id)).toBe(0);
+    // Not claimed: a window without the draft can't send it, so it never burns the claim.
+    expect(carry).not.toHaveBeenCalled();
+    expect(byIdOf(second.core, item)?.carriedBy).toBeUndefined();
   });
 });
 
@@ -905,9 +977,9 @@ describe("FakeCore Pending on you", () => {
     await vi.waitFor(() => expect(core.snapshot().drafts.map((d) => d.id)).not.toContain(b));
     await vi.waitFor(() => expect(core.snapshot().activity[0]).toMatchObject({ id: `act-${a}`, destination: "Lena", approvedBy: "owner" }));
     expect(core.snapshot().activity.some((x) => x.id === `act-${b}`)).toBe(false);
-    expect(decidedLine(itemFor(a))).toBe("Approved on Desk PC");
+    expect(decidedLine(itemFor(a), core.snapshot().gateDevices)).toBe("Approved on Desk PC");
     expect(itemFor(a).carriedBy).toMatchObject({ device: "Work laptop" });
-    expect(decidedLine(itemFor(b))).toBe("Discarded in the terminal");
+    expect(decidedLine(itemFor(b), core.snapshot().gateDevices)).toBe("Discarded in the terminal");
   });
 
   it("never sends from a stale window what another surface discarded: the host's record decides", async () => {
