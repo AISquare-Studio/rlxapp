@@ -145,18 +145,30 @@ export function route(accounts: ClaudeAccount[] | null, connectors: ConnectorId[
       // By workspace first, on any account; a choice with no workspace, by its account.
       const chosen = (a: ClaudeAccount) => (preference.identity !== undefined ? identityOn(a) === preference.identity : a.id === preference.account);
       let matching = candidates.filter(chosen);
-      // Then by account, while that account's workspace isn't known yet (the host reads none
-      // today): the chosen account runs it, as rlxd routes it (rlx #691, 5.4). A workspace that
-      // is known and different still waits below, and a choice with no account waits too.
+      let workspace = preference.identity ?? (matching.length ? identityOn(matching[0] as ClaudeAccount) : undefined);
       if (!matching.length && preference.identity !== undefined) {
+        // The workspace is known on an account connected to this connector that can't run the
+        // whole run (it lacks another of its connectors): wait for that account, never fall back.
+        const known = accounts.find((a) => isConnected(a, connector) && identityOn(a) === preference.identity);
+        if (known) {
+          const fixes = connectors.filter((c) => !isConnected(known, c) && findConnector(known, c)).map((c) => ({ account: known, connector: c }));
+          return { kind: "preference-missing", connector, identity: preference.identity, account: known, fixes };
+        }
+        // No connected account is known as it: the chosen account runs it while its own
+        // workspace isn't read yet (the host reads none today), as rlxd routes it (rlx #691,
+        // 5.4; rlxd #707). Its workspace is unknown, so none is recorded for the notices. A
+        // workspace that is read and different still waits below, as does a choice with no
+        // account.
         const slot = candidates.find((a) => a.id === preference.account);
-        if (slot && identityOn(slot) === undefined) matching = [slot];
+        if (slot && identityOn(slot) === undefined) {
+          matching = [slot];
+          workspace = undefined;
+        }
       }
       if (matching.length) {
         candidates = matching;
         preferred = true;
-        const identity = preference.identity ?? findConnector(matching[0] as ClaudeAccount, connector)?.identity;
-        if (identity !== undefined) workspaces[connector] = identity;
+        if (workspace !== undefined) workspaces[connector] = workspace;
         continue;
       }
       const account = accounts.find((a) => a.id === preference.account) ?? null;

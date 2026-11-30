@@ -267,6 +267,29 @@ describe("a saved choice while the workspace isn't read yet: its account runs it
     expect(route(d, [SLACK], AUTO_ACCOUNT, none, NOW)).toMatchObject({ kind: "ready", why: "headroom" });
   });
 
+  it("waits for a connected account known as the workspace that lacks another of the run's connectors (E7)", () => {
+    // A Slack and Gmail run. Slot 1 is Slack-connected and read as the team's workspace, with
+    // Gmail needing sign-in; slot 2, the chosen account, is unread and has both connected.
+    const e7 = measured.map((a) => {
+      if (a.id === "slot-1") return { ...a, connectors: a.connectors.map((c) => (c.id === GMAIL ? { ...c, status: "needs-auth" as const } : c)) };
+      if (a.id === "slot-2") return { ...a, connectors: a.connectors.map((c) => (c.id === SLACK ? { id: c.id, kind: c.kind, status: "connected" as const } : c)) };
+      return a;
+    });
+    const chosen: ConnectorPreferences = { [SLACK]: { account: "slot-2", identity: "Team workspace" } };
+    const r = route(e7, [SLACK, GMAIL], AUTO_ACCOUNT, chosen, NOW);
+    expect(r).toMatchObject({ kind: "preference-missing", connector: SLACK, identity: "Team workspace" });
+    expect(r.kind === "preference-missing" && r.account?.id).toBe("slot-1");
+    expect(r.kind === "preference-missing" && r.fixes.map((f) => `${f.connector} on ${f.account.id}`)).toEqual([`${GMAIL} on slot-1`]);
+    expect(holdReason(r, NOW)).toBe("Gmail needs sign-in on slot 1, the account you chose for Slack (Team workspace)");
+    // Slack alone goes to slot 1, by its workspace.
+    expect(picked(route(e7, [SLACK], AUTO_ACCOUNT, chosen, NOW))).toBe("slot-1");
+    // With Gmail not even listed on slot 1, it still waits for slot 1: never slot 2.
+    const unlisted = e7.map((a) => (a.id === "slot-1" ? { ...a, connectors: a.connectors.filter((c) => c.id !== GMAIL) } : a));
+    const still = route(unlisted, [SLACK, GMAIL], AUTO_ACCOUNT, chosen, NOW);
+    expect(still).toMatchObject({ kind: "preference-missing", fixes: [] });
+    expect(still.kind === "preference-missing" && still.account?.id).toBe("slot-1");
+  });
+
   it("(b) waits when the chosen account's workspace is read and is another one: never another account", () => {
     // Slot 3 reads the other workspace; slot 1, unread, is connected and would be free.
     const r = route(unread(two, ["slot-1"]), [SLACK], AUTO_ACCOUNT, { [SLACK]: { account: "slot-3", identity: "Team workspace" } }, NOW);
@@ -292,9 +315,10 @@ describe("a saved choice while the workspace isn't read yet: its account runs it
 
     const limited = blind.map((a) => (a.id === "slot-3" ? { ...a, limitedUntil: FIVE_PM } : a));
     const held = route(limited, [SLACK], AUTO_ACCOUNT, other, NOW);
-    expect(held).toMatchObject({ kind: "limited", only: true, blocking: [SLACK] });
+    // Slot 3's workspace isn't read, so the notice claims none: slot 1 has Slack connected too.
+    expect(held).toMatchObject({ kind: "limited", only: true, blocking: [], workspaces: {} });
     expect(held.kind === "limited" && held.account.id).toBe("slot-3");
-    expect(holdReason(held, NOW)).toBe("Slack (Other workspace) is only connected on slot 3, limited until 17:00");
+    expect(holdReason(held, NOW)).toBe("slot 3 is usage-limited until 17:00");
   });
 });
 
