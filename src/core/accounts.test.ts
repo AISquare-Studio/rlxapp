@@ -428,7 +428,7 @@ describe("the copy says only what is true, whatever is read yet (UI test #5506)"
     expect(savedLine(SLACK, { account: "slot-2" }, null)).toBe("For Slack: an account.");
 
     // A1: the chosen account, unread, runs it.
-    expect(autoLine(route(list, [SLACK], AUTO_ACCOUNT, team, NOW), [SLACK], team)).toBe("uses slot 3, as you chose");
+    expect(autoLine(route(list, [SLACK], AUTO_ACCOUNT, team, NOW), [SLACK], team)).toBe("uses slot 3, the saved choice");
     // E7's Slack digest: slot 2 was chosen, and slot 1 is read as the chosen workspace, so slot 1 runs it.
     const e7 = withSlack(withSlack(measured, "slot-2", "connected"), "slot-1", "connected", "Team workspace");
     const chosen2: ConnectorPreferences = { [SLACK]: { account: "slot-2", identity: "Team workspace" } };

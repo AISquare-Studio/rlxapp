@@ -355,7 +355,7 @@ export function listOf(items: string[]): string {
 export function autoLine(r: Route, connectors: ConnectorId[], preferences: ConnectorPreferences): string {
   if (r.kind !== "ready" || r.why !== "preference") return autoSummary(r);
   const elsewhere = connectors.find((c) => preferences[c]?.identity !== undefined && preferences[c]?.account !== r.account.id);
-  return elsewhere ? `uses ${r.account.name}, where ${connectorLabel(elsewhere)} (${preferences[elsewhere]?.identity}) is connected` : `uses ${r.account.name}, as you chose`;
+  return elsewhere ? `uses ${r.account.name}, where ${connectorLabel(elsewhere)} (${preferences[elsewhere]?.identity}) is connected` : `uses ${r.account.name}, the saved choice`;
 }
 
 /**

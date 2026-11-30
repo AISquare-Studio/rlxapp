@@ -70,7 +70,7 @@ test("5: two Slack workspaces: Auto asks once, and the saved preference shows in
   await expect(notice).toContainText("Slack is connected on two workspaces. Which should Auto use for Slack digest?");
   await notice.getByRole("button", { name: "Team workspace (slot 1)" }).click();
   await expect(notice).toHaveCount(0);
-  await expect(picker.getByRole("radio", { name: "Auto · uses slot 1, as you chose" })).toBeVisible();
+  await expect(picker.getByRole("radio", { name: "Auto · uses slot 1, the saved choice" })).toBeVisible();
   await expect(picker.getByText("For Slack: Team workspace (slot 1).")).toBeVisible();
   // Asked once: the agents that read Slack follow the same answer.
   await page.getByRole("navigation", { name: "Navigation" }).getByRole("button", { name: "Agents", exact: true }).click();
