@@ -1,9 +1,12 @@
 import { useId, useState } from "react";
 import { SignOff } from "../brand/SignOff.tsx";
 import { connectorLabel } from "../core/connectors.ts";
+import { SendAccountLine } from "../accounts/SendAccountLine.tsx";
+import { useSendAccount } from "../accounts/useSendAccount.ts";
 import { sendCheck } from "../core/gate.ts";
 import { isReadOnly } from "../core/pairing.ts";
-import { heldOverADayLine } from "../core/pending.ts";
+import { accountNote, heldOverADayLine } from "../core/pending.ts";
+import { sentFromLine } from "../core/routing.ts";
 import { scheduleLabel } from "../state/agents.ts";
 import { useApp } from "../state/context.ts";
 import type { Card, Message, PriorityItem, SourceLink } from "../state/model.ts";
@@ -93,6 +96,8 @@ function EmailDraftCard({ draftId }: { draftId: string }) {
   const draft = state.drafts.find((d) => d.id === draftId);
   const sent = state.activity.find((a) => a.id === `act-${draftId}`);
   const { agentName, ownerName } = state.settings;
+  // The account it goes out on; while that can't be named, it can't be sent or approved.
+  const account = useSendAccount(draft?.connector);
 
   if (!draft) {
     return (
@@ -101,6 +106,11 @@ function EmailDraftCard({ draftId }: { draftId: string }) {
           <span className="badge badge--sent">{sent ? "Sent" : "Discarded"}</span>
           {sent ? <strong>To {sent.destination}</strong> : null}
         </div>
+        {sent?.from ? (
+          <p className="muted send-account" data-testid="sent-account">
+            {sentFromLine(sent.from, sent.connector)}
+          </p>
+        ) : null}
         {sent ? (
           <div className="draft__body">
             <p>{sent.body}</p>
@@ -112,8 +122,13 @@ function EmailDraftCard({ draftId }: { draftId: string }) {
   }
 
   const { mode, covered, canSend } = sendCheck(draft, state.settings, state.approvals);
+  const item = state.pending.find((i) => i.draftId === draft.id);
   // Auto's hold (or a standing approval) found it over a day old: one quiet line says where to confirm it.
-  const heldOverADay = heldOverADayLine(state.pending.find((i) => i.draftId === draft.id));
+  const heldOverADay = heldOverADayLine(item);
+  // It didn't go out because of its account (routing moved it during Auto's hold, or rlx couldn't
+  // name one): Send now is the one primary, on the account the card names now. When an account can
+  // be named it also shows one quiet line below; while it can't, the account line alone carries it.
+  const accountChanged = draft.status === "held" ? null : accountNote(item, draft);
   const hint =
     draft.status === "held"
       ? "Sending in 10 seconds. You can undo."
@@ -124,6 +139,13 @@ function EmailDraftCard({ draftId }: { draftId: string }) {
           : draft.status === "approved"
             ? "Approved. Send when you're ready."
             : "Draft mode: approve it first.";
+
+  const sendNow = () => {
+    // The person's confirm: an Approve that names the account this card shows, sent at once.
+    void core.approveAndSend(draft.id).then(() => {
+      if (core.snapshot().activity.some((a) => a.id === `act-${draft.id}`)) toast(`Sent to ${draft.destination}`, "success");
+    });
+  };
 
   const send = () => {
     // The core's gate decides: sent now, or held for Auto's 10 seconds.
@@ -141,6 +163,7 @@ function EmailDraftCard({ draftId }: { draftId: string }) {
         {draft.status === "approved" ? <span className="badge badge--sent">Approved</span> : <span className="badge">Draft</span>}
       </div>
       {draft.subject ? <div className="draft__subject">{draft.subject}</div> : null}
+      <SendAccountLine connector={draft.connector} sent={account} />
       {editing ? (
         <>
           <label className="field">
@@ -184,12 +207,16 @@ function EmailDraftCard({ draftId }: { draftId: string }) {
         {draft.status === "held" ? <span className="muted">{hint}</span> : null}
         {editing || draft.status === "held" ? null : (
           <>
-            {canSend ? (
-              <button type="button" className="button button--primary" disabled={readOnly} onClick={send}>
+            {accountChanged ? (
+              <button type="button" className="button button--primary" disabled={readOnly || !account} onClick={sendNow}>
+                <Icon name="send" size={16} /> Send now
+              </button>
+            ) : canSend ? (
+              <button type="button" className="button button--primary" disabled={readOnly || !account} onClick={send}>
                 <Icon name="send" size={16} /> Send
               </button>
             ) : (
-              <button type="button" className="button button--primary" disabled={readOnly} onClick={() => void core.approveDraft(draft.id)}>
+              <button type="button" className="button button--primary" disabled={readOnly || !account} onClick={() => void core.approveDraft(draft.id)}>
                 Approve
               </button>
             )}
@@ -212,6 +239,11 @@ function EmailDraftCard({ draftId }: { draftId: string }) {
           </>
         )}
       </div>
+      {accountChanged && account ? (
+        <p className="muted card-msg__hint draft__held-over" data-testid="draft-account-changed">
+          {accountChanged}
+        </p>
+      ) : null}
       {heldOverADay && draft.status !== "held" ? (
         <p className="muted card-msg__hint draft__held-over" data-testid="draft-held-over-a-day">
           {heldOverADay}

@@ -5,7 +5,8 @@
  * `RlxEngine` lives in the Rust core and talks to rlxd; the UI shell runs on `FakeEngine`
  * (./fake/), which implements the same shapes with scripted, mock data.
  */
-import type { CarryFailure, CarryRule, NewPendingItem, PendingAnswer, PendingCall, PendingItem } from "../core/pending.ts";
+import type { ConnectorPreference } from "../core/accounts.ts";
+import type { CarryClaim, CarryFailure, NewPendingItem, PendingAnswer, PendingCall, PendingItem } from "../core/pending.ts";
 
 export type RunId = string;
 
@@ -290,14 +291,22 @@ export interface PendingApi {
    *
    * Once claimed, an answer or a Discard from any surface gets `already_carried`: a send that
    * went can't be recalled, and is never recorded as "nothing was sent".
+   *
+   * The claim names the account the send goes out on (`account`, null when the app can't name
+   * one), and the host records it. A person's approval is claimed only on the account its Approve
+   * named: otherwise (`account_unknown`, `account_changed`) nothing is claimed, the item comes
+   * back open (`reopened`), and the person confirms it again on the account its card names now.
+   * // align to rlx #691 6.3
    */
-  carry(id: string, auto?: { rule: CarryRule }): Promise<PendingCall>;
+  carry(id: string, claim?: CarryClaim): Promise<PendingCall>;
   /**
    * `pending.carry {id, failed}` (provisional; align to rlx #691 6.3's outcome report, where a
    * failed delivery reopens the item): this device claimed the send, and its sink refused before
    * anything went (an unpair or an update landed mid-claim). The host clears the claim, records
    * "Not sent: this device isn't confirmed", and reopens the item for a fresh confirm
    * (`reopened {reason: "not_sent"}`), so the next Send isn't lost to this device's own claim.
+   * The same for a sink that found the account unknown, or not the one the decision named, by
+   * then (`reopened {reason: "account_unknown" | "account_changed"}`).
    * Only the device that holds the claim may report it (`already_carried` otherwise).
    */
   carryFailed(id: string, failure: CarryFailure): Promise<PendingCall>;
@@ -431,6 +440,66 @@ export interface GateApi {
   onChanged(listener: () => void): Unsubscribe;
 }
 
+/**
+ * Who changed a setting, as rlxd's settings events say it (`settings.changed` / `settings.deleted`;
+ * rlxd #716). The first of the three conditions for letting the CLI and the TUI write `routing.*`:
+ * every change says who set it. `by_role` and `by_device` are VOUCHED by rlxd; `by_client` is
+ * SELF-DECLARED at `hello`, so the app shows it only as a quoted label, never as a verified
+ * identity. // align to rlxd settings events
+ */
+export interface SettingsActor {
+  /** Vouched by rlxd: the connection's role. An "agent" connects as an agent, not a person's shell. */
+  by_role: "app" | "cli" | "tui" | "remote" | "agent";
+  /** Self-declared at `hello`: the client's own label ("rlx.app", "manager agent", "rlx TUI"). Not vouched. */
+  by_client: string;
+  /** Vouched by rlxd: the paired device, for an app connection. */
+  by_device?: string;
+}
+
+/** The two routing keys (rlx #691 5.4). Each is one object. */
+export type RoutingKey = "routing.connectors" | "routing.spaces";
+
+/** One space's choice (`routing.spaces[<space>]`): its account, and per-connector choices that override `routing.connectors` there. */
+export interface SpacePreference {
+  account?: string;
+  connectors?: Record<string, ConnectorPreference>;
+}
+
+/** A routing key's value: connector or space name to its entry. */
+export type RoutingValue = Record<string, ConnectorPreference | SpacePreference>;
+
+/** One change to a routing key (`settings.history`'s entry): which key, who, when, and the value before and after. */
+export interface RoutingChange {
+  key: RoutingKey;
+  /** The home's version count after this change (one count for every key). */
+  version: number;
+  at: number;
+  by: SettingsActor;
+  value: RoutingValue;
+  previous: RoutingValue;
+}
+
+export type RoutingSet = { ok: true; version: number } | { ok: false; error: "conflict"; version: number } | { ok: false; error: "role_not_allowed" };
+
+/**
+ * The host's routing preferences (rlx #691 5.4): what Auto's question answered, written by the
+ * app, and by the CLI and the TUI (the manager agent's `rlx accounts prefer`). Every change says
+ * who made it; the app shows one made elsewhere and can revert it. Routing never sends anything by
+ * itself: every send stays the gate's. // align to rlxd settings events
+ */
+export interface RoutingApi {
+  /** `settings.get {key}`: the value and the version of its last change (0: never set). */
+  get(key: RoutingKey): Promise<{ value: RoutingValue; version: number }>;
+  /** `settings.set {key, value, expected_version?}` from this app's connection: `conflict` if the key changed since `expectedVersion`. */
+  set(key: RoutingKey, value: RoutingValue, expectedVersion?: number): Promise<RoutingSet>;
+  /** `settings.history {prefix: "routing.", limit?}`: the latest changes to either key, newest first. */
+  history(limit?: number): Promise<RoutingChange[]>;
+  /** `settings.changed` for a routing key, from any client. */
+  onChanged(listener: (change: RoutingChange) => void): Unsubscribe;
+  /** This app's own connection, as rlxd names it on its changes (its `hello` and its paired device). */
+  self(): SettingsActor;
+}
+
 export interface Engine {
   /** The protocol-version handshake. */
   hello(): Promise<EngineInfo>;
@@ -469,6 +538,8 @@ export interface Engine {
   onHostSettingsChanged(listener: (settings: HostSettings) => void): Unsubscribe;
   /** The host's "Pending on you" list and its unread marker. */
   readonly pending: PendingApi;
+  /** The host's routing preferences (`routing.connectors`, `routing.spaces`), with who changed them. */
+  readonly routing: RoutingApi;
   /**
    * The host's paired app devices, by name (rlxd's `gate.devices`): the gate role. Only their
    * Approve sends; this app's own device is among them.

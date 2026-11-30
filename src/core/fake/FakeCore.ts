@@ -20,6 +20,10 @@ import {
   type GatePaired,
   type GateRefusal,
   type PairedDevice,
+  type RoutingChange,
+  type RoutingKey,
+  type RoutingValue,
+  type SpacePreference,
   type RunEvent,
   type RunId,
   type RunStatus,
@@ -29,7 +33,8 @@ import {
 } from "../../engine/types.ts";
 import { MANAGER_ID, START_OF_DAY_ID, avatarFor, jobIdFor, nextWake, scheduleLabel, seedAgents, wakeLabel, type Agent } from "../../state/agents.ts";
 import { signOffText, type ActivityItem, type Card, type Draft, type Message, type Proposal, type SendMode, type Settings, type WidgetInstance } from "../../state/model.ts";
-import { canRun, findConnector, holdReason, route, type Route } from "../accounts.ts";
+import { canRun, findConnector, holdReason, route, type ConnectorPreferences, type Route } from "../accounts.ts";
+import { accountRef, revertedValue, sendAccount, type SendAccount } from "../routing.ts";
 import type { WidgetPolicy } from "../../platform/widgetHost.ts";
 import type { ConnectorId } from "../connectors.ts";
 import { CUSTOM_HTML_DEFAULT, customHtmlOn, customHtmlStatus } from "../customHtml.ts";
@@ -47,14 +52,18 @@ import {
   isGateDevice,
   newestSeq,
   normalisePending,
+  sameAccount,
+  type AccountRefusal,
+  type CarryFailure,
   type CarryRule,
   type NewPendingItem,
   type PendingAnswer,
   type PendingDraft,
   type PendingItem,
+  type SendAccountRef,
 } from "../pending.ts";
 import { BREAK_SEC, NEW_POMODORO, NEW_TIMER, nextPomodoro, nextTimer, type PomodoroAction, type TimerAction } from "../timers.ts";
-import type { Core, CoreSnapshot, NewDraft, PriorityCard, SettingsPatch, Surface, WidgetData, WidgetProposal, WidgetSource } from "../types.ts";
+import type { Core, CoreSnapshot, NewDraft, PriorityCard, RevertResult, SettingsPatch, Surface, WidgetData, WidgetProposal, WidgetSource } from "../types.ts";
 import { OPEN_PRS_SPEC } from "../widgetExamples.ts";
 import { dataJob, jobConnectors, linkedAgent, refreshOutcome, specJob, type DataJob } from "../widgets.ts";
 import { WidgetSpecError, linksIn, safeLink, validateSpec, type WidgetSpec } from "../widgetSpec.ts";
@@ -115,6 +124,15 @@ type Finished = Extract<RunEvent, { type: "finished" }>;
 /** A claim, as the host recorded it: which device, and when. */
 const claimKey = (carried: NonNullable<PendingItem["carriedBy"]>) => `${carried.device}@${carried.at}`;
 
+/** What the sink did: sent, or why nothing went (the host hears it, `pending.carry {id, failed}`). */
+type Sink = "sent" | CarryFailure;
+
+/** A draft as a fresh decision leaves it: no longer marked as not sent for its account. */
+function withoutNotSent(draft: Draft): Draft {
+  const { notSent: _notSent, ...rest } = draft;
+  return rest;
+}
+
 /** A widget's data job while anyone watches it. */
 interface WidgetJob {
   widget: WidgetInstance;
@@ -130,6 +148,8 @@ interface WidgetJob {
 
 /** How soon a failed first read of this device's pairing is tried again. */
 const GATE_RETRY_MS = 5_000;
+/** How many recent routing changes the core keeps for the picker and its history. */
+const ROUTING_SHOWN = 20;
 
 export class FakeCore implements Core {
   private state: CoreSnapshot;
@@ -153,7 +173,7 @@ export class FakeCore implements Core {
    * host has taken the report (`pending.carry {id, failed}`). Their drafts stay: never dropped as
    * "carried" by this device's own claim, and the report is tried again on the next read.
    */
-  private readonly unsent = new Set<string>();
+  private readonly unsent = new Map<string, CarryFailure>();
   /** Reports of a claim that didn't send, in flight: one at a time per item. */
   private readonly reporting = new Set<string>();
   /** The claims the host granted this core, by item: which device and when (`carriedBy`). */
@@ -178,6 +198,9 @@ export class FakeCore implements Core {
   private pendingReadsIssued = 0;
   private pendingReadsApplied = 0;
   private disposed = false;
+  /** routing reads, numbered like runs() reads: a slow older read never overwrites a newer one. */
+  private routingReadsIssued = 0;
+  private routingReadsApplied = 0;
   /** The host blob's migration marker, kept on every save. */
   private readonly migratedFrom?: string;
   /** accounts() reads, numbered like runs() reads. */
@@ -232,6 +255,7 @@ export class FakeCore implements Core {
       pairing: null,
       devices: [],
       selfConfirmRefused: [],
+      routing: { versions: { "routing.connectors": 0, "routing.spaces": 0 }, spaces: {}, changes: [], self: null },
       service: null,
       accounts: { list: null, refreshing: false, connecting: null, waitingFor: [] },
       widgetPolicy: null,
@@ -247,6 +271,9 @@ export class FakeCore implements Core {
     this.offs.push(this.engine.onAccountsChanged(() => this.readAccounts()));
     this.offs.push(this.engine.gate.onChanged(() => void this.readGate()));
     this.gateRead = this.readGate();
+    // The host's routing preferences, and who changes them from any surface.
+    this.offs.push(this.engine.routing.onChanged(() => void this.readRouting()));
+    void this.startRouting();
     this.readRuns();
     void this.readPending();
     this.readAccounts();
@@ -578,8 +605,11 @@ export class FakeCore implements Core {
       }
       return limited;
     });
+    const wasRead = this.accountsRead();
     this.setAccounts({ list, waitingFor });
     this.retryHeld();
+    // Approvals that waited for the account to be nameable go now.
+    if (!wasRead && this.accountsRead()) this.followGateDecisions(this.state.pending);
   }
 
   /** Held refreshes go again: the accounts, a preference or a wait changed. */
@@ -621,15 +651,120 @@ export class FakeCore implements Core {
   async preferAccount(connector: ConnectorId, account: string): Promise<void> {
     const found = this.state.accounts.list?.find((a) => a.id === account);
     const identity = found ? findConnector(found, connector)?.identity : undefined;
-    const connectorAccounts = { ...this.state.settings.connectorAccounts, [connector]: identity ? { account, identity } : { account } };
-    this.set({ settings: { ...this.state.settings, connectorAccounts } });
-    this.retryHeld();
+    await this.writeRouting((current) => ({ ...current, [connector]: identity ? { account, identity } : { account } }));
   }
 
   async forgetPreference(connector: ConnectorId): Promise<void> {
-    const { [connector]: _forgotten, ...connectorAccounts } = this.state.settings.connectorAccounts;
-    this.set({ settings: { ...this.state.settings, connectorAccounts } });
+    await this.writeRouting((current) => {
+      const { [connector]: _forgotten, ...rest } = current;
+      return rest;
+    });
+  }
+
+  async revertRoutingChange(version: number): Promise<RevertResult> {
+    const change = this.state.routing.changes.find((c) => c.version === version);
+    if (!change) return "gone";
+    const current: RoutingValue = change.key === "routing.connectors" ? this.state.settings.connectorAccounts : this.state.routing.spaces;
+    const value = revertedValue(current, change);
+    // Already as it was before that change (a later one put it back): nothing to write.
+    if (JSON.stringify(value) === JSON.stringify(current)) return "reverted";
+    // Only over what this device read: a change made since gets `conflict`, and nothing is overwritten.
+    const result = await this.engine.routing.set(change.key, value, this.state.routing.versions[change.key]).catch((error: unknown) => {
+      console.error("routing revert failed", error);
+      return null;
+    });
+    await this.readRouting();
+    // rlx didn't answer: nothing changed, and the person hears that, never "It changed again".
+    if (!result) return "unreachable";
+    if (result.ok) return "reverted";
+    return result.error === "conflict" ? "changed_again" : "refused";
+  }
+
+  /** The account a send on `connector` goes out on now (the run's own `account`, or Auto's route), or null when it can't be named. */
+  private namedAccount(connector: ConnectorId, account?: string): SendAccount | null {
+    return sendAccount(this.state.accounts.list, connector, this.state.settings.connectorAccounts, this.now(), account);
+  }
+
+  /**
+   * Whether the account a send goes out on can be said yet: the accounts and the routing
+   * preferences have been read. Until then, another device's Approve waits (it isn't claimed),
+   * so a launch never refuses one on a guess.
+   */
+  private accountsRead(): boolean {
+    return this.state.accounts.list !== null && this.state.routing.self !== null;
+  }
+
+  /**
+   * The sink's check: the send goes out on the account its decision named (`named`), or not at
+   * all. Never on one rlx can't name now (it fails closed), nor on another that routing moved it
+   * to since (the manager agent's change during Auto's hold, say).
+   */
+  private sinkAccount(connector: ConnectorId, held: string | undefined, named: SendAccountRef | undefined): { ok: true; account: SendAccount } | { ok: false; why: AccountRefusal } {
+    const now = this.namedAccount(connector, held);
+    if (!now) return { ok: false, why: "account_unknown" };
+    if (!named || !sameAccount(named, accountRef(now))) return { ok: false, why: "account_changed" };
+    return { ok: true, account: now };
+  }
+
+  // ---- routing preferences (the host's `routing.connectors` and `routing.spaces`) ----------------
+
+  /**
+   * The first read. A host with no `routing.connectors` yet takes this host's saved answers once,
+   * so nothing is lost moving them to the key every surface writes.
+   */
+  private async startRouting(): Promise<void> {
+    const saved = this.state.settings.connectorAccounts;
+    const now = await this.engine.routing.get("routing.connectors").catch(() => null);
+    if (now && now.version === 0 && Object.keys(saved).length) await this.engine.routing.set("routing.connectors", saved, 0).catch(() => null);
+    await this.readRouting();
+  }
+
+  /** Reads both keys and their recent changes (who, when, before and after); held work retries when the connectors' changed. */
+  private async readRouting(): Promise<void> {
+    const read = ++this.routingReadsIssued;
+    let connectors: { value: RoutingValue; version: number };
+    let spaces: { value: RoutingValue; version: number };
+    let changes: RoutingChange[];
+    try {
+      [connectors, spaces, changes] = await Promise.all([
+        this.engine.routing.get("routing.connectors"),
+        this.engine.routing.get("routing.spaces"),
+        this.engine.routing.history(ROUTING_SHOWN),
+      ]);
+    } catch (error: unknown) {
+      console.error("routing read failed", error);
+      return;
+    }
+    if (this.disposed || read < this.routingReadsApplied) return;
+    this.routingReadsApplied = read;
+    const value = connectors.value as ConnectorPreferences;
+    const changed = JSON.stringify(value) !== JSON.stringify(this.state.settings.connectorAccounts);
+    const versions: Record<RoutingKey, number> = { "routing.connectors": connectors.version, "routing.spaces": spaces.version };
+    const wasRead = this.accountsRead();
+    this.set({
+      settings: { ...this.state.settings, connectorAccounts: value },
+      routing: { versions, spaces: spaces.value as Record<string, SpacePreference>, changes, self: this.engine.routing.self() },
+    });
+    if (changed) this.retryHeld();
+    if (!wasRead && this.accountsRead()) this.followGateDecisions(this.state.pending);
+  }
+
+  /**
+   * This person's own change to `routing.connectors`. It shows at once (and held work retries),
+   * then goes to the host over the version this device read: if another surface changed it first,
+   * the latest is read and the change is made again over it, once.
+   */
+  private async writeRouting(next: (current: ConnectorPreferences) => ConnectorPreferences): Promise<void> {
+    const version = this.state.routing.versions["routing.connectors"];
+    const value = next(this.state.settings.connectorAccounts);
+    this.set({ settings: { ...this.state.settings, connectorAccounts: value } });
     this.retryHeld();
+    let result = await this.engine.routing.set("routing.connectors", value, version).catch(() => null);
+    if (result && !result.ok && result.error === "conflict") {
+      await this.readRouting();
+      result = await this.engine.routing.set("routing.connectors", next(this.state.settings.connectorAccounts), this.state.routing.versions["routing.connectors"]).catch(() => null);
+    }
+    await this.readRouting();
   }
 
   async waitFor(account: string): Promise<void> {
@@ -1202,6 +1337,11 @@ export class FakeCore implements Core {
     if (paired !== true && !(await paired)) return "refused";
     const draft = this.state.drafts.find((d) => d.id === id);
     if (!draft || draft.status === "held") return "refused";
+    // Never a send whose account can't be named: it fails closed. The one its card names now is
+    // the one it goes out on, or not at all: a rule's send checks it again at the sink.
+    const named = this.namedAccount(draft.connector);
+    if (!named) return "refused";
+    this.setDrafts(this.state.drafts.map((d) => (d.id === id ? { ...withoutNotSent(d), sendsOn: accountRef(named) } : d)));
     const { mode, covered } = sendCheck(draft, this.state.settings, this.state.approvals);
     if (draft.status === "approved") {
       await this.decide(id, APPROVE_CHOICE);
@@ -1258,9 +1398,14 @@ export class FakeCore implements Core {
     if (paired !== true && !(await paired)) return;
     const draft = this.state.drafts.find((d) => d.id === draftId);
     if (!draft) return;
+    // An Approve waits until the account it goes out on can be named, and names it: the send goes
+    // out on that account or not at all. A Discard never waits.
+    const named = label === APPROVE_CHOICE ? this.namedAccount(draft.connector) : null;
+    if (label === APPROVE_CHOICE && !named) return;
     const item = await this.itemFor(draft);
     if (!item) return;
-    const confirmed = await this.engine.pending.answer(item.id, { kind: "choice", label }).catch(() => null);
+    if (named) this.setDrafts(this.state.drafts.map((d) => (d.id === draftId ? withoutNotSent(d) : d)));
+    const confirmed = await this.engine.pending.answer(item.id, { kind: "choice", label, ...(named ? { account: accountRef(named) } : {}) }).catch(() => null);
     if (confirmed) await this.executeGate(confirmed);
     await this.readPending();
   }
@@ -1294,21 +1439,34 @@ export class FakeCore implements Core {
       this.holdBack(draftId);
       return;
     }
+    // Only on the account named when Send was pressed: one rlx can't name now (the terminal
+    // forgot the choice during the hold), or another that routing moved it to (the manager
+    // agent's change), sends nothing. The draft waits, and its card says why.
+    const check = this.sinkAccount(draft.connector, undefined, this.state.drafts.find((d) => d.id === draftId)?.sendsOn);
+    if (!check.ok) {
+      this.holdBack(draftId);
+      this.patchDraft(draftId, { notSent: check.why });
+      await this.readPending();
+      return;
+    }
+    const account = accountRef(check.account);
     // This call is claiming it: a read that sees the claim land leaves the draft to this call.
     this.executed.add(item.id);
-    const claim = await this.engine.pending.carry(item.id, { rule }).catch((error: unknown) => {
+    const claim = await this.engine.pending.carry(item.id, { rule, account }).catch((error: unknown) => {
       console.error("pending.carry() failed", error);
       return null;
     });
     if (claim?.ok) {
       this.claimed(item.id, claim.item);
-      // The sink re-checks the pairing: if an unpair or an update landed mid-claim, nothing went,
-      // and the host hears so (never "Sent").
-      if (!this.sendDraft(draftId, rule === "auto" ? "auto" : "standing approval")) await this.reportNotSent(item.id);
+      // The sink re-checks the pairing and the account: if an unpair or an update, or a routing
+      // change, landed mid-claim, nothing went, and the host hears so (never "Sent").
+      const sent = this.sendDraft(draftId, rule === "auto" ? "auto" : "standing approval", account);
+      if (sent !== "sent") await this.reportNotSent(item.id, sent);
     } else if (claim?.error === "already_carried") {
       // Claimed elsewhere, or earlier here: it went once. Not if this device's own claim is one
       // its sink refused: that draft waits, and the host is told again.
-      if (this.unsent.has(item.id)) await this.reportNotSent(item.id);
+      const failed = this.unsent.get(item.id);
+      if (failed) await this.reportNotSent(item.id, failed);
       else this.dropDraft(draftId);
     } else {
       // Not claimed: whatever comes next (the person's Send now, another decision) is new.
@@ -1347,19 +1505,31 @@ export class FakeCore implements Core {
     // An unconfirmed device claims nothing and sends nothing; once it is paired again, the next
     // read carries what is still unclaimed.
     if (!isConfirmed(this.state.pairing)) return;
+    // Which account it goes out on can be said once the accounts and the routing are read (at
+    // launch, say): until then it waits, unclaimed, and the read that completes them carries it.
+    if (!this.accountsRead()) return;
+    // The claim names the account it would go out on now (null: rlx can't name one). The host
+    // claims it only if that is the account the Approve named; otherwise nothing is claimed, and
+    // the item comes back open for the person's fresh confirm on the account its card names.
+    const connector = item.draft?.connector ?? this.state.drafts.find((d) => d.id === item.draftId)?.connector;
+    const named = connector ? this.namedAccount(connector, item.draft?.account) : null;
+    const account = named ? accountRef(named) : null;
     this.executed.add(item.id);
-    const claim = await this.engine.pending.carry(item.id).catch((error: unknown) => {
+    const claim = await this.engine.pending.carry(item.id, { account }).catch((error: unknown) => {
       console.error("pending.carry() failed", error);
       return null;
     });
+    const failed = this.unsent.get(item.id);
     if (claim?.ok) {
       this.claimed(item.id, claim.item);
-      if (!this.deliver(item, "owner")) await this.reportNotSent(item.id);
-    } else if (claim?.error === "already_carried" && this.unsent.has(item.id)) await this.reportNotSent(item.id);
+      const sent = this.deliver(item, "owner", account ?? undefined);
+      if (sent !== "sent") await this.reportNotSent(item.id, sent);
+    } else if (claim?.error === "already_carried" && failed) await this.reportNotSent(item.id, failed);
     else if (claim?.error === "already_carried" && item.draftId) this.dropDraft(item.draftId);
     // The host didn't answer: the next read tries the claim again (it is still once, at the host).
-    // A stale approval came back open: the person's fresh Approve is a new decision to carry out.
-    else if (!claim || claim.error === "stale_approval") this.executed.delete(item.id);
+    // A stale approval, or one whose account changed or can't be named, came back open: the
+    // person's fresh Approve is a new decision to carry out.
+    else if (!claim || claim.error === "stale_approval" || claim.error === "account_unknown" || claim.error === "account_changed") this.executed.delete(item.id);
   }
 
   /**
@@ -1375,16 +1545,19 @@ export class FakeCore implements Core {
    * The sink checks the pairing itself, right before the send: an unpair or an update can land
    * while a claim or a withdrawal is in flight, and then nothing is sent.
    */
-  private deliver(item: PendingItem, by: ActivityItem["approvedBy"]): boolean {
+  private deliver(item: PendingItem, by: ActivityItem["approvedBy"], named: SendAccountRef | undefined): Sink {
     if (!isConfirmed(this.state.pairing)) {
       if (item.draftId) this.holdBack(item.draftId);
-      return false;
+      return "not_confirmed";
     }
-    if (item.draftId) return this.sendDraft(item.draftId, by);
-    // A write rlxd denied while the app was away: the gate is back, and it sends the drafted content.
-    if (!item.draft) return false;
-    this.set({ activity: [this.activityFor(item.id, item.draft, by), ...this.state.activity] });
-    return true;
+    if (item.draftId) return this.sendDraft(item.draftId, by, named);
+    // A write rlxd denied while the app was away: the gate is back, and it sends the drafted
+    // content, on its run's account, the one the Approve named.
+    if (!item.draft) return "not_confirmed";
+    const check = this.sinkAccount(item.draft.connector, item.draft.account, named);
+    if (!check.ok) return check.why;
+    this.set({ activity: [this.activityFor(item.id, item.draft, by, check.account), ...this.state.activity] });
+    return "sent";
   }
 
   /**
@@ -1393,12 +1566,12 @@ export class FakeCore implements Core {
    * confirmed" and reopens the item for a fresh confirm; the draft stays here, pending. Until the
    * host takes the report, this device never drops that draft as carried by its own claim.
    */
-  private async reportNotSent(itemId: string): Promise<boolean> {
-    this.unsent.add(itemId);
+  private async reportNotSent(itemId: string, failure: CarryFailure): Promise<boolean> {
+    this.unsent.set(itemId, failure);
     if (this.reporting.has(itemId)) return false;
     this.reporting.add(itemId);
     try {
-      const report = await this.engine.pending.carryFailed(itemId, "not_confirmed").catch((error: unknown) => {
+      const report = await this.engine.pending.carryFailed(itemId, failure).catch((error: unknown) => {
         console.error("pending.carry(failed) failed", error);
         return null;
       });
@@ -1432,9 +1605,10 @@ export class FakeCore implements Core {
   }
 
   /** What a send adds to the activity log, with the sign-off. */
-  private activityFor(id: string, content: Omit<PendingDraft, "tool" | "args">, approvedBy: ActivityItem["approvedBy"]): ActivityItem {
+  private activityFor(id: string, content: Omit<PendingDraft, "tool" | "args">, approvedBy: ActivityItem["approvedBy"], sent: SendAccount): ActivityItem {
     const { agentName, ownerName } = this.state.settings;
     return {
+      from: { account: sent.account.id, name: sent.account.name, ...(sent.identity ? { identity: sent.identity } : {}) },
       id: `act-${id}`,
       at: this.now(),
       connector: content.connector,
@@ -1453,19 +1627,25 @@ export class FakeCore implements Core {
   }
 
   /** Sends a draft: it leaves the queue and enters the activity log with the sign-off. Never while this device is unconfirmed. */
-  private sendDraft(id: string, approvedBy: ActivityItem["approvedBy"]): boolean {
+  private sendDraft(id: string, approvedBy: ActivityItem["approvedBy"], named: SendAccountRef | undefined): Sink {
     const draft = this.state.drafts.find((d) => d.id === id);
-    if (!draft) return false;
+    if (!draft) return "not_confirmed";
     if (!isConfirmed(this.state.pairing)) {
       this.holdBack(id);
-      return false;
+      return "not_confirmed";
+    }
+    // On the account its decision named, or not at all (a routing change can land mid-claim).
+    const check = this.sinkAccount(draft.connector, undefined, named);
+    if (!check.ok) {
+      this.holdBack(id);
+      return check.why;
     }
     this.clearHold(id);
     this.setDrafts(
       this.state.drafts.filter((d) => d.id !== id),
-      { activity: [this.activityFor(draft.id, draft, approvedBy), ...this.state.activity] },
+      { activity: [this.activityFor(draft.id, draft, approvedBy, check.account), ...this.state.activity] },
     );
-    return true;
+    return "sent";
   }
 
   private dropDraft(id: string): void {
@@ -1542,8 +1722,9 @@ export class FakeCore implements Core {
     for (const item of items) {
       if (item.kind !== "approval" || item.pairing) continue;
       // This device's own claim that its sink refused: the draft waits, and the host is told again.
-      if (this.unsent.has(item.id)) {
-        if (item.carriedBy) void this.reportNotSent(item.id).then((taken) => (taken ? this.readPending() : undefined));
+      const failed = this.unsent.get(item.id);
+      if (failed) {
+        if (item.carriedBy) void this.reportNotSent(item.id, failed).then((taken) => (taken ? this.readPending() : undefined));
         else {
           // The host no longer holds the claim (it took the report): the next decision is a new one.
           this.unsent.delete(item.id);
@@ -1613,7 +1794,16 @@ export class FakeCore implements Core {
     // An Approve of a draft this window doesn't hold fails closed: it couldn't send it, so the host
     // never records an approval nothing here carries out. A Discard still works.
     if (item.kind === "approval" && answer.kind === "choice" && answer.label === APPROVE_CHOICE && !this.holdsDraft(item)) return;
-    const confirmed = await this.engine.pending.answer(id, answer).catch(() => null);
+    // A send is approved only once the account it goes out on can be named, and its Approve names
+    // it: the send goes out on that account or not at all. It fails closed.
+    let decided = answer;
+    if (item.kind === "approval" && item.draft && answer.kind === "choice" && answer.label === APPROVE_CHOICE) {
+      const named = this.namedAccount(item.draft.connector, item.draft.account);
+      if (!named) return;
+      decided = { ...answer, account: accountRef(named) };
+      if (item.draftId) this.setDrafts(this.state.drafts.map((d) => (d.id === item.draftId ? withoutNotSent(d) : d)));
+    }
+    const confirmed = await this.engine.pending.answer(id, decided).catch(() => null);
     if (confirmed) await this.executeGate(confirmed);
     await this.readPending();
   }

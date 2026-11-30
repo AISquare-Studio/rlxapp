@@ -312,6 +312,9 @@ describe("FakeCore send gate", () => {
   it("holds an Auto send for 10 seconds, with Undo", async () => {
     vi.useFakeTimers();
     const { core } = make({ settings: { sendModes: { [SLACK]: "auto" } } });
+    // The account it goes out on is named once the accounts are read: nothing sends before.
+    await vi.advanceTimersByTimeAsync(50);
+    await vi.waitFor(() => expect(core.snapshot().accounts.list).not.toBeNull());
     await expect(core.send("d-seed-1")).resolves.toBe("held");
     expect(core.snapshot().drafts[0]?.status).toBe("held");
     await core.undoSend("d-seed-1");
@@ -717,7 +720,7 @@ describe("FakeCore: only a paired app device approves a send", () => {
     const { core, engine } = make();
     await vi.waitFor(() => expect(itemOf(core, "d-seed-1")?.status).toBe("open"));
     const id = itemOf(core, "d-seed-1")!.id;
-    await engine.pending.answerFrom(OTHER_DEVICE, id, approve);
+    await engine.pending.approveFrom(OTHER_DEVICE, id);
     // The change arrives twice more while the first claim is in flight, then again after it.
     void core.markPendingSeen();
     void core.markPendingSeen();
@@ -736,7 +739,7 @@ describe("FakeCore: only a paired app device approves a send", () => {
     const two = make({ engine }).core;
     await vi.waitFor(() => expect(itemOf(one, "d-seed-1")?.status).toBe("open"));
     await vi.waitFor(() => expect(itemOf(two, "d-seed-1")?.status).toBe("open"));
-    await engine.pending.answerFrom(OTHER_DEVICE, itemOf(one, "d-seed-1")!.id, approve);
+    await engine.pending.approveFrom(OTHER_DEVICE, itemOf(one, "d-seed-1")!.id);
     await vi.waitFor(() => expect(one.snapshot().drafts.some((d) => d.id === "d-seed-1") || two.snapshot().drafts.some((d) => d.id === "d-seed-1")).toBe(false));
     expect(sends(one, "d-seed-1") + sends(two, "d-seed-1")).toBe(1);
     await expect(engine.pending.carry(itemOf(one, "d-seed-1")!.id)).resolves.toMatchObject({ ok: false, error: "already_carried" });
@@ -751,7 +754,7 @@ describe("FakeCore: only a paired app device approves a send", () => {
     await vi.waitFor(() => expect(itemOf(older, id)?.status).toBe("open"));
     expect(older.snapshot().drafts.some((d) => d.id === id)).toBe(false);
     const carry = vi.spyOn(engine.pending, "carry");
-    await engine.pending.answerFrom(OTHER_DEVICE, itemOf(newer, id)!.id, approve);
+    await engine.pending.approveFrom(OTHER_DEVICE, itemOf(newer, id)!.id);
     await vi.waitFor(() => expect(sends(newer, id)).toBe(1));
     await older.markPendingSeen();
     expect(sends(older, id)).toBe(0);
@@ -890,7 +893,7 @@ describe("FakeCore: only a paired app device approves a send", () => {
     await vi.waitFor(() => expect(sends(first.core, "pnd-seed-absent-write")).toBe(1));
     // And Desk PC approves the held draft while this window is open: sent here, once.
     await vi.waitFor(() => expect(itemOf(first.core, "d-seed-1")?.status).toBe("open"));
-    await engine.pending.answerFrom(OTHER_DEVICE, itemOf(first.core, "d-seed-1")!.id, approve);
+    await engine.pending.approveFrom(OTHER_DEVICE, itemOf(first.core, "d-seed-1")!.id);
     await vi.waitFor(() => expect(sends(first.core, "d-seed-1")).toBe(1));
     first.core.dispose();
 
@@ -913,7 +916,7 @@ describe("FakeCore: only a paired app device approves a send", () => {
     const item = itemOf(first.core, id)!.id;
     first.core.dispose();
     // Desk PC approves it while no window is open.
-    await engine.pending.answerFrom(OTHER_DEVICE, item, approve);
+    await engine.pending.approveFrom(OTHER_DEVICE, item);
     const carry = vi.spyOn(engine.pending, "carry");
     const second = make({ engine, host, storage });
     await vi.waitFor(() => expect(byIdOf(second.core, item)?.status).toBe("answered"));
@@ -948,7 +951,7 @@ describe("FakeCore: only a paired app device approves a send", () => {
     expect(carry).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(HOLD_MS);
     await vi.waitFor(() => expect(sends(core, "d-seed-1")).toBe(1));
-    expect(carry).toHaveBeenCalledWith(id, { rule: "auto" });
+    expect(carry).toHaveBeenCalledWith(id, { rule: "auto", account: expect.objectContaining({ account: expect.any(String) }) });
     expect(dismiss).not.toHaveBeenCalled();
     expect(core.snapshot().activity.find((a) => a.id === "act-d-seed-1")?.approvedBy).toBe("auto");
     const item = itemOf(core, "d-seed-1")!;
@@ -966,7 +969,7 @@ describe("FakeCore: only a paired app device approves a send", () => {
     const carry = vi.spyOn(engine.pending, "carry");
     const id = await core.createDraft({ origin: "widget", connector: SLACK, destination: "#dev", body: "CI is green.", context: "" });
     await expect(core.send(id)).resolves.toBe("sent");
-    expect(carry).toHaveBeenCalledWith(itemOf(core, id)!.id, { rule: "standing" });
+    expect(carry).toHaveBeenCalledWith(itemOf(core, id)!.id, { rule: "standing", account: expect.objectContaining({ account: expect.any(String) }) });
     expect(sends(core, id)).toBe(1);
     expect(core.snapshot().activity.find((a) => a.id === `act-${id}`)?.approvedBy).toBe("standing approval");
     expect(itemOf(core, id)).toMatchObject({ status: "open", carriedBy: { rule: "standing" } });
@@ -1252,7 +1255,7 @@ describe("FakeCore Pending on you", () => {
     const b = await core.createDraft(draftFor("Ama"));
     const itemFor = (draftId: string) => core.snapshot().pending.find((i) => i.draftId === draftId)!;
     // Desk PC (another paired app) approves one; the TUI discards the other (a dismissal: only the app answers a send).
-    await expect(engine.pending.answerFrom(OTHER_DEVICE, itemFor(a).id, { kind: "choice", label: APPROVE_CHOICE })).resolves.toMatchObject({ ok: true });
+    await expect(engine.pending.approveFrom(OTHER_DEVICE, itemFor(a).id)).resolves.toMatchObject({ ok: true });
     expect(engine.pending.dismissFrom(ELSEWHERE.terminal, itemFor(b).id)).toMatchObject({ ok: true });
     await vi.waitFor(() => expect(core.snapshot().drafts.map((d) => d.id)).not.toContain(b));
     await vi.waitFor(() => expect(core.snapshot().activity[0]).toMatchObject({ id: `act-${a}`, destination: "Lena", approvedBy: "owner" }));
@@ -1285,7 +1288,7 @@ describe("FakeCore Pending on you", () => {
   it("sends a denied write another paired app device approved, once, through the one gate", async () => {
     const { core, engine } = make({ engine: new FakeEngine({ stepMs: 5, pending: seedPending(Date.now()) }) });
     await vi.waitFor(() => expect(byId(core, "pnd-seed-absent-write")?.status).toBe("open"));
-    await engine.pending.answerFrom(OTHER_DEVICE, "pnd-seed-absent-write", { kind: "choice", label: APPROVE_CHOICE });
+    await engine.pending.approveFrom(OTHER_DEVICE, "pnd-seed-absent-write");
     await vi.waitFor(() => expect(core.snapshot().activity[0]).toMatchObject({ id: "act-pnd-seed-absent-write", approvedBy: "owner" }));
     // Re-reads never send it twice.
     await core.markPendingSeen();

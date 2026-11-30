@@ -193,7 +193,7 @@ describe("the review's smaller points", () => {
     expect(engine.gate.names()).not.toContain(NEW_DEVICE);
   });
 
-  it("rlx #713 self_confirm: a copy of rlx on this computer asks; this device's Approve isn't taken, and the card says the terminal is the way, calmly", async () => {
+  it("rlx #713 self_confirm: a copy of rlx on this computer asks; the card offers no Approve or Deny and says the terminal is the way, calmly", async () => {
     const { engine, nav } = await openApp();
     fireEvent.click(within(nav).getByRole("button", { name: /^Pending on you/ }));
     // The demo case, from Pending's ⋯.
@@ -205,7 +205,7 @@ describe("the review's smaller points", () => {
       return found;
     });
     const requestId = engine.pending.openPairings().find((i) => i.pairing?.device === SAME_CODE_DEVICE)?.pairing?.requestId ?? "";
-    fireEvent.click(within(card).getByRole("button", { name: "Approve" }));
+    // The app knows both pins: the card shows the way at once, with nothing to press that rlxd would refuse.
     const line = await within(card).findByTestId("pairing-self-confirm");
     expect(line.textContent).toBe(
       `This device runs the same rlx as ${SAME_CODE_DEVICE}, so it can't confirm it. On this computer, run rlxd gate approve ${requestId} in a terminal and enter the code ${SAME_CODE_DEVICE} shows.`,

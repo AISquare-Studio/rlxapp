@@ -205,6 +205,17 @@ export function pairingDevice(pairing: Pairing | null): string | undefined {
 }
 
 /**
+ * A request pinned to the very code this paired device is pinned to. On one host rlxd always
+ * refuses this device's answer to it (`self_confirm`, rlx #713): the same build could be the asker
+ * itself. So its card shows the way (the host's CLI with the code), never Approve or Deny.
+ */
+export function isSameCodeRequest(item: PendingItem, pairing: Pairing | null): boolean {
+  const mine = pairing?.state === "paired" ? pairing.pin : undefined;
+  const theirs = item.pairing?.pin;
+  return Boolean(mine && theirs && mine.kind === theirs.kind && mine.short === theirs.short);
+}
+
+/**
  * A pairing request about this device. The device being paired never shows it: it can't vouch
  * for itself, so it never draws an Approve for its own pairing.
  */

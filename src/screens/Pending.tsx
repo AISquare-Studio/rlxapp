@@ -1,10 +1,12 @@
 import { useId, useRef, useState, type FormEvent } from "react";
+import { isConnected } from "../core/accounts.ts";
 import { connectorLabel } from "../core/connectors.ts";
-import { isReadOnly, requestWhy } from "../core/pairing.ts";
+import { isReadOnly, isSameCodeRequest, requestWhy } from "../core/pairing.ts";
 import {
   APPROVE_CHOICE,
   DISCARD_CHOICE,
   PAIR_APPROVE,
+  accountNote,
   alreadySentLine,
   STALE_APPROVAL_MS,
   assumedItems,
@@ -19,6 +21,9 @@ import {
   type SuggestedAnswer,
 } from "../core/pending.ts";
 import type { PairingDecider } from "../engine/demo.ts";
+import { SendAccountLine } from "../accounts/SendAccountLine.tsx";
+import { useSendAccount } from "../accounts/useSendAccount.ts";
+import { sendAccount } from "../core/routing.ts";
 import { useNow } from "../engine/hooks.ts";
 import { useApp } from "../state/context.ts";
 import { CenterNav } from "../ui/CenterNav.tsx";
@@ -69,6 +74,18 @@ export function Pending() {
           },
         },
         { label: "A new item arrives (demo)", onSelect: () => demo.addPendingItem() },
+        // The manager agent (`rlx accounts prefer`) moves the connector of a send on Auto's hold
+        // to another account: when the hold ends, nothing is sent, and the card asks again.
+        {
+          label: "The manager agent changes a held send's account (demo)",
+          onSelect: () => {
+            const held = state.drafts.find((d) => d.status === "held");
+            const on = sendAccount(state.accounts.list, held?.connector ?? "", state.settings.connectorAccounts, Date.now());
+            const other = held && on ? state.accounts.list?.find((a) => a.id !== on.account.id && isConnected(a, held.connector)) : undefined;
+            if (!held || !other) toast("No send is on hold on an account that could change.", "info");
+            else demo.changeRoutingElsewhere("manager", held.connector, other.id);
+          },
+        },
         // Another surface decides the oldest open approval. Only a paired app device's Approve
         // sends; the terminal's gets rlxd's not_gate, which the terminal shows, not the app.
         {
@@ -221,10 +238,19 @@ function PendingCard({ item, now, onAnswered }: { item: PendingItem; now: number
   const approval = item.kind === "approval";
   // Until this device is paired it answers nothing: the card shows, its answers wait.
   const readOnly = isReadOnly(state.pairing);
-  // An approval too old to send unseen: one quiet line, and Approve reads "Send now".
-  const stale = staleLine(item, (then) => ago(now, then));
+  // An approval too old to send unseen, or one that didn't go out because of its account (it
+  // changed since, or couldn't be named): one quiet line, and Approve reads "Send now".
+  const local = item.draftId ? state.drafts.find((d) => d.id === item.draftId) : undefined;
+  const stale = staleLine(item, (then) => ago(now, then)) ?? accountNote(item, local);
   // A draft another window holds: this one can't send it, so its Approve waits (it fails closed).
-  const away = approval && item.draftId !== undefined && !state.drafts.some((d) => d.id === item.draftId);
+  const away = approval && item.draftId !== undefined && !local;
+  // A send names the account it goes out on; while that can't be said, Approve waits (it fails closed).
+  const send = approval && item.draft && !item.pairing ? item.draft : undefined;
+  const sent = useSendAccount(send?.connector, send?.account);
+  // While rlx can't name the account, the account line above carries it in one calm, present-tense
+  // line: we don't also stack a "confirm to send now" over a Send now that can't fire yet (held).
+  // The stale/changed line returns once an account can be named, where "confirm to send now" fits.
+  const accountUnknown = Boolean(send) && !sent;
   // A send (or a pairing) is decided only by its two answers, never dismissed from a menu.
   const more: MenuItem[] = approval
     ? item.draftId
@@ -248,7 +274,8 @@ function PendingCard({ item, now, onAnswered }: { item: PendingItem; now: number
         </span>
       </div>
       <p className="pending-card__text">{item.text}</p>
-      {stale ? (
+      {send ? <SendAccountLine connector={send.connector} sent={sent} /> : null}
+      {stale && !accountUnknown ? (
         <p className="muted pending-card__note" data-testid="pending-stale">
           {stale}
         </p>
@@ -265,7 +292,7 @@ function PendingCard({ item, now, onAnswered }: { item: PendingItem; now: number
           <p className="muted">{requestWhy(item.pairing.device, item.pairing.pin)}</p>
         </details>
       ) : null}
-      {item.pairing && state.selfConfirmRefused.includes(item.pairing.requestId) ? (
+      {item.pairing && (isSameCodeRequest(item, state.pairing) || state.selfConfirmRefused.includes(item.pairing.requestId)) ? (
         // rlx #713: on one host, a device pinned to the asker's own code can't answer it (the same
         // build could be the asker itself). The request stays open for the host's CLI.
         <p className="muted pending-card__self-confirm" data-testid="pairing-self-confirm">
@@ -279,7 +306,7 @@ function PendingCard({ item, now, onAnswered }: { item: PendingItem; now: number
           rename={stale ? { [APPROVE_CHOICE]: "Send now" } : undefined}
           onAnswer={answer}
           disabled={readOnly}
-          held={away ? [APPROVE_CHOICE] : undefined}
+          held={away || (send && !sent) ? [APPROVE_CHOICE] : undefined}
         />
       )}
       {item.note ? <p className="muted pending-card__note">Your note: “{item.note}”. Nothing was sent.</p> : null}
@@ -348,7 +375,7 @@ function Answers({
   onAnswer: (answer: PendingAnswer) => void;
   /** Read-only (this device isn't paired): the answers show, and wait. */
   disabled?: boolean;
-  /** Answers that wait while something they need is missing: Approve, while this window doesn't hold the draft. */
+  /** Answers that wait while something they need is missing: Approve, while this window doesn't hold the draft or the send's account can't be named. */
   held?: string[];
 }) {
   const [text, setText] = useState("");

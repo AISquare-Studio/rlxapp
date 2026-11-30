@@ -1,11 +1,12 @@
-import { Fragment } from "react";
+import { Fragment, useState } from "react";
 import { accountSummary, ambiguous, autoLine as autoLineFor, clock, connectorStatus, findConnector, isConnected, isLimited, savedLine } from "../core/accounts.ts";
-import { connectorLabel, type ConnectorId } from "../core/connectors.ts";
+import { SLACK, connectorLabel, type ConnectorId } from "../core/connectors.ts";
 import { useNow } from "../engine/hooks.ts";
 import { AUTO_ACCOUNT, type AccountChoice } from "../engine/types.ts";
 import { useApp } from "../state/context.ts";
 import { MoreMenu } from "../ui/MoreMenu.tsx";
 import { ago } from "../widgets/time.ts";
+import { RoutingChangedLine, RoutingHistory, SpacesChangedLine } from "./RoutingChanges.tsx";
 import { useRoute } from "./useRoute.ts";
 
 /**
@@ -40,6 +41,11 @@ export function AccountPicker({
   // needs a sign-in (the run waits for it).
   const saved = connectors.filter((c) => preferences[c]);
   const autoLine = autoLineFor(auto, connectors, preferences);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  // The other surfaces that write routing preferences, for the preview: the manager agent first.
+  const slackAccounts = list?.filter((a) => findConnector(a, SLACK)) ?? [];
+  // Another account than the one Slack is on now (its saved choice, or the first that has it).
+  const otherSlack = slackAccounts.find((a) => a.id !== (preferences[SLACK]?.account ?? slackAccounts[0]?.id));
   return (
     <fieldset className="account-picker" data-testid="account-picker" aria-label={legend ? undefined : "Using account"}>
       {legend ? <legend>Using account</legend> : null}
@@ -115,6 +121,12 @@ export function AccountPicker({
           </p>
         );
       })}
+      {/* A choice changed elsewhere (the manager agent, the terminal, another device): who, when, Undo. */}
+      {connectors.map((c) => (
+        <RoutingChangedLine key={c} connector={c} />
+      ))}
+      {/* A space's account changed elsewhere: the same one quiet line, with Undo. */}
+      <SpacesChangedLine />
       <div className="account-picker__foot">
         <span className="muted" data-testid="accounts-checked">
           {refreshing ? "Checking accounts…" : checked !== null ? `Checked ${ago(now, checked)}` : "Not checked yet"}
@@ -122,16 +134,25 @@ export function AccountPicker({
         <button type="button" className="button button--sm button--quiet" disabled={refreshing} onClick={() => void core.refreshAccounts()}>
           Refresh
         </button>
-        {demo ? (
-          <MoreMenu
-            label="Account demos"
-            items={[
-              { label: "Slot 1 reaches its limit (demo)", onSelect: () => demo.setAccountScenario("limited") },
-              { label: "Slack on a second workspace (demo)", onSelect: () => demo.setAccountScenario("two-workspaces") },
-              { label: "Back to the measured accounts (demo)", onSelect: () => demo.setAccountScenario("measured") },
-            ]}
-          />
-        ) : null}
+        <MoreMenu
+          label="More for Using account"
+          items={[
+            { label: "Routing history", onSelect: () => setHistoryOpen(true) },
+            ...(demo
+              ? [
+                  { label: "Slot 1 reaches its limit (demo)", onSelect: () => demo.setAccountScenario("limited") },
+                  { label: "Slack on a second workspace (demo)", onSelect: () => demo.setAccountScenario("two-workspaces") },
+                  { label: "Back to the measured accounts (demo)", onSelect: () => demo.setAccountScenario("measured") },
+                  // Routing written elsewhere: the manager agent (`rlx accounts prefer`), the terminal, another device.
+                  ...(otherSlack ? [{ label: "The manager agent changes Slack's account (demo)", onSelect: () => void demo.changeRoutingElsewhere("manager", SLACK, otherSlack.id) }] : []),
+                  { label: "The terminal forgets Slack's choice (demo)", onSelect: () => void demo.changeRoutingElsewhere("terminal", SLACK, null) },
+                  ...(otherSlack ? [{ label: "Desk PC changes Slack's account (demo)", onSelect: () => void demo.changeRoutingElsewhere("device", SLACK, otherSlack.id) }] : []),
+                  { label: "The manager agent sets space acme's account (demo)", onSelect: () => void demo.changeSpaceElsewhere("manager", "acme", list?.[0]?.id ?? null) },
+                ]
+              : []),
+          ]}
+        />
+        {historyOpen ? <RoutingHistory onClose={() => setHistoryOpen(false)} /> : null}
       </div>
     </fieldset>
   );

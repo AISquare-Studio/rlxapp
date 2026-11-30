@@ -51,7 +51,7 @@ test("2: a Linear widget says no account has Linear connected, with Connect acti
 test("4: a limited account holds Slack with Wait and Connect; nothing moves silently", async ({ page }) => {
   await openShell(page);
   const { tile, picker } = await widgetPicker(page, "Slack digest");
-  await picker.getByRole("button", { name: "Account demos" }).click();
+  await picker.getByRole("button", { name: "More for Using account" }).click();
   await page.getByRole("menuitem", { name: "Slot 1 reaches its limit (demo)" }).click();
   const notice = tile.getByTestId("account-notice");
   await expect(notice).toContainText(/Slack is only connected on slot 1, limited until (tomorrow )?17:00\. Connect Slack on another account to avoid waiting\./);
@@ -64,14 +64,14 @@ test("4: a limited account holds Slack with Wait and Connect; nothing moves sile
 test("5: two Slack workspaces: Auto asks once, and the saved preference shows in the picker", async ({ page }) => {
   await openShell(page);
   const { tile, picker } = await widgetPicker(page, "Slack digest");
-  await picker.getByRole("button", { name: "Account demos" }).click();
+  await picker.getByRole("button", { name: "More for Using account" }).click();
   await page.getByRole("menuitem", { name: "Slack on a second workspace (demo)" }).click();
   const notice = tile.getByTestId("account-notice");
   await expect(notice).toContainText("Slack is connected on two workspaces. Which should Auto use for Slack digest?");
   await notice.getByRole("button", { name: "Team workspace (slot 1)" }).click();
   await expect(notice).toHaveCount(0);
-  await expect(picker.getByRole("radio", { name: "Auto · uses slot 1, as you chose" })).toBeVisible();
-  await expect(picker.getByText("For Slack, you chose Team workspace (slot 1).")).toBeVisible();
+  await expect(picker.getByRole("radio", { name: "Auto · uses slot 1, the saved choice" })).toBeVisible();
+  await expect(picker.getByText("For Slack: Team workspace (slot 1).")).toBeVisible();
   // Asked once: the agents that read Slack follow the same answer.
   await page.getByRole("navigation", { name: "Navigation" }).getByRole("button", { name: "Agents", exact: true }).click();
   await expect(page.getByTestId("agent-row-slack-agent")).toBeVisible();
@@ -114,7 +114,7 @@ test("calm: one actionable notice per cause per screen, a quiet line elsewhere (
   const scenario = async (item: string) => {
     await nav.getByRole("button", { name: "Dashboard" }).click();
     const { tile, picker } = await widgetPicker(page, "Slack digest");
-    await picker.getByRole("button", { name: "Account demos" }).click();
+    await picker.getByRole("button", { name: "More for Using account" }).click();
     await page.getByRole("menuitem", { name: item }).click();
     await tile.getByRole("button", { name: "Slack digest settings" }).click();
   };

@@ -11,20 +11,24 @@ import {
   DISCARD_CHOICE,
   PAIR_APPROVE,
   PAIR_DENY,
-  NOT_SENT_UNCONFIRMED,
   canAssume,
   isGateDevice,
   isOwnerOnly,
   isStaleApproval,
   newestSeq,
+  notSentLine,
+  sameAccount,
   sentByRule,
+  type AccountRefusal,
+  type CarryClaim,
   type CarryFailure,
-  type CarryRule,
   type NewPendingItem,
   type PendingAnswer,
   type PendingCall,
   type PendingDevice,
+  type PendingDraft,
   type PendingItem,
+  type SendAccountRef,
 } from "../../core/pending.ts";
 import type { PendingApi, Unsubscribe } from "../types.ts";
 
@@ -67,6 +71,11 @@ export interface FakePendingHooks {
   setMuted: (muted: boolean) => Promise<void>;
   /** rlxd's gate carries out a pairing request's decision: approved pairs the device; denied pairs nothing. */
   pairingDecided?: (item: PendingItem, approved: boolean) => void;
+  /**
+   * The account another device's card names for a send (the same host's accounts and routing):
+   * its Approve names it, as this app's does. Null when it can't be named.
+   */
+  nameAccount?: (draft: PendingDraft) => SendAccountRef | null;
 }
 
 /** Where an answer went, as the list records it. */
@@ -153,8 +162,8 @@ export class FakePending implements PendingApi {
     return Promise.resolve(result.ok ? result.item : (result.item ?? null));
   }
 
-  carry(id: string, auto?: { rule: CarryRule }): Promise<PendingCall> {
-    return Promise.resolve(this.carryFrom(this.hooks.device, id, auto));
+  carry(id: string, claim?: CarryClaim): Promise<PendingCall> {
+    return Promise.resolve(this.carryFrom(this.hooks.device, id, claim));
   }
 
   carryFailed(id: string, failure: CarryFailure): Promise<PendingCall> {
@@ -174,10 +183,16 @@ export class FakePending implements PendingApi {
     if (!item) return { ok: false, error: "not_found" };
     if (!item.carriedBy) return { ok: false, error: "not_approved", item: structuredClone(item) };
     if (item.carriedBy.device !== device.name) return { ok: false, error: "already_carried", item: structuredClone(item) };
-    void failure;
-    const { answer: _a, answeredBy: _b, answeredAt, answeredDevice, carriedBy, sourceResolved: _s, reopened: _r, ...rest } = item;
-    const previous = { ...(answeredAt !== undefined ? { answeredAt } : {}), ...(answeredDevice ? { answeredDevice } : {}), ...(carriedBy.rule ? { rule: carriedBy.rule } : {}) };
-    const reopened: PendingItem = { ...rest, status: "open", delivery: NOT_SENT_UNCONFIRMED, reopened: { reason: "not_sent", previous } };
+    const { answer: _a, answeredBy: _b, answeredAt, answeredDevice, answeredAccount, carriedBy, sourceResolved: _s, reopened: _r, ...rest } = item;
+    const account = answeredAccount ?? carriedBy.account;
+    const previous = {
+      ...(answeredAt !== undefined ? { answeredAt } : {}),
+      ...(answeredDevice ? { answeredDevice } : {}),
+      ...(carriedBy.rule ? { rule: carriedBy.rule } : {}),
+      ...(account ? { account } : {}),
+    };
+    const reason = failure === "not_confirmed" ? "not_sent" : failure;
+    const reopened: PendingItem = { ...rest, status: "open", delivery: notSentLine(failure), reopened: { reason, previous } };
     this.replace(reopened);
     return { ok: true, item: structuredClone(reopened) };
   }
@@ -193,12 +208,14 @@ export class FakePending implements PendingApi {
   /**
    * A claim from any client (rlx #691 6.3), in rlxd's order: the caller (only a paired app
    * device claims: `not_gate`), an earlier claim (`already_carried`), what the item is
-   * (`not_open`, `not_approved`), then its age by the host's clock (`stale_approval`).
+   * (`not_open`, `not_approved`), then its age by the host's clock (`stale_approval`), then the
+   * account it names against the one the Approve named (`account_unknown`, `account_changed`).
    */
-  carryFrom(device: PendingDevice, id: string, auto?: { rule: CarryRule }): PendingCall {
+  carryFrom(device: PendingDevice, id: string, claim: CarryClaim = {}): PendingCall {
     const item = this.find(id);
     if (!item) return { ok: false, error: "not_found" };
-    const refuse = (error: "not_gate" | "already_carried" | "not_open" | "not_approved" | "stale_approval", at: PendingItem = item): PendingCall => ({
+    const auto = claim.rule ? { rule: claim.rule } : undefined;
+    const refuse = (error: "not_gate" | "already_carried" | "not_open" | "not_approved" | "stale_approval" | AccountRefusal, at: PendingItem = item): PendingCall => ({
       ok: false,
       error,
       item: structuredClone(at),
@@ -206,7 +223,7 @@ export class FakePending implements PendingApi {
     if (!this.isPairedApp(device)) return refuse("not_gate");
     if (item.carriedBy) return refuse("already_carried");
     const now = this.hooks.now();
-    const carriedBy = { device: device.name ?? "", at: now };
+    const carriedBy = { device: device.name ?? "", at: now, ...(claim.account ? { account: claim.account } : {}) };
 
     if (auto) {
       // Only a draft the app's gate holds, still open, with no answer: the person's decisions
@@ -216,6 +233,8 @@ export class FakePending implements PendingApi {
       // A draft under a rule is as old as its item, by the host's own stamp (never the app's
       // clock): a stale one stays open, as it was.
       if (isStaleApproval(item.createdAt, now)) return refuse("stale_approval");
+      // The gate checked the account against the one named when Send was pressed: it never claims on none.
+      if (claim.account === null) return refuse("account_unknown");
       const sent = this.patch(id, {
         sourceResolved: { how: "gate_decided", origin: "unknown", at: now },
         carriedBy: { ...carriedBy, rule: auto.rule },
@@ -229,10 +248,24 @@ export class FakePending implements PendingApi {
     if (isStaleApproval(item.answeredAt, now)) {
       // The person's approval went stale: the item comes back open in the same commit
       // (`pending.reopened {reason: "stale_approval"}`), its answer cleared and kept as `previous`.
-      const { answer: _a, answeredBy: _b, answeredAt, answeredDevice, delivery: _d, ...rest } = item;
+      const { answer: _a, answeredBy: _b, answeredAt, answeredDevice, answeredAccount: _c, delivery: _d, ...rest } = item;
       const reopened: PendingItem = { ...rest, status: "open", reopened: { reason: "stale_approval", previous: { answeredAt, answeredDevice } } };
       this.replace(reopened);
       return refuse("stale_approval", reopened);
+    }
+    // The send goes out on the account the Approve named, or not at all. A write rlx held goes
+    // out on its run's account; an Approve that named none (an older client) names that one.
+    if (claim.account !== undefined) {
+      const named = item.answeredAccount ?? (item.draft?.account ? { account: item.draft.account } : undefined);
+      const why: AccountRefusal | null = claim.account === null ? "account_unknown" : !named || !sameAccount(named, claim.account) ? "account_changed" : null;
+      if (why) {
+        // Nothing is claimed: the item comes back open in the same commit, its answer kept as `previous`.
+        const { answer: _a, answeredBy: _b, answeredAt, answeredDevice, answeredAccount, delivery: _d, ...rest } = item;
+        const previous = { answeredAt, answeredDevice, ...(answeredAccount ? { account: answeredAccount } : {}) };
+        const reopened: PendingItem = { ...rest, status: "open", delivery: notSentLine(why), reopened: { reason: why, previous } };
+        this.replace(reopened);
+        return refuse(why, reopened);
+      }
     }
     const carried = this.patch(id, { carriedBy });
     return carried ? { ok: true, item: carried } : { ok: false, error: "not_found" };
@@ -304,7 +337,9 @@ export class FakePending implements PendingApi {
       }
       if (text !== APPROVE_CHOICE) return refuse("bad_answer");
     }
-    const answered = done({ status: "answered", answer: text, answeredBy: "person", answeredAt: at, answeredDevice: device, delivery: deliveryFor(item) });
+    // An Approve of a send records the account its card named (none: the claim can't match it).
+    const account = item.kind === "approval" && answer.kind === "choice" ? answer.account : undefined;
+    const answered = done({ status: "answered", answer: text, answeredBy: "person", answeredAt: at, answeredDevice: device, answeredAccount: account, delivery: deliveryFor(item) });
     if (item.runId) await this.hooks.resumeRun(item.runId, text).catch(() => {});
     return answered;
   }
@@ -443,8 +478,18 @@ export class FakePending implements PendingApi {
     if (!item) return null;
     const device: PendingDevice = ELSEWHERE[from];
     // With `agoMs`, it was approved that long ago, while this app wasn't looking: its claim comes only now.
-    if (decision === "approve") return this.answerFrom(device, item.id, { kind: "choice", label: APPROVE_CHOICE }, this.hooks.now() - agoMs);
+    if (decision === "approve") return this.approveFrom(device, item.id, this.hooks.now() - agoMs);
     return device.surface === "app" ? this.answerFrom(device, item.id, { kind: "choice", label: DISCARD_CHOICE }) : this.dismissFrom(device, item.id);
+  }
+
+  /**
+   * Another surface approves a send, as a person does there: its card names the account (the
+   * same host's accounts and routing), and its Approve names that one, as this app's does.
+   */
+  approveFrom(device: PendingDevice, id: string, answeredAt?: number): Promise<PendingCall> {
+    const draft = this.find(id)?.draft;
+    const account = draft ? (this.hooks.nameAccount?.(draft) ?? undefined) : undefined;
+    return this.answerFrom(device, id, { kind: "choice", label: APPROVE_CHOICE, ...(account ? { account } : {}) }, answeredAt);
   }
 
   /** A new item arrives from one of rlx's sources, in turn. */
@@ -634,6 +679,8 @@ export function seedPending(now: number): PendingItem[] {
         destination: "#launch",
         body: LAUNCH_POST,
         args: { channel_id: "C0LAUNCH", message: LAUNCH_POST },
+        // The Slack agent's run used slot 1, where Slack is connected: the post goes out on it.
+        account: "slot-1",
       },
     },
     {

@@ -104,7 +104,7 @@ describe("Using account on widgets", () => {
     const { tile, picker } = await widgetPicker("Slack digest");
     await within(tile).findByTestId("slack-meta");
     const before = (await engine.runs()).filter((r) => r.kind === "widget_refresh" && r.agentId === "slack-agent").length;
-    pick("Account demos", "Slot 1 reaches its limit (demo)", picker);
+    pick("More for Using account", "Slot 1 reaches its limit (demo)", picker);
     const notice = await within(tile).findByTestId("account-notice");
     expect(notice.textContent).toMatch(/Slack is only connected on slot 1, limited until (tomorrow )?17:00\. Connect Slack on another account to avoid waiting\./);
     expect(radio(picker, /^Auto · waits for slot 1$/)).toBeTruthy();
@@ -129,10 +129,10 @@ describe("Using account on widgets", () => {
     expect(core.snapshot().settings.connectorAccounts[SLACK]).toEqual({ account: "slot-3", identity: "Other workspace" });
 
     const { picker } = await widgetPicker("Slack digest");
-    expect(radio(picker, /^Auto · uses slot 3, as you chose$/)).toBeTruthy();
+    expect(radio(picker, /^Auto · uses slot 3, the saved choice$/)).toBeTruthy();
     expect(radio(picker, /^slot 1 · Slack \(Team workspace\) ✓/)).toBeTruthy();
     expect(radio(picker, /^slot 3 · Slack \(Other workspace\) ✓/)).toBeTruthy();
-    expect(within(picker).getByText(/For Slack, you chose Other workspace \(slot 3\)\./)).toBeTruthy();
+    expect(within(picker).getByText(/For Slack: Other workspace \(slot 3\)\./)).toBeTruthy();
     // Every Slack agent follows the one answer: none of them asks.
     fireEvent.click(screen.getByRole("button", { name: "Agents" }));
     expect(screen.queryByTestId("account-notice")).toBeNull();
@@ -175,7 +175,7 @@ describe("a saved workspace choice is honoured", () => {
     const before = (await engine.runs()).filter((r) => r.kind === "widget_refresh" && r.agentId === "slack-agent").length;
     const { picker } = await widgetPicker("Slack digest");
     expect(radio(picker, /^Auto · waits for Slack \(Other workspace\)$/)).toBeTruthy();
-    expect(within(picker).getByText(/For Slack, you chose Other workspace \(slot 3\)\./)).toBeTruthy();
+    expect(within(picker).getByText(/For Slack: Other workspace \(slot 3\)\./)).toBeTruthy();
     expect((await engine.runs()).filter((r) => r.kind === "widget_refresh" && r.agentId === "slack-agent")).toHaveLength(before);
 
     fireEvent.click(within(notice).getByRole("button", { name: "Connect Slack on slot 3" }));

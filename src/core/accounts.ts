@@ -355,13 +355,16 @@ export function listOf(items: string[]): string {
 export function autoLine(r: Route, connectors: ConnectorId[], preferences: ConnectorPreferences): string {
   if (r.kind !== "ready" || r.why !== "preference") return autoSummary(r);
   const elsewhere = connectors.find((c) => preferences[c]?.identity !== undefined && preferences[c]?.account !== r.account.id);
-  return elsewhere ? `uses ${r.account.name}, where ${connectorLabel(elsewhere)} (${preferences[elsewhere]?.identity}) is connected` : `uses ${r.account.name}, as you chose`;
+  return elsewhere ? `uses ${r.account.name}, where ${connectorLabel(elsewhere)} (${preferences[elsewhere]?.identity}) is connected` : `uses ${r.account.name}, the saved choice`;
 }
 
 /**
- * The picker's line for a saved choice: the choice itself, as the owner made it ("Team workspace
+ * The picker's line for a saved choice: the choice itself, as it was made ("Team workspace
  * (slot 2)", as Auto's question offered it; a workspace alone; or an account alone), never what
  * that account signs in to now, and never where Auto sends the run (the Auto line says that).
+ * It never names who chose it: a choice's author comes from a self-declared `by_client`, which rlxd
+ * #716 says is not a verified identity, so the line never asserts "you chose" or "the agent chose".
+ * The "Changed …" line under it says who changed it last, from the vouched part. // align to rlxd #716
  */
 export function savedLine(connector: ConnectorId, preference: ConnectorPreference, accounts: ClaudeAccount[] | null): string {
   const name = preference.account === undefined ? undefined : accounts?.find((a) => a.id === preference.account)?.name;
@@ -371,7 +374,7 @@ export function savedLine(connector: ConnectorId, preference: ConnectorPreferenc
       : name
         ? `${preference.identity} (${name})`
         : preference.identity;
-  return `For ${connectorLabel(connector)}, you chose ${what}.`;
+  return `For ${connectorLabel(connector)}: ${what}.`;
 }
 
 /** What the "Using account" picker's Auto line says: where Auto sends it now. */

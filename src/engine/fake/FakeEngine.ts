@@ -4,7 +4,7 @@
  * rlx or a connector.
  */
 import { GMAIL as GMAIL_ID, GOOGLE_CALENDAR, GOOGLE_DRIVE, LINEAR, SLACK, connectorLabel, type ConnectorId } from "../../core/connectors.ts";
-import type { AccountScenario, ClaudeMock, DemoControls, InstallKind, PairingDecider, PairingOutcome, PairingScenario, PreviewOutside } from "../demo.ts";
+import type { AccountScenario, ClaudeMock, DemoControls, InstallKind, PairingDecider, PairingOutcome, PairingScenario, PreviewOutside, RoutingWriter } from "../demo.ts";
 import type {
   BoardTask,
   ClaudeAccount,
@@ -47,6 +47,10 @@ import { offersHtml, wantsBriefing } from "../runs.ts";
 import type { PendingCall, PendingDevice, PendingItem } from "../../core/pending.ts";
 import { FakeGate, INSTALL_TRUST, binaryPin } from "./gate.ts";
 import { FakePending, OTHER_DEVICE, THIS_DEVICE, seedPending, type ELSEWHERE } from "./pending.ts";
+import { FakeRouting, ROUTING_ACTORS } from "./routing.ts";
+import type { ConnectorPreferences } from "../../core/accounts.ts";
+import { accountRef, sendAccount } from "../../core/routing.ts";
+import type { RoutingSet, SettingsActor } from "../types.ts";
 import { PIPELINE_NOTES, exampleFor, htmlFor, pinnedResult } from "./widgetData.ts";
 
 export type { AccountScenario, ClaudeMock } from "../demo.ts";
@@ -81,6 +85,8 @@ export interface FakeEngineOptions {
   pending?: PendingItem[];
   /** This app's paired gate device (its connection's `answered_device`); a placeholder name by default. */
   gateDevice?: PendingDevice;
+  /** The host's routing preferences to start with (`routing.connectors`), as this app set them. */
+  routing?: ConnectorPreferences;
   /** The host's paired app devices, by name; by default this one and one other ("Desk PC"). */
   paired?: string[];
   /** The host's paired app devices with their trust, instead of `paired`. */
@@ -136,6 +142,8 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls, Previe
   readonly pending: FakePending;
   /** rlxd's per-device gate: this device's pairing and the host's paired devices (`gate.*`). */
   readonly gate: FakeGate;
+  /** The host's routing preferences (`routing.*`), with who changed each. */
+  readonly routing: FakeRouting;
   private scenario: AccountScenario = "measured";
   /** Every Claude account rlx has, with its connectors: the brief's measured map at first. */
   private claudeAccounts: ClaudeAccount[];
@@ -155,12 +163,21 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls, Previe
         // Desk PC runs a signed one.
         device === other ? { device, trust: "signed", route: "ssh" } : { device, trust, route: "local", ...(trust === "unsigned_user" ? { pin: binaryPin(1) } : {}) },
       );
+    // This app's connection, as rlxd names it on its settings changes. // align to rlxd #716
+    const self: SettingsActor = { by_role: "app", by_client: "rlx.app", by_device: me };
+    this.routing = new FakeRouting({ now: () => this.now(), me: self });
+    if (options.routing) this.routing.setFrom(self, "routing.connectors", options.routing);
     this.pending = new FakePending(
       {
         now: () => this.now(),
         device: options.gateDevice ?? THIS_DEVICE,
         paired: () => this.gate.names(),
         pairingDecided: (item, approved) => this.gate.decided(item, approved),
+        // Another device's card names the account from the same host's accounts and routing.
+        nameAccount: (draft) => {
+          const named = sendAccount(this.claudeAccounts, draft.connector, this.routing.current("routing.connectors") as ConnectorPreferences, this.now(), draft.account);
+          return named ? accountRef(named) : null;
+        },
         resumeRun: (run, reply) => this.resume(run, reply),
         setMuted: async (muted) => {
           await this.updateHostSettings({ pendingMuted: muted });
@@ -270,6 +287,22 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls, Previe
 
   expireOwnPairing(): boolean {
     return this.gate.expire("own");
+  }
+
+  changeRoutingElsewhere(who: RoutingWriter, connector: ConnectorId, account: string | null): RoutingSet {
+    // The manager agent's `rlx accounts prefer`, the TUI, the CLI or another paired device: it
+    // reads the key, changes one entry, and sets it. Routing never sends anything.
+    const by: SettingsActor = who === "device" ? { by_role: "app", by_client: "rlx.app", by_device: OTHER_DEVICE.name ?? "" } : ROUTING_ACTORS[who];
+    const { [connector]: _was, ...rest } = this.routing.current("routing.connectors");
+    const found = account ? this.claudeAccounts.find((a) => a.id === account) : undefined;
+    const identity = found?.connectors.find((c) => c.id === connector)?.identity;
+    return this.routing.setFrom(by, "routing.connectors", account ? { ...rest, [connector]: identity ? { account, identity } : { account } } : rest);
+  }
+
+  changeSpaceElsewhere(who: RoutingWriter, space: string, account: string | null): RoutingSet {
+    const by: SettingsActor = who === "device" ? { by_role: "app", by_client: "rlx.app", by_device: OTHER_DEVICE.name ?? "" } : ROUTING_ACTORS[who];
+    const { [space]: _was, ...rest } = this.routing.current("routing.spaces");
+    return this.routing.setFrom(by, "routing.spaces", account ? { ...rest, [space]: { account } } : rest);
   }
 
   accountScenario(): AccountScenario {
