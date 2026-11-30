@@ -253,6 +253,20 @@ describe("a saved choice while the workspace isn't read yet: its account runs it
     expect(picked(route(unread(two, ["slot-3"]), [SLACK], AUTO_ACCOUNT, chosenUnread, NOW))).toBe("slot-1");
   });
 
+  it("falls back to the chosen account even when another account's workspace is read (rlxd #707, case d)", () => {
+    // Slot 1 is read as another workspace; slot 2, the chosen account, is connected and unread.
+    const d = measured.map((a) => {
+      if (a.id === "slot-1") return { ...a, connectors: a.connectors.map((c) => (c.id === SLACK ? { ...c, identity: "Other workspace" } : c)) };
+      if (a.id === "slot-2") return { ...a, connectors: a.connectors.map((c) => (c.id === SLACK ? { id: c.id, kind: c.kind, status: "connected" as const } : c)) };
+      return a;
+    });
+    const chosen: ConnectorPreferences = { [SLACK]: { account: "slot-2", identity: "Team workspace" } };
+    expect(route(d, [SLACK], AUTO_ACCOUNT, chosen, NOW)).toMatchObject({ kind: "ready", why: "preference" });
+    expect(picked(route(d, [SLACK], AUTO_ACCOUNT, chosen, NOW))).toBe("slot-2");
+    // Without the choice, slot 2 would only be picked by headroom.
+    expect(route(d, [SLACK], AUTO_ACCOUNT, none, NOW)).toMatchObject({ kind: "ready", why: "headroom" });
+  });
+
   it("(b) waits when the chosen account's workspace is read and is another one: never another account", () => {
     // Slot 3 reads the other workspace; slot 1, unread, is connected and would be free.
     const r = route(unread(two, ["slot-1"]), [SLACK], AUTO_ACCOUNT, { [SLACK]: { account: "slot-3", identity: "Team workspace" } }, NOW);
