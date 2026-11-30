@@ -109,6 +109,12 @@ export interface CoreSnapshot {
   pairing: Pairing | null;
   /** The host's paired app devices with their trust and pin (`gate.devices`), for Settings › Devices. Empty until read. */
   devices: PairedDevice[];
+  /**
+   * Pairing requests (by request id) whose answer from this device rlxd refused with
+   * `self_confirm` (rlx #713): on one host, a device pinned to the same code as the asker can't
+   * confirm it. Their cards say the host's CLI decides them (`rlxd gate approve <id>`, with the code).
+   */
+  selfConfirmRefused: string[];
   /** The rlx service's settings (start at login, its tray icon, Custom HTML widgets), from the engine; null until read. */
   service: HostSettings | null;
   /** This device's widget policy from the core (where widgets render, Custom HTML eligibility); null until read. */

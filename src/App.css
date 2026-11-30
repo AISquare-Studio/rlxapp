@@ -2597,6 +2597,14 @@ input[type="color"] {
   white-space: nowrap;
 }
 
+/* A title that must be read whole (the pairing view's): it wraps, never cut. */
+.center-nav--wrap .center-nav__heading h1 {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .center-nav__crumbs {
   display: flex;
   list-style: none;
@@ -3046,6 +3054,14 @@ input[type="color"] {
 
 .pending-card__note {
   font-size: var(--rlx-text-sm);
+}
+
+/* rlxd won't take this device's answer (the same code on one host): the way, said once. */
+.pending-card__self-confirm {
+  margin: 0;
+  max-width: 60ch;
+  font-size: var(--rlx-text-sm);
+  overflow-wrap: anywhere;
 }
 
 /* What an approval would send: a quiet inset, no border of its own. */
@@ -3834,7 +3850,8 @@ label.account-option,
   gap: var(--rlx-space-2);
 }
 
-.pairing__ways code {
+.pairing__ways code,
+.pending-card__self-confirm code {
   padding: 0 var(--rlx-space-1);
   border-radius: var(--rlx-radius-xs);
   background: var(--rlx-chip-bg);
@@ -3903,11 +3920,18 @@ label.account-option,
   gap: var(--rlx-space-2);
 }
 
+/* Narrow windows: the tag and the actions wrap under the line, never past its edge. */
 .device-row__line {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--rlx-space-3);
+  gap: var(--rlx-space-1) var(--rlx-space-3);
   min-height: 32px;
+}
+
+.device-row__name {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .device-row__tag {

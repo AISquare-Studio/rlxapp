@@ -241,8 +241,8 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls, Previe
     this.gate.reinstall(kind);
   }
 
-  requestPairingElsewhere(): void {
-    this.gate.requestElsewhere();
+  requestPairingElsewhere(options?: { sameCode?: boolean }): void {
+    this.gate.requestElsewhere(options);
   }
 
   // The window's demo menu acts on another device's request only, never this app's own.

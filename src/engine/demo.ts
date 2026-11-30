@@ -77,8 +77,13 @@ export interface DemoControls {
   installKind(): InstallKind;
   /** Reinstalls this app as `kind`: a fresh install, so it starts as a new device and asks to pair. */
   reinstall(kind: InstallKind): void;
-  /** Another app device asks to pair with this host: its request shows in Pending on the paired devices. */
-  requestPairingElsewhere(): void;
+  /**
+   * Another app device asks to pair with this host: its request shows in Pending on the paired
+   * devices. `sameCode`: a second copy of this device's own build on this host ("Second copy"),
+   * pinned to the same code, so rlxd refuses this device's answer to it (`self_confirm`, rlx #713)
+   * and the way is the host's CLI.
+   */
+  requestPairingElsewhere(options?: { sameCode?: boolean }): void;
   /**
    * Decides the oldest open pairing request of ANOTHER device ("New laptop"), from outside it.
    * Never this device's own request: no control in the window confirms this device, even in the

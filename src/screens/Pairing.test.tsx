@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App.tsx";
 import type { PairingScenario } from "../engine/demo.ts";
-import { FakeGate, NEW_DEVICE, attemptCode } from "../engine/fake/gate.ts";
+import { FakeGate, NEW_DEVICE, SAME_CODE_DEVICE, attemptCode } from "../engine/fake/gate.ts";
 import { browserPlatform } from "../platform/index.ts";
 import { DEFAULT_SETTINGS } from "../state/model.ts";
 import { fakeServices } from "../test/fakeServices.ts";
@@ -69,10 +69,10 @@ describe("the pairing view", () => {
     expect(request?.code).toBe(attemptCode(1));
     const items = within(screen.getByTestId("pairing-ways")).getAllByRole("listitem");
     expect(items.map((li) => li.textContent)).toEqual([
-      "On a device that's already paired, in Pending on you",
-      `In a terminal, run rlxd gate approve ${request?.requestId ?? ""} Copy and enter ${request?.code ?? ""}`,
+      `On this computer: in a terminal, run rlxd gate approve ${request?.requestId ?? ""} Copy and enter ${request?.code ?? ""}`,
+      "From another computer: on a paired device, in Pending on you",
     ]);
-    expect(within(items[1]!).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(["Copy the command"]);
+    expect(within(items[0]!).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(["Copy the command"]);
   });
 
   it("a new attempt replaces the code it shows", async () => {
@@ -191,6 +191,31 @@ describe("the review's smaller points", () => {
     fireEvent.click(within(card).getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(screen.getByText("That answer wasn't taken: this device can't decide pairings right now. Nothing was paired.")).toBeTruthy());
     expect(engine.gate.names()).not.toContain(NEW_DEVICE);
+  });
+
+  it("rlx #713 self_confirm: a copy of rlx on this computer asks; this device's Approve isn't taken, and the card says the terminal is the way, calmly", async () => {
+    const { engine, nav } = await openApp();
+    fireEvent.click(within(nav).getByRole("button", { name: /^Pending on you/ }));
+    // The demo case, from Pending's ⋯.
+    fireEvent.click(await screen.findByRole("button", { name: "More actions for Pending on you" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "A copy of rlx on this computer asks to pair (demo)" }));
+    const card = await waitFor(() => {
+      const found = screen.getAllByTestId("pending-card").find((c) => c.textContent?.includes(`${SAME_CODE_DEVICE} wants to pair · unsigned (weaker)`));
+      if (!found) throw new Error("no request card yet");
+      return found;
+    });
+    const requestId = engine.pending.openPairings().find((i) => i.pairing?.device === SAME_CODE_DEVICE)?.pairing?.requestId ?? "";
+    fireEvent.click(within(card).getByRole("button", { name: "Approve" }));
+    const line = await within(card).findByTestId("pairing-self-confirm");
+    expect(line.textContent).toBe(
+      `This device runs the same rlx as ${SAME_CODE_DEVICE}, so it can't confirm it. On this computer, run rlxd gate approve ${requestId} in a terminal and enter the code ${SAME_CODE_DEVICE} shows.`,
+    );
+    // Calm: no answers left on the card, no toast, never "denied"; the request stays open, nothing is paired.
+    expect(within(card).queryAllByRole("button", { name: /^(Approve|Deny)$/ })).toEqual([]);
+    expect(screen.queryByText(/That answer wasn't taken/)).toBeNull();
+    expect(card.textContent).not.toMatch(/denied/i);
+    expect(engine.pending.openPairings().map((i) => i.pairing?.device)).toContain(SAME_CODE_DEVICE);
+    expect(engine.gate.names()).not.toContain(SAME_CODE_DEVICE);
   });
 
   it("while rlx can't say whether this device is paired, the window is read-only and says it's checking", async () => {

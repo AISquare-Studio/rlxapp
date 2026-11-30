@@ -437,6 +437,21 @@ for (const theme of ["dark", "light"] as const) {
     await shot(page, `${label}-66-settings-devices-480`);
   });
 
+  // rlx #713: a copy of rlx on this computer asks; this device can't confirm it, and says the way.
+  test(`pairing: a same-code request on this computer in ${label}`, async ({ page }) => {
+    await openShell(page, { theme });
+    await page.getByRole("navigation", { name: "Navigation" }).getByRole("button", { name: /^Pending on you/ }).click();
+    await page.getByRole("button", { name: "More actions for Pending on you" }).click();
+    await page.getByRole("menuitem", { name: "A copy of rlx on this computer asks to pair (demo)" }).click();
+    const card = page.getByTestId("pending-card").filter({ hasText: "Second copy wants to pair" });
+    await card.getByRole("button", { name: "Approve", exact: true }).click();
+    await card.getByTestId("pairing-self-confirm").waitFor();
+    await card.scrollIntoViewIfNeeded();
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(400);
+    await shot(page, `${label}-67-pending-pair-same-code`);
+  });
+
   test(`window chrome in ${label}`, async ({ page }) => {
     for (const [os, n] of [["windows", 32], ["linux", 33], ["macos", 34]] as const) {
       await openShell(page, { theme, chrome: os });

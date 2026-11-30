@@ -11,8 +11,10 @@
  * - a root- or admin-owned install is `unsigned_protected`: rlxd checks its path, owner and mode
  *   and pairs it at once, with no pin and no re-pair on update;
  * - a signed rlxd (its signer set at build) refuses an unsigned app: `signature_required`;
- * - a request expires, a device can't answer its own (`self_confirm`), and only the connection
- *   that asked may wait on it (`not_the_requester`).
+ * - a request expires, and only the connection that asked may wait on it (`not_the_requester`);
+ * - on one host, neither the request's own device nor a device pinned to the SAME code may answer
+ *   it (`self_confirm`, rlx #713): a second copy of the same build could be the asker itself. So
+ *   on a single computer the confirm is the host's CLI, `rlxd gate approve <id>` with the code.
  * Each request also goes to the paired devices' Pending, as `gate.pair.requested` does.
  *
  * The demo and the tests play the outsiders: another paired app device ("Desk PC"), the user at
@@ -26,6 +28,8 @@ import type { FakePending } from "./pending.ts";
 
 /** The device that asks to pair with this host in the demo. A placeholder name. */
 export const NEW_DEVICE = "New laptop";
+/** A second copy of this app's own build on this host, asking to pair: pinned to the same code. A placeholder name. */
+export const SAME_CODE_DEVICE = "Second copy";
 
 /** How rlxd trusts an unsigned app, by how it was installed. */
 export const INSTALL_TRUST: Record<InstallKind, GateTrust> = { user: "unsigned_user", protected: "unsigned_protected" };
@@ -163,8 +167,10 @@ export class FakeGate implements GateApi {
     const request = this.requests.get(requestId);
     const item = this.itemFor(requestId);
     if (!request || !item) return { error: "not_found" };
-    // This app's connection answers as its paired device. Its own request is never its to answer.
-    if (request.pending.device === this.options.device) return refused("self_confirm");
+    // This app's connection answers as its paired device. Its own request is never its to answer,
+    // and neither is one pinned to the code this app is pinned to (rlx #713): on one host, the same
+    // build could be the asker itself. Approve or Deny alike: the host's CLI decides it.
+    if (request.pending.device === this.options.device || this.sameCode(request)) return refused("self_confirm");
     if (!this.isGate()) return { error: "not_gate" };
     const result = await this.options.pending.answer(item.id, { kind: "choice", label: approve ? PAIR_APPROVE : PAIR_DENY });
     return result?.status === "answered" ? { ok: true } : { error: "not_found" };
@@ -248,9 +254,14 @@ export class FakeGate implements GateApi {
     this.setScenario("new");
   }
 
-  /** Another app device asks to pair with this host: `gate.pair.requested` on the paired devices. */
-  requestElsewhere(device = NEW_DEVICE): void {
-    this.open(device, "unsigned_user", binaryPin(this.attempts + 40, "sha256"), false, false);
+  /**
+   * Another app device asks to pair with this host: `gate.pair.requested` on the paired devices.
+   * `sameCode`: a second copy of this app's own build on this host, pinned to the same code, which
+   * this app can't confirm (`self_confirm`).
+   */
+  requestElsewhere(options: { sameCode?: boolean } = {}): void {
+    if (options.sameCode) this.open(SAME_CODE_DEVICE, "unsigned_user", this.pinNow(), false, false);
+    else this.open(NEW_DEVICE, "unsigned_user", binaryPin(this.attempts + 40, "sha256"), false, false);
     this.changed();
   }
 
@@ -319,6 +330,12 @@ export class FakeGate implements GateApi {
   /** A pinned app whose binary isn't the one pinned (or one paired before pins). */
   private pinChanged(device: PairedDevice): boolean {
     return device.trust === "unsigned_user" && device.pin?.short !== this.pinNow().short;
+  }
+
+  /** A request pinned to the very code this app is pinned to: on one host, rlxd's `self_confirm`. */
+  private sameCode(request: Request): boolean {
+    const pin = this.record()?.pin;
+    return Boolean(pin && pin.kind === request.pending.pin.kind && pin.short === request.pending.pin.short);
   }
 
   /** This app's connection holds the gate role now. */

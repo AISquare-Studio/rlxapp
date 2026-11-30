@@ -61,10 +61,11 @@ test("(a) a first pairing waits for a confirm from outside: the view shows the c
   // The window opens on what's happening.
   await expect(view(page).getByRole("heading", { name: "Confirm this device" })).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId("pairing-device")).toHaveText("Work laptop · unsigned (weaker)");
-  // rlxd's two ways in 0.10.3: a paired device, or the request's code at `rlxd gate approve`.
+  // rlxd's two ways in 0.10.3: the request's code at `rlxd gate approve`, or a paired device. On a
+  // single computer it's the terminal (rlx #713: a same-code device there can't confirm).
   await expect(page.getByTestId("pairing-ways").getByRole("listitem")).toHaveText([
-    "On a device that's already paired, in Pending on you",
-    /^In a terminal, run rlxd gate approve req-\d+ Copy and enter [0-9A-Z]{4}-[0-9A-Z]{4}$/,
+    /^On this computer: in a terminal, run rlxd gate approve req-\d+ Copy and enter [0-9A-Z]{4}-[0-9A-Z]{4}$/,
+    "From another computer: on a paired device, in Pending on you",
   ]);
   await expect(page.getByTestId("pairing-code")).toHaveText(CODE);
   await expect(page.getByRole("button", { name: "Copy the command" })).toBeVisible();
@@ -231,4 +232,96 @@ test("Devices: Unpair is in each line's ⋯ and asks first; Why is behind a reve
   await page.getByRole("menuitem", { name: "Unpair" }).click();
   await page.getByRole("dialog", { name: "Unpair Desk PC?" }).getByRole("button", { name: "Unpair" }).click();
   await expect(page.getByTestId("device-line")).toHaveText(["Work laptop · unsigned (weaker)"]);
+});
+
+// ---- narrow windows (480 px): nothing the owner must read is cut, nothing overflows its line ----
+
+/** Fails when an element's content is wider than its box (cut by an ellipsis or clipped). */
+async function expectNoOverflow(target: Locator) {
+  const { scroll, client } = await target.evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
+  expect(scroll, "scrollWidth <= clientWidth").toBeLessThanOrEqual(client);
+}
+
+/** Fails when any of a region's controls runs past the right edge of the centre pane. */
+async function expectInsideCentre(page: Page, region: Locator) {
+  const edge = await page.locator("main#main").evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return r.left + el.clientLeft + el.clientWidth;
+  });
+  const rights = await region.locator("button, summary").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().right));
+  for (const right of rights) expect(right).toBeLessThanOrEqual(edge + 0.5);
+}
+
+for (const theme of ["dark", "light"] as const) {
+  test(`480 px (${theme}): the pairing headline wraps whole, never cut`, async ({ page }) => {
+    await page.setViewportSize({ width: 480, height: 800 });
+    for (const [pairing, title] of [
+      ["updated", "rlx was updated · confirm it's still you"],
+      ["new", "Confirm this device"],
+    ] as const) {
+      await openShell(page, { theme, pairing });
+      const heading = view(page).getByRole("heading", { level: 1 });
+      await expect(heading).toHaveText(title, { timeout: 15_000 });
+      await expect(state(page)).toHaveAttribute("data-state", "pending");
+      await expectNoOverflow(heading);
+      await expectNoOverflow(view(page));
+      await expect(heading).toHaveCSS("text-overflow", "clip");
+      // The way on a single computer is in full view: the terminal, with the code.
+      await expect(page.getByTestId("pairing-ways").getByRole("listitem").first()).toContainText(/^On this computer: in a terminal, run rlxd gate approve req-\d+/);
+      await expectInsideCentre(page, view(page));
+    }
+  });
+
+  test(`480 px (${theme}): Settings › Devices fits; this device's tag, Why and ⋯ wrap under its line`, async ({ page }) => {
+    await page.setViewportSize({ width: 480, height: 800 });
+    await openShell(page, { theme });
+    await nav(page).getByRole("button", { name: "Settings" }).click();
+    const rows = page.getByTestId("device-row");
+    await expect(rows).toHaveCount(2);
+    for (let i = 0; i < 2; i += 1) {
+      const row = rows.nth(i);
+      await expectNoOverflow(row);
+      await expectNoOverflow(row.locator(".device-row__line"));
+      await expectInsideCentre(page, row);
+    }
+    const mine = rows.first();
+    await mine.scrollIntoViewIfNeeded();
+    await expect(mine.getByRole("button", { name: "Why" })).toBeInViewport({ ratio: 1 });
+    await expect(mine.getByRole("button", { name: "More for Work laptop" })).toBeInViewport({ ratio: 1 });
+    // Unpair is still one ⋯ away, in view.
+    await mine.getByRole("button", { name: "More for Work laptop" }).click();
+    await expect(page.getByRole("menuitem", { name: "Unpair" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    // Why opens in place, inside the row.
+    await mine.getByRole("button", { name: "Why" }).click();
+    await expect(mine).toContainText(/\(cdhash [0-9a-f]{12}\)/);
+    await expectNoOverflow(mine);
+  });
+}
+
+test("rlx #713 self_confirm: a copy of rlx on this computer asks; this device's Approve isn't taken and the card says the terminal is the way", async ({ page }) => {
+  await openShell(page);
+  await pendingDemo(page, "A copy of rlx on this computer asks to pair (demo)");
+  const card = page.getByTestId("pending-card").filter({ hasText: "Second copy wants to pair · unsigned (weaker)" });
+  await expect(card).toBeVisible();
+  await card.getByRole("button", { name: "Approve", exact: true }).click();
+  // Its calm state: one quiet line with the way, no answers left, no toast, never "denied".
+  await expect(card.getByTestId("pairing-self-confirm")).toHaveText(
+    /^This device runs the same rlx as Second copy, so it can't confirm it\. On this computer, run rlxd gate approve req-\d+ in a terminal and enter the code Second copy shows\.$/,
+  );
+  await expect(card.getByRole("button", { name: /^(Approve|Deny)$/ })).toHaveCount(0);
+  await expect(page.getByText(/That answer wasn't taken/)).toHaveCount(0);
+  await expect(card).not.toContainText(/denied/i);
+  // Nothing was paired; the request stays open for the terminal.
+  expect(await deviceLines(page)).toEqual(["Work laptop · unsigned (weaker)", "Desk PC · signed"]);
+  await nav(page).getByRole("button", { name: /^Pending on you/ }).click();
+  await expect(card).toBeVisible();
+  // At 480 px the line wraps inside its card.
+  await page.setViewportSize({ width: 480, height: 800 });
+  await expectNoOverflow(card);
+  await expectNoOverflow(card.getByTestId("pairing-self-confirm"));
+  await page.setViewportSize({ width: 1280, height: 800 });
+  // The user enters the code at `rlxd gate approve`: it pairs.
+  await pendingMenu(page, "Approve pairing with rlxd gate approve and its code (demo)");
+  await expect.poll(() => deviceLines(page)).toEqual(["Work laptop · unsigned (weaker)", "Desk PC · signed", "Second copy · unsigned (weaker)"]);
 });

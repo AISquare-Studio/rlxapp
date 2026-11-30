@@ -103,16 +103,22 @@ export interface ConfirmWay {
 }
 
 /**
- * The ways to confirm a waiting request, as rlxd lists them (`confirm`): a paired device, and
- * the host's CLI with the request's code. The app shows them as text: none is a control in the
- * app. Its only button copies the command, never the code: the user types the code.
+ * The ways to confirm a waiting request, as rlxd lists them (`confirm`): the host's CLI with the
+ * request's code, and a paired device. The app shows them as text: none is a control in the app.
+ * Its only button copies the command, never the code: the user types the code.
+ *
+ * The host's CLI comes first and says "on this computer": on one host, a device pinned to the
+ * same code can't confirm the request (rlx #713, `self_confirm`), so with a single computer the
+ * terminal is the way. A paired device is the way from another computer.
  */
 export function confirmWays(request: GatePending): ConfirmWay[] {
-  return request.confirm.map((way) =>
-    way === "device"
-      ? { id: "device", text: "On a device that's already paired, in Pending on you" }
-      : { id: "host", text: "In a terminal, run", command: `rlxd gate approve ${request.requestId}`, code: request.code },
+  const ways = request.confirm.map(
+    (way): ConfirmWay =>
+      way === "device"
+        ? { id: "device", text: "From another computer: on a paired device, in Pending on you" }
+        : { id: "host", text: "On this computer: in a terminal, run", command: `rlxd gate approve ${request.requestId}`, code: request.code },
   );
+  return ways.sort((a, b) => (a.id === b.id ? 0 : a.id === "host" ? -1 : 1));
 }
 
 /** This device may act (send, approve, answer) only once paired. Not read yet fails closed. */
@@ -146,6 +152,8 @@ export interface PairingView {
 const READ_ONLY = "Read-only here until then: nothing is sent.";
 const UPDATED = "rlx was updated · confirm it's still you";
 const VOUCH = "An app can't vouch for itself, so rlx asks you somewhere it already trusts.";
+/** rlx #713: why the terminal is the way on a single computer. */
+const ONE_COMPUTER = "On a single computer that's the terminal: another copy of rlx there runs the same code, so it can't confirm this one either.";
 const AGAIN = "Asking again starts a new request with a new code. You confirm it outside this app.";
 
 const FAILED: Record<PairFailure, { title: string; line: string }> = {
@@ -170,8 +178,8 @@ export function pairingView(pairing: Pairing): PairingView {
         ways: confirmWays(request),
         ask: false,
         why: request.rePair
-          ? `rlx pins this exact app while it's unsigned (${pinText(request.pin)} now), and an update changes it. The old pairing alone doesn't carry over, so rlx asks you once more.`
-          : VOUCH,
+          ? `rlx pins this exact app while it's unsigned (${pinText(request.pin)} now), and an update changes it. The old pairing alone doesn't carry over, so rlx asks you once more. ${ONE_COMPUTER}`
+          : `${VOUCH} ${ONE_COMPUTER}`,
       };
     }
     case "app_changed":

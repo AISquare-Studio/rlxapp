@@ -204,6 +204,7 @@ export class FakeCore implements Core {
       gateDevices: [],
       pairing: null,
       devices: [],
+      selfConfirmRefused: [],
       service: null,
       accounts: { list: null, refreshing: false, connecting: null, waitingFor: [] },
       widgetPolicy: null,
@@ -1462,7 +1463,13 @@ export class FakeCore implements Core {
       // about this device (it isn't listed here anyway; rlxd answers it self_confirm).
       if (isOwnPairingRequest(item, pairingDevice(this.state.pairing))) return;
       if (answer.kind !== "choice" || (answer.label !== PAIR_APPROVE && answer.label !== PAIR_DENY)) return;
-      await this.engine.gate.pairAnswer(item.pairing.requestId, answer.label === PAIR_APPROVE).catch(() => null);
+      const { requestId } = item.pairing;
+      const result = await this.engine.gate.pairAnswer(requestId, answer.label === PAIR_APPROVE).catch(() => null);
+      // rlx #713: on one host, a device pinned to the asker's own code can't answer it. The card
+      // then says calmly that the host's CLI decides it; the request stays open for that.
+      if (result && "error" in result && result.error === "not_gate" && result.detail?.reason === "self_confirm" && !this.state.selfConfirmRefused.includes(requestId)) {
+        this.set({ selfConfirmRefused: [...this.state.selfConfirmRefused, requestId] });
+      }
       await Promise.all([this.readGate(), this.readPending()]);
       return;
     }

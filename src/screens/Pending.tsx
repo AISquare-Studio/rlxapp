@@ -69,6 +69,8 @@ export function Pending() {
         // They act on another device's request only, never this device's own: nothing in the
         // window confirms this device, even in the preview.
         { label: "A device asks to pair (demo)", onSelect: () => demo.requestPairingElsewhere() },
+        // rlx #713: a second copy of this build on this computer: this device can't confirm it.
+        { label: "A copy of rlx on this computer asks to pair (demo)", onSelect: () => demo.requestPairingElsewhere({ sameCode: true }) },
         ...PAIRING_DEMO.map(({ from, decision, label }) => ({
           label,
           onSelect: () =>
@@ -153,8 +155,13 @@ function useAnswer(item: PendingItem, onDone?: () => void) {
   return (answer: PendingAnswer) => {
     void core.answerPending(item.id, answer).then(() => {
       const after = core.snapshot().pending.find((i) => i.id === item.id);
-      // rlxd refused this device's answer to a pairing request (it lost the gate role meanwhile): say so, quietly.
-      if (item.pairing && answer.kind === "choice" && after?.status === "open") toast("That answer wasn't taken: this device can't decide pairings right now. Nothing was paired.", "info");
+      // rlxd refused this device's answer to a pairing request. Same code on one host
+      // (`self_confirm`): the card itself says the way, so no toast. Otherwise (it lost the gate
+      // role meanwhile): say so, quietly.
+      const sameCode = item.pairing && core.snapshot().selfConfirmRefused.includes(item.pairing.requestId);
+      if (item.pairing && answer.kind === "choice" && after?.status === "open") {
+        if (!sameCode) toast("That answer wasn't taken: this device can't decide pairings right now. Nothing was paired.", "info");
+      }
       else if (after?.status === "open" && after.note) toast(`Note passed to ${item.asker}. Nothing was sent.`, "info");
       else if (after && after.status !== "open" && after.status !== "assumed") toast(after.delivery ?? "Answered", "success");
       if (after?.status !== "open") onDone?.();
@@ -199,7 +206,16 @@ function PendingCard({ item, now, onAnswered }: { item: PendingItem; now: number
           <p className="muted">{requestWhy(item.pairing.device, item.pairing.pin)}</p>
         </details>
       ) : null}
-      <Answers item={item} primary={item.pairing ? PAIR_APPROVE : approval ? APPROVE_CHOICE : undefined} onAnswer={answer} disabled={readOnly} />
+      {item.pairing && state.selfConfirmRefused.includes(item.pairing.requestId) ? (
+        // rlx #713: on one host, a device pinned to the asker's own code can't answer it (the same
+        // build could be the asker itself). The request stays open for the host's CLI.
+        <p className="muted pending-card__self-confirm" data-testid="pairing-self-confirm">
+          This device runs the same rlx as {item.pairing.device}, so it can't confirm it. On this computer, run <code>rlxd gate approve {item.pairing.requestId}</code> in a
+          terminal and enter the code {item.pairing.device} shows.
+        </p>
+      ) : (
+        <Answers item={item} primary={item.pairing ? PAIR_APPROVE : approval ? APPROVE_CHOICE : undefined} onAnswer={answer} disabled={readOnly} />
+      )}
       {item.note ? <p className="muted pending-card__note">Your note: “{item.note}”. Nothing was sent.</p> : null}
     </li>
   );

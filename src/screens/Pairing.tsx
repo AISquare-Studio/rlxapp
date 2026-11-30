@@ -17,7 +17,8 @@ export function Pairing() {
   const view = pairing ? pairingView(pairing) : null;
   return (
     <div className="pairing" data-testid="pairing-view">
-      <CenterNav title={view?.title ?? "This device"} />
+      {/* The state must be read whole ("rlx was updated · confirm it's still you"): it wraps, never cut. */}
+      <CenterNav title={view?.title ?? "This device"} wrap />
       {pairing && view ? <PairingBody pairing={pairing} view={view} onAsk={() => void core.askToPair()} /> : <p className="muted empty-quiet">Checking this device…</p>}
     </div>
   );

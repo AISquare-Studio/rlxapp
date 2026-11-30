@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeEngine, type FakeEngineOptions } from "../engine/fake/FakeEngine.ts";
-import { HOST_TRIES, NEW_DEVICE, attemptCode, binaryPin } from "../engine/fake/gate.ts";
+import { HOST_TRIES, NEW_DEVICE, SAME_CODE_DEVICE, attemptCode, binaryPin } from "../engine/fake/gate.ts";
 import { OTHER_DEVICE, THIS_DEVICE } from "../engine/fake/pending.ts";
 import type { GatePending, GatePin } from "../engine/types.ts";
 import type { Settings } from "../state/model.ts";
@@ -86,10 +86,13 @@ describe("pairing's words and rules", () => {
   });
 
   it("lists rlxd's ways with the request's code and command, and no way in the app to confirm", () => {
+    // rlx #713: on one host a same-code device can't confirm, so the terminal comes first, "on this computer".
     expect(confirmWays(SAMPLE)).toEqual([
-      { id: "device", text: "On a device that's already paired, in Pending on you" },
-      { id: "host", text: "In a terminal, run", command: "rlxd gate approve req-1", code: "7KQ4-M2DX" },
+      { id: "host", text: "On this computer: in a terminal, run", command: "rlxd gate approve req-1", code: "7KQ4-M2DX" },
+      { id: "device", text: "From another computer: on a paired device, in Pending on you" },
     ]);
+    expect(pairingView({ state: "pending", request: SAMPLE }).why).toMatch(/On a single computer that's the terminal/);
+    expect(pairingView({ state: "pending", request: { ...SAMPLE, rePair: true } }).why).toMatch(/On a single computer that's the terminal/);
     const states: Pairing[] = [
       { state: "not_paired" },
       ...(["denied", "expired", "too_many_tries", "not_the_requester", "unpaired"] as const).map((reason) => ({ state: "not_paired" as const, reason })),
@@ -402,6 +405,42 @@ describe("FakeCore: unsigned pairing, confirmed only from outside the app", () =
     await core.answerPending(item.id, { kind: "choice", label: PAIR_APPROVE });
     await vi.waitFor(() => expect(core.snapshot().devices).toContainEqual(expect.objectContaining({ device: NEW_DEVICE, trust: "unsigned_user" })));
     expect(core.snapshot().gateDevices).toContain(NEW_DEVICE);
+  });
+
+  it("rlx #713 self_confirm: on one host, a device pinned to the same code can't answer the request; it stays open, and the terminal with the code pairs it", async () => {
+    const { engine, core } = make();
+    await vi.waitFor(() => expect(pairing(core)?.state).toBe("paired"));
+    // A second copy of this very build on this computer asks to pair: pinned to this device's code.
+    engine.requestPairingElsewhere({ sameCode: true });
+    await vi.waitFor(() => expect(core.snapshot().pending.some((i) => i.pairing?.device === SAME_CODE_DEVICE && i.status === "open")).toBe(true));
+    const item = core.snapshot().pending.find((i) => i.pairing?.device === SAME_CODE_DEVICE)!;
+    const requestId = item.pairing?.requestId ?? "";
+    expect(item.pairing?.pin).toEqual(binaryPin(1));
+    expect(core.snapshot().selfConfirmRefused).toEqual([]);
+
+    // Neither Approve nor Deny from this device is taken.
+    await expect(engine.gate.pairAnswer(requestId, true)).resolves.toEqual({ error: "not_gate", detail: { reason: "self_confirm" } });
+    await expect(engine.gate.pairAnswer(requestId, false)).resolves.toEqual({ error: "not_gate", detail: { reason: "self_confirm" } });
+    await core.answerPending(item.id, { kind: "choice", label: PAIR_APPROVE });
+    expect(core.snapshot().selfConfirmRefused).toEqual([requestId]);
+    // The request stays open for the host's CLI; nothing was paired, and nothing says "denied".
+    expect(core.snapshot().pending.find((i) => i.id === item.id)?.status).toBe("open");
+    expect(core.snapshot().devices.map((d) => d.device)).toEqual([ME, DESK]);
+    expect(core.snapshot().gateDevices).not.toContain(SAME_CODE_DEVICE);
+    await core.answerPending(item.id, { kind: "choice", label: PAIR_APPROVE });
+    expect(core.snapshot().selfConfirmRefused).toEqual([requestId]);
+
+    // A device on another computer (Desk PC, signed) still may; here the user at the host's CLI does, with the code.
+    expect(engine.enterPairingCode(attemptCode(1))).toEqual({ ok: true });
+    await vi.waitFor(() => expect(core.snapshot().devices).toContainEqual(expect.objectContaining({ device: SAME_CODE_DEVICE, trust: "unsigned_user" })));
+
+    // A request pinned to another code is this device's to answer, as before.
+    engine.requestPairingElsewhere();
+    await vi.waitFor(() => expect(core.snapshot().pending.some((i) => i.pairing?.device === NEW_DEVICE && i.status === "open")).toBe(true));
+    const other = core.snapshot().pending.find((i) => i.pairing?.device === NEW_DEVICE && i.status === "open")!;
+    await core.answerPending(other.id, { kind: "choice", label: PAIR_APPROVE });
+    await vi.waitFor(() => expect(core.snapshot().devices.map((d) => d.device)).toContain(NEW_DEVICE));
+    expect(core.snapshot().selfConfirmRefused).toEqual([requestId]);
   });
 
   it("a protected install (root- or admin-owned) pairs 'unsigned (protected install)' with no pin, and an update doesn't re-pair it", async () => {
