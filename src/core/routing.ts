@@ -10,6 +10,7 @@
  */
 import { findConnector, route, type ConnectorPreference, type ConnectorPreferences } from "./accounts.ts";
 import { connectorLabel, type ConnectorId } from "./connectors.ts";
+import type { SendAccountRef } from "./pending.ts";
 import { AUTO_ACCOUNT, type ClaudeAccount, type RoutingChange, type RoutingValue, type SettingsActor, type SpacePreference } from "../engine/types.ts";
 
 /** The manager agent's verb (`rlx accounts prefer`) names this client. // align to rlxd settings events */
@@ -127,8 +128,40 @@ export function sendAccount(accounts: ClaudeAccount[] | null, connector: Connect
   return identity ? { account: chosen, identity } : { account: chosen };
 }
 
+/** The account a send goes out on, as a decision records it: the slot, and the identity when known. */
+export function accountRef(sent: SendAccount): SendAccountRef {
+  return sent.identity ? { account: sent.account.id, identity: sent.identity } : { account: sent.account.id };
+}
+
+/** What a sent item's record says it went out on: "From slot 2 · Slack (Team workspace)". */
+export function sentFromLine(from: { name: string; identity?: string }, connector: ConnectorId): string {
+  return `From ${from.name} · ${connectorLabel(connector)}${from.identity ? ` (${from.identity})` : ""}`;
+}
+
 /** A send card's account line: "From slot 2 · Slack (Team workspace)", or that it can't say yet. */
 export function sendAccountLine(sent: SendAccount | null, connector: ConnectorId): string {
   if (!sent) return "Account unknown · it can be approved once rlx can say which account sends it";
-  return `From ${sent.account.name} · ${connectorLabel(connector)}${sent.identity ? ` (${sent.identity})` : ""}`;
+  return sentFromLine({ name: sent.account.name, ...(sent.identity ? { identity: sent.identity } : {}) }, connector);
+}
+
+/** The newest change to `routing.spaces`, when someone other than this app made it: one quiet line, with Undo. */
+export function externalSpacesChange(changes: RoutingChange[], self: SettingsActor | null): RoutingChange | undefined {
+  const latest = changes.find((change) => change.key === "routing.spaces" && touched(change).length > 0);
+  return latest && !isOwnChange(latest.by, self) ? latest : undefined;
+}
+
+/** "Space acme changed by your manager agent", "Spaces acme, beta changed on Desk PC". */
+export function spacesChangedBy(change: RoutingChange, self: SettingsActor | null): string {
+  const spaces = touched(change);
+  const by = changedBy(change.by, self);
+  return `${spaces.length === 1 ? "Space" : "Spaces"} ${spaces.join(", ")} ${by.charAt(0).toLowerCase()}${by.slice(1)}`;
+}
+
+/**
+ * The newer changes to the same entries as `change` (the history is newest first): a revert of
+ * `change` would put its entries back over them, so the history asks first.
+ */
+export function changedSince(changes: RoutingChange[], change: RoutingChange): RoutingChange[] {
+  const mine = new Set(touched(change));
+  return changes.filter((other) => other.key === change.key && other.version > change.version && touched(other).some((id) => mine.has(id)));
 }

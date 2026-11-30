@@ -345,7 +345,13 @@ for (const theme of ["dark", "light"] as const) {
     await page.waitForTimeout(300);
     await slack.screenshot({ path: `docs/gallery/${label}-71-slack-changed-by.png` });
 
+    // A space's account, changed by the manager agent: the same one quiet line.
     await menu("The manager agent sets space acme's account (demo)");
+    await picker.getByTestId("routing-spaces-changed").waitFor();
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(300);
+    await slack.screenshot({ path: `docs/gallery/${label}-74-slack-space-changed-by.png` });
+
     await menu("Routing history");
     await page.getByRole("dialog", { name: "Routing history" }).getByTestId("routing-history-entry").nth(1).waitFor();
     await page.waitForTimeout(300);
@@ -359,6 +365,64 @@ for (const theme of ["dark", "light"] as const) {
     await page.mouse.move(0, 0);
     await page.waitForTimeout(300);
     await shot(page, `${label}-73-pending-send-account`);
+  });
+
+  test(`a send's account changed during Auto's hold in ${label}`, async ({ page }) => {
+    test.setTimeout(90_000);
+    await openShell(page, { theme });
+    const nav = page.getByRole("navigation", { name: "Navigation" });
+    await nav.getByRole("button", { name: "Settings" }).click();
+    await page.getByRole("group", { name: "Gmail" }).getByRole("radio", { name: "Auto" }).click();
+    await page.getByLabel("Type AUTO to confirm").fill("AUTO");
+    await page.getByRole("button", { name: "Turn on Auto" }).click();
+    await page.getByRole("button", { name: "Manager, setup assistant" }).click();
+    await page.getByLabel("Message Manager").fill("Every weekday at 9 give me a start of day briefing");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await page.getByTestId("proposal-card").getByRole("button", { name: "Confirm" }).click();
+    await page.getByRole("button", { name: "Dashboard" }).click();
+    await page.getByRole("region", { name: "Start of day" }).getByRole("button", { name: /Simulate 9:00/ }).click();
+    await page.getByRole("alert", { name: "Notification: Start of day" }).getByRole("button", { name: "Open" }).click();
+    const draft = page.getByTestId("messages").getByTestId("email-draft-card").first();
+    await draft.getByRole("button", { name: /Send/ }).click();
+    // During the hold, the manager agent routes Gmail to another account: nothing is sent.
+    await nav.getByRole("button", { name: /^Pending on you/ }).click();
+    await page.getByRole("button", { name: "More actions for Pending on you" }).click();
+    await page.getByRole("menuitem", { name: "The manager agent changes a held send's account (demo)" }).click();
+    const card = page.getByTestId("pending-card").filter({ has: page.getByTestId("pending-stale").filter({ hasText: "The account changed" }) });
+    await card.waitFor({ timeout: 20_000 });
+    await page.locator(".toast").first().waitFor({ state: "detached", timeout: 6000 }).catch(() => {});
+    await card.scrollIntoViewIfNeeded();
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(300);
+    await shot(page, `${label}-75-pending-account-changed`);
+
+    await page.getByRole("list", { name: "Agent channels" }).getByRole("button", { name: /^Start of day/ }).click();
+    await draft.getByTestId("draft-account-changed").waitFor();
+    await draft.scrollIntoViewIfNeeded();
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(300);
+    await shot(page, `${label}-76-chat-account-changed`);
+  });
+
+  test(`the routing history asks before an older revert in ${label}`, async ({ page }) => {
+    await openShell(page, { theme });
+    const slack = page.getByRole("region", { name: "Slack digest" });
+    await slack.getByText(/Priya Shah/).first().waitFor();
+    await slack.getByRole("button", { name: "Slack digest settings" }).click();
+    const picker = slack.getByRole("group", { name: "Using account" });
+    const menu = async (item: string) => {
+      await picker.getByRole("button", { name: "More for Using account" }).click();
+      await page.getByRole("menuitem", { name: item }).click();
+    };
+    await menu("The manager agent changes Slack's account (demo)");
+    await menu("Desk PC changes Slack's account (demo)");
+    await menu("Routing history");
+    const older = page.getByRole("dialog", { name: "Routing history" }).getByTestId("routing-history-entry").nth(1);
+    await older.getByRole("button", { name: /^Revert: Slack/ }).click();
+    await older.getByTestId("routing-history-ask").waitFor();
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(300);
+    await shot(page, `${label}-77-routing-history-ask`);
   });
 
   test(`Using account in ${label}`, async ({ page }) => {

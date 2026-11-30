@@ -6,7 +6,7 @@
  * (./fake/), which implements the same shapes with scripted, mock data.
  */
 import type { ConnectorPreference } from "../core/accounts.ts";
-import type { CarryFailure, CarryRule, NewPendingItem, PendingAnswer, PendingCall, PendingItem } from "../core/pending.ts";
+import type { CarryClaim, CarryFailure, NewPendingItem, PendingAnswer, PendingCall, PendingItem } from "../core/pending.ts";
 
 export type RunId = string;
 
@@ -291,14 +291,22 @@ export interface PendingApi {
    *
    * Once claimed, an answer or a Discard from any surface gets `already_carried`: a send that
    * went can't be recalled, and is never recorded as "nothing was sent".
+   *
+   * The claim names the account the send goes out on (`account`, null when the app can't name
+   * one), and the host records it. A person's approval is claimed only on the account its Approve
+   * named: otherwise (`account_unknown`, `account_changed`) nothing is claimed, the item comes
+   * back open (`reopened`), and the person confirms it again on the account its card names now.
+   * // align to rlx #691 6.3
    */
-  carry(id: string, auto?: { rule: CarryRule }): Promise<PendingCall>;
+  carry(id: string, claim?: CarryClaim): Promise<PendingCall>;
   /**
    * `pending.carry {id, failed}` (provisional; align to rlx #691 6.3's outcome report, where a
    * failed delivery reopens the item): this device claimed the send, and its sink refused before
    * anything went (an unpair or an update landed mid-claim). The host clears the claim, records
    * "Not sent: this device isn't confirmed", and reopens the item for a fresh confirm
    * (`reopened {reason: "not_sent"}`), so the next Send isn't lost to this device's own claim.
+   * The same for a sink that found the account unknown, or not the one the decision named, by
+   * then (`reopened {reason: "account_unknown" | "account_changed"}`).
    * Only the device that holds the claim may report it (`already_carried` otherwise).
    */
   carryFailed(id: string, failure: CarryFailure): Promise<PendingCall>;

@@ -4,6 +4,7 @@
  * About box.
  */
 import type { ConnectorPreferences } from "../core/accounts.ts";
+import type { AccountRefusal, SendAccountRef } from "../core/pending.ts";
 import type { CoreSnapshot } from "../core/types.ts";
 import { GMAIL, LINEAR, SLACK, type ConnectorId } from "../core/connectors.ts";
 import { OPEN_PRS_SPEC } from "../core/widgetExamples.ts";
@@ -115,6 +116,16 @@ export interface Draft {
   body: string;
   createdAt: number;
   context: string;
+  /**
+   * The account its card named when Send was pressed under a rule (Auto's hold, a standing
+   * approval): the gate sends it on that account, or not at all.
+   */
+  sendsOn?: SendAccountRef;
+  /**
+   * Its rule didn't send it, because of its account: rlx couldn't name one at the end of the hold,
+   * or routing moved it to another meanwhile. It waits for the person's Send now.
+   */
+  notSent?: AccountRefusal;
 }
 
 export interface StandingApproval {
@@ -138,6 +149,8 @@ export interface ActivityItem {
   body: string;
   signOff: string;
   approvedBy: "owner" | "standing approval" | "auto";
+  /** The account it went out on: the slot, its name then, and the connector's identity there. */
+  from?: { account: string; name: string; identity?: string };
 }
 
 /** A link back to the message an item came from. */

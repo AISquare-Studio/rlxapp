@@ -359,11 +359,12 @@ export function autoLine(r: Route, connectors: ConnectorId[], preferences: Conne
 }
 
 /**
- * The picker's line for a saved choice: the choice itself, as the owner made it ("Team workspace
+ * The picker's line for a saved choice: the choice itself, as it was made ("Team workspace
  * (slot 2)", as Auto's question offered it; a workspace alone; or an account alone), never what
  * that account signs in to now, and never where Auto sends the run (the Auto line says that).
+ * `chooser` is who made it (routingWho of its newest change): "you" unless another surface did.
  */
-export function savedLine(connector: ConnectorId, preference: ConnectorPreference, accounts: ClaudeAccount[] | null): string {
+export function savedLine(connector: ConnectorId, preference: ConnectorPreference, accounts: ClaudeAccount[] | null, chooser = "you"): string {
   const name = preference.account === undefined ? undefined : accounts?.find((a) => a.id === preference.account)?.name;
   const what =
     preference.identity === undefined
@@ -371,7 +372,10 @@ export function savedLine(connector: ConnectorId, preference: ConnectorPreferenc
       : name
         ? `${preference.identity} (${name})`
         : preference.identity;
-  return `For ${connectorLabel(connector)}, you chose ${what}.`;
+  // Who chose it, when that was this person here or their manager agent; another surface's choice
+  // reads plainly, and the "Changed by" line under it says who.
+  if (chooser === "you" || chooser === "your manager agent") return `For ${connectorLabel(connector)}, ${chooser} chose ${what}.`;
+  return `For ${connectorLabel(connector)}: ${what}.`;
 }
 
 /** What the "Using account" picker's Auto line says: where Auto sends it now. */

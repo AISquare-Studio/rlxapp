@@ -28,8 +28,35 @@ export type PendingKind =
 
 export type PendingStatus = "open" | "answered" | "assumed" | "dismissed";
 
-/** An answer: one of the item's suggested answers, or free text (always available). */
-export type PendingAnswer = { kind: "choice"; label: string } | { kind: "text"; text: string };
+/**
+ * An answer: one of the item's suggested answers, or free text (always available). An Approve of
+ * a send names the account its card showed (`account`): the host records it with the answer, and
+ * the send goes out on that account or not at all. // align to rlxd pending events
+ */
+export type PendingAnswer = { kind: "choice"; label: string; account?: SendAccountRef } | { kind: "text"; text: string };
+
+/**
+ * The account a send goes out on, as a card named it: the slot ("slot-2") and, when known, the
+ * connector's identity there ("Team workspace"). Recorded with the decision (an Approve's answer,
+ * the draft when Send is pressed under a rule, the claim) and checked again at the sink.
+ * // align to rlxd pending events
+ */
+export interface SendAccountRef {
+  account: string;
+  identity?: string;
+}
+
+/**
+ * Whether the account a send would go out on now is the one its decision named. The identity
+ * counts once the decision named one (a slot whose Slack moved to another workspace is another
+ * account to send on); a decision that named only the slot (a write rlx held) compares the slot.
+ */
+export function sameAccount(named: SendAccountRef, now: SendAccountRef): boolean {
+  return named.account === now.account && (named.identity === undefined || named.identity === now.identity);
+}
+
+/** Why a send didn't go out on the account its decision named: it can't be named now, or it's another one. */
+export type AccountRefusal = "account_unknown" | "account_changed";
 
 /** An approval item's two decisions. Only these choices act on the send; free text never does. */
 export const APPROVE_CHOICE = "Approve and send";
@@ -102,6 +129,14 @@ export type PendingRefusal =
    * it again in the app, from a paired app device.
    */
   | "stale_approval"
+  /**
+   * `pending.carry {id, account}` of a person's approval when the send wouldn't go out on the
+   * account the Approve named: the app can't name one now (`account_unknown`), or routing moved it
+   * to another (`account_changed`, the manager agent's change, say). Nothing is claimed or sent:
+   * the host reopens the item, and the person confirms it again, on the account its card names.
+   * Under a rule, the app checks it before it claims. // align to rlx #691 6.3
+   */
+  | AccountRefusal
   /** An answer that doesn't fit the item: a choice that isn't one of its suggestions, or empty text. */
   | "bad_answer"
   | "not_found";
@@ -115,18 +150,49 @@ export type PendingCall = { ok: true; item: PendingItem } | { ok: false; error: 
  */
 export type CarryRule = "auto" | "standing";
 
+/**
+ * What a claim says (`pending.carry {id, auto, rule, account}`): the rule it sends under, if any,
+ * and the account it goes out on (null: the app can't name one). The host records the account
+ * with the claim, and refuses a person's approval whose Approve named another. Without
+ * `account`, the host doesn't check it (an older client). // align to rlx #691 6.3
+ */
+export interface CarryClaim {
+  rule?: CarryRule;
+  account?: SendAccountRef | null;
+}
+
 /** Why the host reopened an approval item (`pending.reopened`). */
-export type ReopenReason = "stale_approval" | "not_sent";
+export type ReopenReason = "stale_approval" | "not_sent" | AccountRefusal;
 
 /**
  * Why a claimed send never went, as the claiming app reports it (`pending.carry {id, failed}`,
  * align to rlx #691 6.3's outcome report): the sink refused because this device wasn't confirmed
- * (an unpair or an update landed while the claim was in flight).
+ * (an unpair or an update landed while the claim was in flight), or because the account it would
+ * go out on couldn't be named, or wasn't the one its decision named, by then.
  */
-export type CarryFailure = "not_confirmed";
+export type CarryFailure = "not_confirmed" | AccountRefusal;
 
 /** The host's record of a claimed send that never went: never "Sent". */
 export const NOT_SENT_UNCONFIRMED = "Not sent: this device isn't confirmed";
+export const NOT_SENT_ACCOUNT_UNKNOWN = "Not sent: the account is unknown";
+export const NOT_SENT_ACCOUNT_CHANGED = "Not sent: the account changed since the approval";
+
+/** The host's record of a send that never went, by why. */
+export function notSentLine(failure: CarryFailure): string {
+  if (failure === "account_unknown") return NOT_SENT_ACCOUNT_UNKNOWN;
+  if (failure === "account_changed") return NOT_SENT_ACCOUNT_CHANGED;
+  return NOT_SENT_UNCONFIRMED;
+}
+
+/**
+ * The one quiet line on a send that didn't go out because of its account, until the person
+ * confirms it again (the card's account line names the account it goes out on now). `pressed`:
+ * the person pressed Send under a rule (Auto's hold), rather than approving it.
+ */
+export function accountRefusedLine(why: AccountRefusal, pressed = false): string {
+  if (why === "account_unknown") return "Not sent: the account was unknown · confirm to send now";
+  return `The account changed since you ${pressed ? "pressed Send" : "approved"} · confirm to send now`;
+}
 
 /** What the app says when a Discard comes after a rule's send: it can't recall it. */
 export function alreadySentLine(rule: CarryRule | undefined): string {
@@ -211,7 +277,9 @@ export interface PendingItem {
    * The device whose app claimed the send (`pending.carry`, rlx #691 6.3): it is sent once, by
    * that one device. `rule` is set when the gate sent it under Auto or a standing approval.
    */
-  carriedBy?: { device: string; at: number; rule?: CarryRule };
+  carriedBy?: { device: string; at: number; rule?: CarryRule; account?: SendAccountRef };
+  /** The account the Approve named (its card's line), recorded with the answer. // align to rlxd pending events */
+  answeredAccount?: SendAccountRef;
   /**
    * The gate decided it, not the person (`source_resolved {how: "gate_decided", origin:
    * "unknown"}`): a draft sent under its rule. Owner-only, so it stays open until the person
@@ -224,7 +292,7 @@ export interface PendingItem {
    * (`not_sent`: its sink refused, as this device wasn't confirmed). `previous` is the approval
    * it cleared, if any. Either way it waits for the person's fresh confirm.
    */
-  reopened?: { reason: ReopenReason; previous: { answeredAt?: number; answeredDevice?: PendingDevice; rule?: CarryRule } };
+  reopened?: { reason: ReopenReason; previous: { answeredAt?: number; answeredDevice?: PendingDevice; rule?: CarryRule; account?: SendAccountRef } };
   /**
    * Set by this app's core, never by the host: its gate's claim under `rule` came back
    * `stale_approval` (the draft waited more than 24 h), so it waits for the person's Send now.
@@ -275,6 +343,7 @@ export type NewPendingItem = Omit<
   | "answeredBy"
   | "answeredAt"
   | "answeredDevice"
+  | "answeredAccount"
   | "dismissedBy"
   | "carriedBy"
   | "sourceResolved"
@@ -382,8 +451,21 @@ export function staleLine(item: PendingItem, ago: (then: number) => string): str
   }
   // The device that claimed it reported its send never went (it wasn't confirmed then).
   if (item.reopened?.reason === "not_sent") return "Not sent: this device wasn't confirmed · confirm to send now";
+  // Not sent on another account than the Approve named, nor on one rlx can't name.
+  if (item.reopened?.reason === "account_unknown" || item.reopened?.reason === "account_changed") return accountRefusedLine(item.reopened.reason, item.reopened.previous.rule !== undefined);
   if (item.staleRule) return `Held over a day ${item.staleRule === "standing" ? "under your standing approval" : "under Auto"} · confirm to send now`;
   return null;
+}
+
+/**
+ * A send that didn't go out because of its account, in one quiet line, until the person confirms
+ * it again: the host reopened its approval (the claim's account wasn't the one the Approve named,
+ * or none could be named), or its rule found that at the end of Auto's hold (`draft.notSent`).
+ */
+export function accountNote(item: PendingItem | undefined, draft?: { notSent?: AccountRefusal }): string | null {
+  const reason = item?.kind === "approval" && item.status === "open" ? item.reopened?.reason : undefined;
+  if (item && (reason === "account_unknown" || reason === "account_changed")) return accountRefusedLine(reason, item.reopened?.previous.rule !== undefined);
+  return draft?.notSent ? accountRefusedLine(draft.notSent, true) : null;
 }
 
 /**

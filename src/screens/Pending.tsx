@@ -1,10 +1,12 @@
 import { useId, useRef, useState, type FormEvent } from "react";
+import { isConnected } from "../core/accounts.ts";
 import { connectorLabel } from "../core/connectors.ts";
 import { isReadOnly, isSameCodeRequest, requestWhy } from "../core/pairing.ts";
 import {
   APPROVE_CHOICE,
   DISCARD_CHOICE,
   PAIR_APPROVE,
+  accountNote,
   alreadySentLine,
   STALE_APPROVAL_MS,
   assumedItems,
@@ -21,6 +23,7 @@ import {
 import type { PairingDecider } from "../engine/demo.ts";
 import { SendAccountLine } from "../accounts/SendAccountLine.tsx";
 import { useSendAccount } from "../accounts/useSendAccount.ts";
+import { sendAccount } from "../core/routing.ts";
 import { useNow } from "../engine/hooks.ts";
 import { useApp } from "../state/context.ts";
 import { CenterNav } from "../ui/CenterNav.tsx";
@@ -71,6 +74,18 @@ export function Pending() {
           },
         },
         { label: "A new item arrives (demo)", onSelect: () => demo.addPendingItem() },
+        // The manager agent (`rlx accounts prefer`) moves the connector of a send on Auto's hold
+        // to another account: when the hold ends, nothing is sent, and the card asks again.
+        {
+          label: "The manager agent changes a held send's account (demo)",
+          onSelect: () => {
+            const held = state.drafts.find((d) => d.status === "held");
+            const on = sendAccount(state.accounts.list, held?.connector ?? "", state.settings.connectorAccounts, Date.now());
+            const other = held && on ? state.accounts.list?.find((a) => a.id !== on.account.id && isConnected(a, held.connector)) : undefined;
+            if (!held || !other) toast("No send is on hold on an account that could change.", "info");
+            else demo.changeRoutingElsewhere("manager", held.connector, other.id);
+          },
+        },
         // Another surface decides the oldest open approval. Only a paired app device's Approve
         // sends; the terminal's gets rlxd's not_gate, which the terminal shows, not the app.
         {
@@ -223,10 +238,12 @@ function PendingCard({ item, now, onAnswered }: { item: PendingItem; now: number
   const approval = item.kind === "approval";
   // Until this device is paired it answers nothing: the card shows, its answers wait.
   const readOnly = isReadOnly(state.pairing);
-  // An approval too old to send unseen: one quiet line, and Approve reads "Send now".
-  const stale = staleLine(item, (then) => ago(now, then));
+  // An approval too old to send unseen, or one that didn't go out because of its account (it
+  // changed since, or couldn't be named): one quiet line, and Approve reads "Send now".
+  const local = item.draftId ? state.drafts.find((d) => d.id === item.draftId) : undefined;
+  const stale = staleLine(item, (then) => ago(now, then)) ?? accountNote(item, local);
   // A draft another window holds: this one can't send it, so its Approve waits (it fails closed).
-  const away = approval && item.draftId !== undefined && !state.drafts.some((d) => d.id === item.draftId);
+  const away = approval && item.draftId !== undefined && !local;
   // A send names the account it goes out on; while that can't be said, Approve waits (it fails closed).
   const send = approval && item.draft && !item.pairing ? item.draft : undefined;
   const sent = useSendAccount(send?.connector, send?.account);

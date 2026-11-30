@@ -3,7 +3,8 @@ import { SignOff } from "../brand/SignOff.tsx";
 import { SendAccountLine } from "../accounts/SendAccountLine.tsx";
 import { connectorLabel } from "../core/connectors.ts";
 import { isReadOnly } from "../core/pairing.ts";
-import { sendAccount } from "../core/routing.ts";
+import { accountNote } from "../core/pending.ts";
+import { sendAccount, sentFromLine } from "../core/routing.ts";
 import { useNow } from "../engine/hooks.ts";
 import { useApp } from "../state/context.ts";
 import type { Draft, StandingApproval } from "../state/model.ts";
@@ -62,6 +63,8 @@ function Drafts() {
       {state.drafts.map((draft) => {
         // The account it goes out on, the one Auto routes it to; while that can't be named, it can't be approved.
         const sent = sendAccount(state.accounts.list, draft.connector, state.settings.connectorAccounts, now);
+        // It didn't go out because of its account: one quiet line, until Approve and send names the one above.
+        const note = accountNote(state.pending.find((i) => i.draftId === draft.id), draft);
         return (
         <li key={draft.id} className="card draft reveal-host">
           <div className="card__head">
@@ -73,6 +76,11 @@ function Drafts() {
           </div>
           {draft.subject ? <div className="draft__subject">{draft.subject}</div> : null}
           <SendAccountLine connector={draft.connector} sent={sent} />
+          {note ? (
+            <p className="muted send-account" data-testid="draft-account-changed">
+              {note}
+            </p>
+          ) : null}
           {draft.context ? (
             <details className="fold">
               <summary>Why this draft</summary>
@@ -241,8 +249,8 @@ function Activity() {
           <div className="card__head">
             <span className="badge badge--sent">Sent</span>
             <strong>To {item.destination}</strong>
-            <span className="muted">
-              · {connectorLabel(item.connector)} · approved by {item.approvedBy} · {time(item.at)}
+            <span className="muted" data-testid="activity-meta">
+              · {item.from ? sentFromLine(item.from, item.connector) : connectorLabel(item.connector)} · approved by {item.approvedBy} · {time(item.at)}
             </span>
           </div>
           {item.subject ? <div className="draft__subject">{item.subject}</div> : null}

@@ -260,7 +260,7 @@ export interface Core {
    * nothing is overwritten (`changed_again`) and the latest is read. `gone`: that change isn't in
    * the history any more. It never sends anything.
    */
-  revertRoutingChange(version: number): Promise<"reverted" | "changed_again" | "gone">;
+  revertRoutingChange(version: number): Promise<RevertResult>;
   /** The owner chose to wait for a limited account: its held work runs when the limit resets. */
   waitFor(account: string): Promise<void>;
 
@@ -302,3 +302,10 @@ export interface Core {
   /** The off switch: hides the badge, the section and the cards on every surface. A host setting. */
   setPendingEnabled(enabled: boolean): Promise<void>;
 }
+
+/**
+ * What a routing revert did: put back; not, because it changed again since this device read it
+ * (`conflict`: nothing was overwritten); not, because rlx couldn't be reached or didn't take it;
+ * or the change is no longer in the history.
+ */
+export type RevertResult = "reverted" | "changed_again" | "unreachable" | "refused" | "gone";

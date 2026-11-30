@@ -49,6 +49,7 @@ import { FakeGate, INSTALL_TRUST, binaryPin } from "./gate.ts";
 import { FakePending, OTHER_DEVICE, THIS_DEVICE, seedPending, type ELSEWHERE } from "./pending.ts";
 import { FakeRouting, ROUTING_ACTORS } from "./routing.ts";
 import type { ConnectorPreferences } from "../../core/accounts.ts";
+import { accountRef, sendAccount } from "../../core/routing.ts";
 import type { RoutingSet, SettingsActor } from "../types.ts";
 import { PIPELINE_NOTES, exampleFor, htmlFor, pinnedResult } from "./widgetData.ts";
 
@@ -172,6 +173,11 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls, Previe
         device: options.gateDevice ?? THIS_DEVICE,
         paired: () => this.gate.names(),
         pairingDecided: (item, approved) => this.gate.decided(item, approved),
+        // Another device's card names the account from the same host's accounts and routing.
+        nameAccount: (draft) => {
+          const named = sendAccount(this.claudeAccounts, draft.connector, this.routing.current("routing.connectors") as ConnectorPreferences, this.now(), draft.account);
+          return named ? accountRef(named) : null;
+        },
         resumeRun: (run, reply) => this.resume(run, reply),
         setMuted: async (muted) => {
           await this.updateHostSettings({ pendingMuted: muted });

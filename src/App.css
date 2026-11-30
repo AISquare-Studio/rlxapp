@@ -3998,6 +3998,18 @@ label.account-option,
   overflow-wrap: anywhere;
 }
 
+/* An older entry changed again since: it asks before putting itself back over that. */
+.routing-history__ask {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-2);
+  margin-top: var(--rlx-space-2);
+}
+
+.routing-history__ask .button-row {
+  margin: 0;
+}
+
 /* A send card's account: "From slot 2 · Slack (Team workspace)". */
 .send-account {
   margin: 0;
