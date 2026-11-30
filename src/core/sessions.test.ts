@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import srcTauriSession from "../../src-tauri/src/session.rs?raw";
+import { PREVIEW_POLICIES } from "../platform/previewPolicy.ts";
+import type { WidgetPolicy } from "../platform/widgetHost.ts";
 import { DEVICE_SESSIONS_KEY, DEVICE_STORAGE_KEY, DeviceStore, cleanSessions } from "./device.ts";
 import { FAKE_SSH_HOSTS, FakeSsh } from "./fake/FakeSsh.ts";
 import { fakeHosts } from "./fake/hosts.ts";
@@ -203,6 +205,20 @@ describe("sessions: host settings follow the session, device settings don't", ()
     await sessions.openLocal();
     expect(sessions.snapshot().current.services.engine).toBe(localServices.engine);
     expect(sessions.snapshot().current.services.core).not.toBe(localServices.core);
+  });
+
+  it("gives every host's core this device's widget policy: Custom HTML eligibility is the window's", async () => {
+    const device = new DeviceStore(localStorage);
+    const ssh = new FakeSsh({ stepMs: 0 });
+    const widgetPolicy = vi.fn<() => Promise<WidgetPolicy>>(() => Promise.resolve(PREVIEW_POLICIES.windows));
+    const sessions = new SessionController({ device, transport: ssh, open: fakeHosts({ storage: localStorage, device, ssh, store: () => new MemoryHostStore(), widgetPolicy }) });
+    const policyHere = () => vi.waitFor(() => expect(sessions.snapshot().current.services.core.snapshot().widgetPolicy).toEqual(PREVIEW_POLICIES.windows));
+
+    await policyHere();
+    await sessions.connect(target("devbox"));
+    expect(sessions.snapshot().current.key).toBe("ssh:sam@devbox:22");
+    await policyHere();
+    expect(widgetPolicy).toHaveBeenCalledTimes(2);
   });
 });
 

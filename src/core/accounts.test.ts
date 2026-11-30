@@ -93,7 +93,7 @@ describe("limits: nothing moves silently", () => {
     expect(r).toMatchObject({ kind: "limited", pinned: false, only: true, until: FIVE_PM, blocking: [SLACK] });
     expect(r.kind === "limited" && r.account.id).toBe("slot-1");
     expect(r.kind === "limited" && r.fixes[0]?.account.id).toBe("slot-2");
-    expect(holdReason(r)).toBe("Slack is only connected on slot 1, limited until 17:00");
+    expect(holdReason(r, NOW)).toBe("Slack is only connected on slot 1, limited until 17:00");
   });
 
   it("still routes Gmail around the limited account: other accounts have it connected", () => {
