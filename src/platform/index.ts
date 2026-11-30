@@ -25,6 +25,7 @@ import {
   nativeWidgetsShow,
 } from "../engine/adapter/native.ts";
 import { chromeFor, previewWindow, type WindowControls } from "./chrome.ts";
+import { PREVIEW_POLICIES, previewOs } from "./previewPolicy.ts";
 import { WidgetHost, parsePolicy, type WidgetPolicy } from "./widgetHost.ts";
 
 export type Runtime = "native" | "browser";
@@ -43,7 +44,8 @@ export interface AppInfo {
 export type PaintSource = "fcp" | "raf";
 
 /**
- * How an agent-made widget renders here:
+ * How a Custom HTML (agent-written) widget renders here. Declarative widgets never come here:
+ * they are escaped React in main.
  * - `srcdoc`: inline, in a sandboxed iframe (the browser preview only);
  * - `host`: in the `widgets` child webview, laid over its tile (architecture §5.3). The main
  *   window allows no frames (CSP frame-src 'none');
@@ -107,6 +109,7 @@ export const nativePlatform: Platform = {
   widgetPolicy: readNativePolicy,
   async widgetSource(id, version, html) {
     const policy = await readNativePolicy();
+    if (!policy.eligibility.eligible) return { off: `not available here: ${policy.eligibility.reason}` };
     if (!policy.agentWidgets.on) return { off: policy.agentWidgets.reason };
     if (!policy.widgetWebview) return { off: "this device has no widget webview yet" };
     await nativeWidgetHost.register(id, version, html);
@@ -136,8 +139,13 @@ export const nativePlatform: Platform = {
   },
 };
 
-/** The browser preview: no widget webview; agent-made widgets render inline, sandboxed. */
-const BROWSER_POLICY: WidgetPolicy = { widgetWebview: false, builtins: "main", agentWidgets: { on: true } };
+/**
+ * The browser preview: no widget webview; Custom HTML widgets render inline, sandboxed, where
+ * the previewed OS row is eligible (./previewPolicy.ts).
+ */
+function browserPolicy(): WidgetPolicy {
+  return PREVIEW_POLICIES[previewOs()];
+}
 
 export const browserPlatform: Platform = {
   runtime: "browser",
@@ -155,10 +163,11 @@ export const browserPlatform: Platform = {
     return Promise.resolve();
   },
   widgetPolicy() {
-    return Promise.resolve(BROWSER_POLICY);
+    return Promise.resolve(browserPolicy());
   },
   widgetSource(_id, _version, html) {
-    return Promise.resolve({ srcdoc: html });
+    const policy = browserPolicy();
+    return Promise.resolve(policy.eligibility.eligible ? { srcdoc: html } : { off: `not available here: ${policy.eligibility.reason}` });
   },
   setWidgetsCovered() {
     // The preview's widgets are main-window DOM, so an overlay already paints above them.

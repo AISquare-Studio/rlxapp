@@ -9,6 +9,8 @@ import { DEVICE_STORAGE_KEY, DeviceStore, LEGACY_SETTINGS_KEY, migrateLegacySett
 import { HOLD_MS } from "../gate.ts";
 import { MemoryHostStore, type HostStore } from "../host.ts";
 import { APPROVE_CHOICE, DISCARD_CHOICE, decidedLine, pendingUnread, type PendingDevice, type PendingItem } from "../pending.ts";
+import { EXAMPLE_SPECS, OPEN_PRS_SPEC } from "../widgetExamples.ts";
+import { usesAccount } from "../widgets.ts";
 import { FakeCore } from "./FakeCore.ts";
 import { FAKE_HOST_STORAGE_KEY, LocalHostStore, openFakeHost } from "./hostStore.ts";
 
@@ -588,21 +590,60 @@ describe("FakeCore accounts and their connectors (task #23)", () => {
     const { core, engine } = make({ agents });
     engine.setAccountScenario("limited");
     await vi.waitFor(() => expect(core.snapshot().accounts.list?.[0]?.limitedUntil).toBeDefined());
-    await expect(core.authorWidget("My open pull requests", { kind: "pinned", account: "slot-1" })).rejects.toThrow(/^slot 1 is usage-limited until (tomorrow )?17:00$/);
+    await expect(core.proposeWidget("My open pull requests", { kind: "pinned", account: "slot-1" })).rejects.toThrow(/^slot 1 is usage-limited until (tomorrow )?17:00$/);
     await core.sendMessage("gmail-agent", "Anything new?");
     expect(core.snapshot().messages.at(-1)?.text).toMatch(/^Can't reply now: slot 1 is usage-limited until (tomorrow )?17:00\. Nothing ran\.$/);
     expect((await engine.runs()).filter((r) => r.kind === "widget_author" || r.agentId === "gmail-agent")).toHaveLength(0);
     // On Auto, other accounts are open: both go ahead.
-    await core.authorWidget("My open pull requests", { kind: "auto" });
+    await core.proposeWidget("My open pull requests", { kind: "auto" });
     expect((await engine.runs()).filter((r) => r.kind === "widget_author")).toHaveLength(1);
   });
 
   it("makes the Ask flow's widget through the core, on the account it was asked from (F-b)", async () => {
     const { core, engine } = make();
-    const made = await core.authorWidget("My open pull requests", { kind: "pinned", account: "slot-2" });
-    expect(made.title).toBe("My open pull requests");
-    expect(made.html).toMatch(/<html|<div|<table/i);
+    await accountsRead(core);
+    const made = await core.proposeWidget("My open pull requests", { kind: "pinned", account: "slot-2" });
+    expect(made.spec.title).toBe("Open pull requests");
+    expect(made.sample).toMatchObject({ total: 4 });
     expect((await engine.runs()).find((r) => r.kind === "widget_author")?.account).toEqual({ kind: "pinned", account: "slot-2" });
+  });
+
+  it("runs a declarative widget on its own Using account, holds it where that account lacks the connector, and never holds an agent-output one", async () => {
+    const { core, engine } = make();
+    await accountsRead(core);
+    const prs = { id: "w-prs-test", type: "declarative" as const, spec: { ...OPEN_PRS_SPEC, account: { kind: "pinned" as const, account: "slot-1" } } };
+    await core.addWidget(prs);
+    // The spec's account becomes the widget's; the owner's choice then wins over the spec's.
+    expect(core.snapshot().settings.widgets.find((w) => w.id === prs.id)?.account).toEqual({ kind: "pinned", account: "slot-1" });
+    await core.setWidgetAccount(prs.id, { kind: "pinned", account: "slot-2" });
+    const pinned = core.snapshot().settings.widgets.find((w) => w.id === prs.id)!;
+    const off = core.watchWidget(pinned);
+    await vi.waitFor(() => expect(core.snapshot().widgetData[prs.id]?.status).toBe("ok"));
+    expect((await refreshes(engine)).map((r) => r.account)).toEqual([{ kind: "pinned", account: "slot-2" }]);
+    off();
+    // Slot 4 has no GitHub: held, and nothing runs.
+    const lost = { ...pinned, account: { kind: "pinned" as const, account: "slot-4" } };
+    const offLost = core.watchWidget(lost);
+    expect(core.snapshot().widgetData[prs.id]?.status).toBe("held");
+    expect(await refreshes(engine)).toHaveLength(1);
+    offLost();
+    // An agent-output widget reads that agent's latest run: no account, no hold, no picker.
+    const notes = EXAMPLE_SPECS.find((s) => s.source.kind === "agent")!;
+    const fromAgent = { id: "w-notes-test", type: "declarative" as const, spec: notes, account: { kind: "pinned" as const, account: "slot-4" } };
+    expect(usesAccount(fromAgent)).toBe(false);
+    const offNotes = core.watchWidget(fromAgent);
+    await vi.waitFor(() => expect(core.snapshot().widgetData[fromAgent.id]?.status).not.toBe("refreshing"));
+    expect(core.snapshot().widgetData[fromAgent.id]?.status).not.toBe("held");
+    offNotes();
+  });
+
+  it("previews a spec whose account can't run it with no run and no data: the Ask flow shows the notice", async () => {
+    const { core, engine } = make();
+    await accountsRead(core);
+    // Linear needs sign-in on every account.
+    const checklist = EXAMPLE_SPECS.find((s) => s.source.kind === "connector" && s.source.connector === LINEAR)!;
+    await expect(core.previewWidget(checklist)).resolves.toBeNull();
+    expect(await refreshes(engine)).toHaveLength(0);
   });
 
   it("checks every account again on Refresh, and saves an agent's account with its definition", async () => {

@@ -1,4 +1,5 @@
 import { test, type Page } from "@playwright/test";
+import { EXAMPLE_SPECS } from "../../src/core/widgetExamples.ts";
 import { openShell } from "./helpers.ts";
 
 // The PR's screenshot gallery: every screen in the rlx theme and in rlx light.
@@ -27,7 +28,7 @@ for (const theme of ["dark", "light"] as const) {
   test(`main screens in ${label}`, async ({ page }) => {
     await openShell(page, { theme, devMode: true });
     const nav = page.getByRole("navigation", { name: "Navigation" });
-    await page.locator('iframe[title="Open pull requests"]').waitFor();
+    await page.getByRole("region", { name: "Open pull requests" }).getByTestId("declarative-body").waitFor();
     await page.waitForTimeout(800);
     await shot(page, `${label}-05-home`);
     await nav.getByRole("button", { name: "Agents", exact: true }).click();
@@ -116,10 +117,77 @@ for (const theme of ["dark", "light"] as const) {
 
     await nav.getByRole("button", { name: "Dashboard" }).click();
     const tile = page.getByRole("region", { name: "Open pull requests" });
-    await page.frameLocator('iframe[title="Open pull requests"]').locator(".row").first().waitFor();
+    await tile.getByText("Pricing page: annual toggle").waitFor();
     await page.waitForTimeout(300);
-    // The tile itself (an element shot scrolls it into view): the frame must show the theme through it.
+    // The tile itself (an element shot scrolls it into view): now drawn by rlx, no frame.
     await tile.screenshot({ path: `docs/gallery/${label}-28-agent-widget-tile.png` });
+  });
+
+  test(`declarative widgets, the Ask flow and Settings › Widgets in ${label}`, async ({ page }) => {
+    const widgets = EXAMPLE_SPECS.filter((s) => s.source.kind === "connector").map((spec) => ({ id: `w-${spec.id}`, type: "declarative", spec }));
+    await openShell(page, { theme, widgets, os: "macos" });
+    // Before Linear is signed in, a preview that reads it waits: its notice has the one primary action.
+    await page.getByRole("button", { name: "Add widget" }).click();
+    await page.getByRole("dialog", { name: "Add a widget" }).getByRole("button", { name: /^Ask Nova/ }).click();
+    const asking = page.getByRole("dialog", { name: "Ask Nova to make a widget" });
+    await asking.getByRole("textbox").fill("Today's checklist from Linear");
+    await asking.getByRole("button", { name: "Make it" }).click();
+    await asking.getByTestId("account-notice").waitFor();
+    await page.waitForTimeout(300);
+    await shot(page, `${label}-59-ask-widget-held`);
+    await asking.getByRole("button", { name: "Close" }).click();
+    // Linear needs sign-in on every mock account (task #23): sign it in, so every layout draws.
+    await page.getByRole("button", { name: /^Connect Linear on slot/ }).first().click();
+    // The pointer leaves the tiles, so no tile's tools show.
+    await page.mouse.move(0, 0);
+    for (const spec of EXAMPLE_SPECS.filter((s) => s.source.kind === "connector")) {
+      const tile = page.getByRole("region", { name: spec.title });
+      await tile.getByTestId("declarative-body").waitFor();
+      await page.waitForTimeout(150);
+      await tile.screenshot({ path: `docs/gallery/${label}-decl-${spec.layout.kind}${spec.layout.kind === "chart" ? `-${spec.layout.chart}` : ""}.png` });
+    }
+    await page.getByRole("main").evaluate((el) => el.scrollTo(0, 0));
+    await page.waitForTimeout(300);
+    await shot(page, `${label}-53-home-declarative-widgets`);
+
+    await page.getByRole("button", { name: "Add widget" }).click();
+    await page.getByRole("dialog", { name: "Add a widget" }).getByRole("button", { name: /^Ask Nova/ }).click();
+    const dialog = page.getByRole("dialog", { name: "Ask Nova to make a widget" });
+    await dialog.getByRole("textbox").fill("Today's checklist from Linear");
+    await dialog.getByRole("button", { name: "Make it" }).click();
+    await dialog.getByTestId("widget-preview").waitFor();
+    await page.waitForTimeout(300);
+    await shot(page, `${label}-54-ask-widget-preview`);
+    await dialog.getByRole("button", { name: "Edit" }).click();
+    await page.waitForTimeout(300);
+    await shot(page, `${label}-55-ask-widget-edit`);
+    await dialog.getByRole("button", { name: "Close" }).click();
+
+    const nav = page.getByRole("navigation", { name: "Navigation" });
+    await nav.getByRole("button", { name: "Settings" }).click();
+    await page.locator("#widgets").scrollIntoViewIfNeeded();
+    await page.getByTestId("custom-html-why").locator("summary").click();
+    await page.waitForTimeout(300);
+    await shot(page, `${label}-56-settings-widgets-macos`);
+  });
+
+  test(`Custom HTML widgets on Windows and the macOS warning in ${label}`, async ({ page }) => {
+    await openShell(page, { theme, os: "windows" });
+    const nav = page.getByRole("navigation", { name: "Navigation" });
+    await nav.getByRole("button", { name: "Settings" }).click();
+    await page.locator("#widgets").scrollIntoViewIfNeeded();
+    await page.getByRole("switch", { name: "Custom HTML widgets (advanced)" }).check();
+    await page.getByTestId("custom-html-explainer").waitFor();
+    await page.waitForTimeout(300);
+    await shot(page, `${label}-57-settings-widgets-windows-on`);
+
+    await openShell(page, { theme, os: "macos-local" });
+    await nav.getByRole("button", { name: "Settings" }).click();
+    await page.locator("#widgets").scrollIntoViewIfNeeded();
+    await page.getByRole("switch", { name: "Custom HTML widgets (advanced)" }).click();
+    await page.getByRole("dialog", { name: "Turn on Custom HTML widgets?" }).waitFor();
+    await page.waitForTimeout(300);
+    await shot(page, `${label}-58-settings-widgets-macos-warning`);
   });
 
   test(`Slack digest tile in ${label}`, async ({ page }) => {
@@ -296,11 +364,23 @@ for (const theme of ["dark", "light"] as const) {
     await shot(page, `${label}-29-settings-service-developer-off`);
   });
 
+  test(`a long tile title in ${label}`, async ({ page }) => {
+    // One line at rest; in full while the header is focused (or hovered), the tools over its end.
+    const long = "Open pull requests waiting on my review in web, api, mobile, docs and infra repo";
+    const specs = [EXAMPLE_SPECS[0]!, EXAMPLE_SPECS.find((s) => s.id === "signups-this-week")!, { ...EXAMPLE_SPECS[0]!, id: "long-prs", title: long }];
+    await openShell(page, { theme, widgets: specs.map((spec) => ({ id: `w-${spec.id}`, type: "declarative", spec })) });
+    const tile = page.getByRole("region", { name: long, exact: true });
+    await tile.getByTestId("declarative-body").waitFor();
+    await tile.getByRole("button", { name: `${long} settings` }).focus();
+    await page.waitForTimeout(400);
+    await shot(page, `${label}-60-tile-title-focus`);
+  });
+
   // Task #21: the window chrome per OS, "+ New session", and every step of an SSH session.
   test(`window chrome in ${label}`, async ({ page }) => {
     for (const [os, n] of [["windows", 32], ["linux", 33], ["macos", 34]] as const) {
       await openShell(page, { theme, chrome: os });
-      await page.locator('iframe[title="Open pull requests"]').waitFor();
+      await page.getByRole("region", { name: "Open pull requests" }).getByTestId("declarative-body").waitFor();
       await page.waitForTimeout(600);
       await shot(page, `${label}-${n}-chrome-${os}`);
     }

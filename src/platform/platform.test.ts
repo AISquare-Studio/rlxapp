@@ -1,6 +1,7 @@
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it } from "vitest";
 import { browserPlatform, detectPlatform, nativePlatform } from "./index.ts";
+import { PREVIEW_POLICIES } from "./previewPolicy.ts";
 
 // The Tauri runtime sets `globalThis.isTauri`; mockIPC only fakes the IPC bridge.
 function enterTauri() {
@@ -75,13 +76,22 @@ describe("nativePlatform", () => {
 });
 
 describe("widgetSource", () => {
-  it("keeps agent-made widgets off in the app while the host's policy says so, and registers nothing", async () => {
+  const MACOS_REASON = "WebKit resolves dns-prefetch names outside the deny-all proxy (measured on macOS 26.7), so macOS gets declarative widgets only";
+
+  it("reads the core's eligibility and residual, keeps Custom HTML widgets off where it says so, and registers nothing", async () => {
     enterTauri();
     const calls: string[] = [];
     mockIPC((cmd) => {
       calls.push(cmd);
       if (cmd === "widgets_policy") {
-        return { widgetWebview: true, builtins: "widgets", agentWidgets: "off: off on macOS until the isolation probe passes there" };
+        // src-tauri/src/widget_host/mod.rs PolicyInfo on macOS.
+        return {
+          widgetWebview: true,
+          builtins: "widgets",
+          agentWidgets: "off: off on macOS until the isolation probe passes there",
+          agentWidgetsEligibility: `ineligible: ${MACOS_REASON}`,
+          residual: "dns-prefetch-leak",
+        };
       }
       throw new Error(`unexpected command ${cmd}`);
     });
@@ -89,15 +99,26 @@ describe("widgetSource", () => {
       widgetWebview: true,
       builtins: "widgets",
       agentWidgets: { on: false, reason: "off on macOS until the isolation probe passes there" },
+      eligibility: { eligible: false, reason: MACOS_REASON },
+      residual: "dns-prefetch-leak",
     });
-    await expect(nativePlatform.widgetSource("w", 1, "<p>hi</p>")).resolves.toEqual({
-      off: "off on macOS until the isolation probe passes there",
-    });
+    await expect(nativePlatform.widgetSource("w", 1, "<p>hi</p>")).resolves.toEqual({ off: `not available here: ${MACOS_REASON}` });
     expect(calls).toEqual(["widgets_policy"]);
   });
 
-  it("renders them inline in the browser preview, which has no widget webview", async () => {
-    await expect(browserPlatform.widgetSource("w", 1, "<p>hi</p>")).resolves.toEqual({ srcdoc: "<p>hi</p>" });
-    await expect(browserPlatform.widgetPolicy()).resolves.toEqual({ widgetWebview: false, builtins: "main", agentWidgets: { on: true } });
+  it("previews one OS row of the core's matrix in the browser: inline where it is eligible, off where it isn't", async () => {
+    const seed = globalThis as { rlxPreviewOs?: string };
+    try {
+      seed.rlxPreviewOs = "windows";
+      await expect(browserPlatform.widgetPolicy()).resolves.toEqual(PREVIEW_POLICIES.windows);
+      await expect(browserPlatform.widgetSource("w", 1, "<p>hi</p>")).resolves.toEqual({ srcdoc: "<p>hi</p>" });
+      seed.rlxPreviewOs = "macos";
+      await expect(browserPlatform.widgetPolicy()).resolves.toMatchObject({ eligibility: { eligible: false, reason: MACOS_REASON }, residual: "dns-prefetch-leak" });
+      await expect(browserPlatform.widgetSource("w", 1, "<p>hi</p>")).resolves.toEqual({ off: `not available here: ${MACOS_REASON}` });
+      seed.rlxPreviewOs = "linux";
+      await expect(browserPlatform.widgetSource("w", 1, "<p>hi</p>")).resolves.toMatchObject({ off: expect.stringContaining("Linux proxy is unmeasured") });
+    } finally {
+      delete seed.rlxPreviewOs;
+    }
   });
 });

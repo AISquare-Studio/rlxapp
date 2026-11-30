@@ -6,6 +6,8 @@
 import type { ConnectorPreferences } from "../core/accounts.ts";
 import type { CoreSnapshot } from "../core/types.ts";
 import { GMAIL, LINEAR, SLACK, type ConnectorId } from "../core/connectors.ts";
+import { OPEN_PRS_SPEC } from "../core/widgetExamples.ts";
+import type { WidgetSpec } from "../core/widgetSpec.ts";
 import type { AccountChoice } from "../engine/types.ts";
 import type { ThemeFamily } from "../theme/themes.ts";
 import type { AgentMode, AgentOutput, Schedule } from "./agents.ts";
@@ -22,7 +24,7 @@ export type Screen =
   | { name: "settings"; section?: "send-safety" | "appearance" | "agent" | "device" | "developer" | "about" }
   /** "Pending on you": everything that waits on the owner, in one list. */
   | { name: "pending" }
-  | { name: "settings"; section?: "send-safety" | "appearance" | "agent" | "developer" | "about" }
+  | { name: "settings"; section?: "send-safety" | "appearance" | "agent" | "widgets" | "developer" | "about" }
   | { name: "runs"; runId?: string }
   | { name: "fleet" }
   | { name: "board" }
@@ -35,12 +37,18 @@ export type Density = "compact" | "default" | "spacious";
 export type ThemeMode = "dark" | "light" | "system";
 export type Accent = { kind: "theme" } | { kind: "preset"; id: string } | { kind: "custom"; hex: string };
 
-export type WidgetType = "slack" | "gmail" | "clock" | "timer" | "pomodoro" | "generic" | "agent" | "ask";
+/**
+ * "declarative" is an agent-made widget rlx draws from a spec (the default); "agent" is a Custom
+ * HTML widget, agent-written HTML that runs only where Custom HTML widgets are on (opt-in).
+ */
+export type WidgetType = "slack" | "gmail" | "clock" | "timer" | "pomodoro" | "generic" | "declarative" | "agent" | "ask";
 
 export interface WidgetInstance {
   id: string;
   type: WidgetType;
-  /** For "agent": the manifest title and the HTML an agent made. */
+  /** For "declarative": the spec rlx draws it from. The core validates it before it is added. */
+  spec?: WidgetSpec;
+  /** For "agent" (Custom HTML): its title and the HTML an agent wrote. */
   title?: string;
   html?: string;
   /** For "generic": the connector it reads. */
@@ -189,12 +197,14 @@ export interface Message {
   streaming?: boolean;
 }
 
-/** A mock system notification, as a loud run would fire. */
+/** A mock system notification, as a loud run (or a loud widget, or a timer) would fire. */
 export interface Notice {
   id: string;
   title: string;
   body: string;
-  channel: string;
+  /** Open goes to this channel, or to Home for a widget's notice. */
+  channel?: string;
+  widgetId?: string;
 }
 
 export interface Toast {
@@ -224,7 +234,7 @@ export const DEFAULT_WIDGETS: WidgetInstance[] = [
   { id: "w-pomodoro", type: "pomodoro" },
   { id: "w-timer", type: "timer" },
   { id: "w-linear", type: "generic", connector: LINEAR },
-  { id: "w-prs", type: "agent", title: "Open pull requests" },
+  { id: "w-prs", type: "declarative", spec: OPEN_PRS_SPEC },
   { id: "w-ask", type: "ask" },
 ];
 

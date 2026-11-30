@@ -2,9 +2,11 @@
 import {
   CHROME_DEVTOOLS,
   CLAUDE_DOCS,
+  GITHUB,
   GMAIL as GMAIL_ID,
   GOOGLE_CALENDAR,
   GOOGLE_DRIVE,
+  HUBSPOT,
   LINEAR,
   MEETINGS,
   MONDAY,
@@ -16,6 +18,10 @@ import {
 import type { AccountScenario } from "../demo.ts";
 import type { BriefSource, Briefing } from "../runs.ts";
 import type { AccountConnector, BoardTask, ClaudeAccount, Connector, FleetAgent } from "../types.ts";
+import { TOOLS } from "../../core/widgetExamples.ts";
+import type { Feed, GmailDashboard } from "../../core/feeds.ts";
+
+export type { Feed, FeedItem, GmailDashboard, MailItem } from "../../core/feeds.ts";
 
 /** The signed-in account onboarding shows: a label, never an email. */
 export const MOCK_ACCOUNT = "slot 1 (work)";
@@ -48,6 +54,9 @@ function orgConnectors(slot: number): AccountConnector[] {
     // Not in the measured list: the demo's Meetings agent reads its transcripts here, so it is
     // connected where Calendar is.
     on(GOOGLE_DRIVE, "connected"),
+    // Not in the measured list either: the example declarative widgets read them.
+    on(GITHUB, "connected"),
+    on(HUBSPOT, "connected"),
     // Linear, monday and Notion: need authentication on all.
     on(LINEAR, "needs-auth"),
     on(MONDAY, "needs-auth"),
@@ -114,6 +123,7 @@ export const CONNECTORS: Connector[] = [
     status: "connected",
     tools: [
       { name: "mcp__claude_ai_Linear__list_issues", access: "read" },
+      { name: TOOLS.cycle, access: "read" },
       { name: "mcp__claude_ai_Linear__update_issue", access: "unknown" },
     ],
   },
@@ -122,29 +132,31 @@ export const CONNECTORS: Connector[] = [
     status: "needs-auth",
     tools: [{ name: "mcp__claude_ai_Google_Calendar__list_events", access: "read" }],
   },
+  {
+    id: GITHUB,
+    status: "connected",
+    tools: [
+      { name: TOOLS.pulls, access: "read" },
+      { name: TOOLS.deployments, access: "read" },
+      { name: TOOLS.release, access: "read" },
+      { name: "mcp__claude_ai_GitHub__merge_pull_request", access: "write" },
+    ],
+  },
+  {
+    id: HUBSPOT,
+    status: "connected",
+    tools: [
+      { name: TOOLS.deals, access: "read" },
+      { name: TOOLS.contacts, access: "read" },
+      { name: "mcp__claude_ai_HubSpot__update_deal", access: "write" },
+    ],
+  },
+  {
+    id: GOOGLE_DRIVE,
+    status: "connected",
+    tools: [{ name: TOOLS.file, access: "read" }],
+  },
 ];
-
-export interface FeedItem {
-  id: string;
-  title: string;
-  subtitle?: string;
-  time?: string;
-  url?: string;
-  needsYou: boolean;
-  why?: string;
-}
-
-/** The Feed schema every connector widget renders (architecture §5.5). */
-export interface Feed {
-  summary: string;
-  items: FeedItem[];
-  /**
-   * What the refresh cost: each interval fetches with no model turn, and Claude reviews only new
-   * items (architecture follow-up 14). `reviewed` is how many new items Claude looked at; 0 means
-   * nothing new, so no model turn and no Claude usage.
-   */
-  reviewed?: number;
-}
 
 export const SLACK_DIGEST: Feed = {
   summary: "3 things need you across 2 DMs and #launch; 14 other messages summarized.",
@@ -192,22 +204,6 @@ export const SLACK_DIGEST: Feed = {
     },
   ],
 };
-
-export interface MailItem {
-  id: string;
-  from: string;
-  subject: string;
-  snippet: string;
-  time: string;
-}
-
-export interface GmailDashboard {
-  needsReply: MailItem[];
-  importantUnread: MailItem[];
-  keySenders: { sender: string; latest: MailItem | null }[];
-  digest: { summary: string; drafts: { id: string; to: string; subject: string; body: string }[] };
-  meetings: { id: string; time: string; title: string; with: string }[];
-}
 
 export const GMAIL: GmailDashboard = {
   needsReply: [
@@ -293,18 +289,11 @@ export const LINEAR_FEED: Feed = {
   ],
 };
 
-/** Open pull requests per repository: the agent-made widget's data. */
-export const OPEN_PRS: { repo: string; open: number; reviewing: number }[] = [
-  { repo: "web", open: 6, reviewing: 2 },
-  { repo: "api", open: 4, reviewing: 1 },
-  { repo: "mobile", open: 3, reviewing: 0 },
-  { repo: "docs", open: 2, reviewing: 1 },
-];
-
 /**
- * An agent-made widget: one self-contained HTML file, rendered in a sandboxed iframe. It
- * receives `init` (with the theme's tokens and a MessageChannel port) and then `data`, and only
- * renders. It has no network and no access to the app.
+ * A Custom HTML widget (agent-written): one self-contained HTML file, rendered in a sandboxed
+ * iframe. It receives `init` (with the theme's tokens and a MessageChannel port) and then
+ * `data`, its spec's pinned read (here the open pull requests, `{ items: [{ repo, … }] }`), and
+ * only renders: open pull requests per repository, as bars. No network, no access to the app.
  */
 export const AGENT_WIDGET_HTML = `<!doctype html>
 <html><head><meta charset="utf-8"><style>
@@ -312,26 +301,25 @@ export const AGENT_WIDGET_HTML = `<!doctype html>
 body{margin:0;padding:4px 2px;font-size:13px}
 .row{display:grid;grid-template-columns:64px 1fr 28px;gap:8px;align-items:center;margin:6px 0}
 .bar{height:10px;border-radius:5px;background:var(--rlx-panel);overflow:hidden;display:flex}
-.open{background:var(--rlx-primary)}.rev{background:var(--rlx-accent)}
-.legend{display:flex;gap:12px;color:var(--rlx-muted);font-size:12px;margin-top:8px}
-.dot{display:inline-block;width:8px;height:8px;border-radius:4px;margin-right:4px}
+.open{background:var(--rlx-primary)}
 .n{text-align:right;font-variant-numeric:tabular-nums}
 </style></head><body><div id="chart">Waiting for data…</div>
-<div class="legend"><span><span class="dot open"></span>Open</span><span><span class="dot rev"></span>In review</span></div>
 <script>
 var port=null;
 function applyTheme(t){for(var k in t){document.documentElement.style.setProperty('--rlx-'+k,t[k]);}}
-function render(rows){var max=1;rows.forEach(function(r){max=Math.max(max,r.open)});
+function rowsOf(d){var items=(d&&Array.isArray(d.items))?d.items:[];var by={};
+items.forEach(function(i){var k=String(i&&i.repo||'other');by[k]=(by[k]||0)+1});
+return Object.keys(by).map(function(k){return {repo:k,open:by[k]}})}
+function render(d){var rows=rowsOf(d);var max=1;rows.forEach(function(r){max=Math.max(max,r.open)});
 var c=document.getElementById('chart');c.textContent='';
 rows.forEach(function(r){var row=document.createElement('div');row.className='row';
 var name=document.createElement('span');name.textContent=r.repo;
 var bar=document.createElement('div');bar.className='bar';
-var o=document.createElement('div');o.className='open';o.style.width=((r.open-r.reviewing)/max*100)+'%';
-var v=document.createElement('div');v.className='rev';v.style.width=(r.reviewing/max*100)+'%';
-bar.appendChild(o);bar.appendChild(v);var n=document.createElement('span');n.className='n';n.textContent=r.open;
+var o=document.createElement('div');o.className='open';o.style.width=(r.open/max*100)+'%';
+bar.appendChild(o);var n=document.createElement('span');n.className='n';n.textContent=r.open;
 row.appendChild(name);row.appendChild(bar);row.appendChild(n);c.appendChild(row);});}
 function onMessage(m){if(!m||m.v!==1)return;if(m.type==='init'){applyTheme(m.theme||{});}
-if(m.type==='theme'){applyTheme(m.theme||{});}if(m.type==='data'){render(m.data||[]);}}
+if(m.type==='theme'){applyTheme(m.theme||{});}if(m.type==='data'){render(m.data);}}
 window.addEventListener('message',function(e){var m=e.data;if(m&&m.type==='init'&&e.ports&&e.ports[0]){port=e.ports[0];
 port.onmessage=function(ev){onMessage(ev.data)};onMessage(m);port.postMessage({type:'ready',v:1});}});
 </script></body></html>`;

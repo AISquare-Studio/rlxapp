@@ -86,9 +86,30 @@ describe("the core seam", () => {
     const react = files.filter(([path]) => path.endsWith(".tsx") || path === "/src/engine/hooks.ts");
     const offenders = react.filter(([, text]) => /widget_refresh|useEngineData/.test(text)).map(([path]) => path);
     expect(offenders).toEqual([]);
-    // React keeps no widget data of its own: it reads the core's snapshot.
-    // The owner's own tasks (Runs) only: the Ask flow's widget_author run goes through the core.
+    // React keeps no widget data of its own: it reads the core's snapshot. The Ask flow's
+    // WidgetAuthor run is the core's too (Core.proposeWidget).
     expect(react.filter(([, text]) => /engine\.run\(/.test(text)).map(([path]) => path).sort()).toEqual(["/src/screens/Runs.tsx"]);
+  });
+
+  it("keeps the fakes' data out of the UI: components import the core's contracts, never engine/fake or core/fake", () => {
+    const ui = files.filter(([path]) => /^\/src\/(widgets|screens|shell|chat|agents|ui|brand|state)\//.test(path));
+    expect(ui.filter(([, text]) => /from "[^"]*\/(engine|core)\/fake\//.test(text)).map(([path]) => path)).toEqual([]);
+  });
+});
+
+describe("links", () => {
+  it("never opens a window from main: links go through the core and the engine (Engine.openLink)", () => {
+    const opening = /\bwindow\.open\(|globalThis\.open\b|\bopen\?\.\(/;
+    expect(files.filter(([, text]) => opening.test(text)).map(([path]) => path)).toEqual([]);
+  });
+});
+
+describe("declarative widgets", () => {
+  it("render as escaped React in main: no frame, no widgets webview, no HTML sink, no raw URL", () => {
+    const declarative = files.filter(([path]) => path.startsWith("/src/widgets/declarative/"));
+    expect(declarative.length).toBeGreaterThanOrEqual(4);
+    const banned = /<iframe|srcDoc|srcdoc|widgetSource|widgetHost|dangerouslySetInnerHTML|innerHTML|\bhref=|window\.open|location\.href/;
+    expect(declarative.filter(([, text]) => banned.test(text)).map(([path]) => path)).toEqual([]);
   });
 });
 

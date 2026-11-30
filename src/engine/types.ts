@@ -81,12 +81,27 @@ export interface ClaudeAccount {
 /** A connector sign-in's steps on one account (`connectors.login`: `claude mcp login` in that account's home). */
 export type ConnectorSignInStep = { kind: "waiting" } | { kind: "connected" } | { kind: "error"; message: string };
 
+/**
+ * One read call with a fixed input (architecture §8.2's WatchJob, ask H): the run makes only
+ * this call, and its raw result is the output. A declarative widget's connector refresh.
+ */
+export interface PinnedCall {
+  /**
+   * A read tool of the run's one mounted connector. The core checks it is one before every run;
+   * the engine (rlxd) must refuse any tool that isn't read-only too (follow-up for rlxd).
+   */
+  tool: string;
+  input: Record<string, unknown>;
+}
+
 export interface RunRequest {
   /** Chosen by the core; also Claude Code's `--session-id`. */
   id: RunId;
   kind: RunKind;
   prompt: string;
   mount: Mount;
+  /** A pinned read call: no prompt is followed, and no model turn is taken once rlxd can (ask H). */
+  call?: PinnedCall;
   /**
    * The run's connectors (the brief's run request `connectors: [...]`, rlxd's `needs_connectors`):
    * the connector ids ("claude.ai Slack") Auto routes on, which must be "connected" in system/init
@@ -214,6 +229,12 @@ export interface HostSettings {
   pendingOn: boolean;
   /** No unread dot anywhere (the app, the TUI, the tray); the list still shows. */
   pendingMuted: boolean;
+  /**
+   * "Custom HTML widgets (advanced)": whether agents may offer agent-written HTML widgets. Off
+   * by default, everywhere. `acceptedResiduals` are the residuals whose warning the owner
+   * confirmed (src/core/customHtml.ts); each device still needs the core's policy to allow it.
+   */
+  customHtml: { on: boolean; acceptedResiduals: string[] };
 }
 
 /**
@@ -304,6 +325,11 @@ export interface Engine {
   onHostSettingsChanged(listener: (settings: HostSettings) => void): Unsubscribe;
   /** The host's "Pending on you" list and its unread marker. */
   readonly pending: PendingApi;
+  /**
+   * Opens an https link in the owner's browser (the OS opener), after the core has checked it
+   * against a widget's data and the owner clicked it. The main webview never opens windows.
+   */
+  openLink(url: string): Promise<void>;
 }
 
 /** Developer mode's reads (architecture §9): rlx's fleet, board and panes, through the engine. */

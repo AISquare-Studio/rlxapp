@@ -35,18 +35,17 @@ import {
   GMAIL,
   LINEAR_FEED,
   MOCK_ACCOUNT,
-  OPEN_PRS,
   PANE_LINES,
   SLACK_DIGEST,
   TASK_SCRIPTS,
-  AGENT_WIDGET_HTML,
   BRIEFING,
   mockAccounts,
   signedInIdentity,
 } from "./data.ts";
-import { wantsBriefing } from "../runs.ts";
+import { offersHtml, wantsBriefing } from "../runs.ts";
 import type { PendingCall, PendingDevice, PendingItem } from "../../core/pending.ts";
 import { FakePending, OTHER_DEVICE, THIS_DEVICE, seedPending, type ELSEWHERE } from "./pending.ts";
+import { PIPELINE_NOTES, exampleFor, htmlFor, pinnedResult } from "./widgetData.ts";
 
 export type { AccountScenario, ClaudeMock } from "../demo.ts";
 
@@ -83,6 +82,8 @@ export interface FakeEngineOptions {
   /** The host's paired app devices; by default this one and one other ("Desk PC"). */
   paired?: string[];
   now?: () => number;
+  /** The host's service settings to start from (tests; the preview's browser checks). */
+  hostSettings?: Partial<HostSettings>;
 }
 
 const MAX_RUNNING_TASKS = 2;
@@ -96,7 +97,14 @@ export function nextFivePm(now: number): number {
 }
 
 /** rlx's defaults: the service starts at login, and its tray icon is the colour '\'. */
-export const DEFAULT_HOST_SETTINGS: HostSettings = { startAtLogin: true, serviceTrayIcon: "color", pendingOn: true, pendingMuted: false };
+export const DEFAULT_HOST_SETTINGS: HostSettings = {
+  startAtLogin: true,
+  serviceTrayIcon: "color",
+  pendingOn: true,
+  pendingMuted: false,
+  // Custom HTML widgets are an opt-in: never on by default.
+  customHtml: { on: false, acceptedResiduals: [] },
+};
 
 const DAY_MS = 24 * 3_600_000;
 
@@ -109,6 +117,9 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
   private counter = 0;
   /** New Slack messages the next fetch finds; the first fetch finds 3. */
   private slackNew = 3;
+  /** "New data arrives" demos so far: declarative widgets' pinned reads change with each. */
+  private widgetRound = 0;
+  private readonly links: string[] = [];
   /** Host settings, per host; this mock serves one host. */
   private readonly hosts = new Map<string, HostSettings>([["local", { ...DEFAULT_HOST_SETTINGS }]]);
   private readonly host = "local";
@@ -136,6 +147,7 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
       },
       options.pending ?? (seed ? seedPending(this.now()) : []),
     );
+    if (options.hostSettings) this.hosts.set(this.host, { ...DEFAULT_HOST_SETTINGS, ...options.hostSettings });
     const now = this.now();
     // Checked a little while ago, as a stored map would be.
     this.claudeAccounts = mockAccounts("measured", now - 12 * 60_000, nextFivePm(now));
@@ -156,6 +168,11 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
 
   claudeState(): ClaudeMock {
     return this.claude;
+  }
+
+  /** Makes every declarative widget's next read find new data. */
+  simulateNewWidgetData(): void {
+    this.widgetRound += 1;
   }
 
   addPendingItem(): void {
@@ -401,6 +418,17 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
     return () => this.hostListeners.delete(listener);
   }
 
+  /** The mock opens nothing (it never touches the network); it records what the core asked for. */
+  openLink(url: string): Promise<void> {
+    this.links.push(url);
+    return Promise.resolve();
+  }
+
+  /** The links the core asked this engine to open, oldest first (tests, the preview's toast). */
+  openedLinks(): string[] {
+    return [...this.links];
+  }
+
   // ---- DeveloperEngine -----------------------------------------------------------------
 
   fleet(): Promise<FleetAgent[]> {
@@ -496,7 +524,7 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
     if (next === undefined) {
       record.state = "done";
       const output = record.req.agentId !== undefined
-        ? { outcome: "Posted this week's pipeline notes", modelTurn: true }
+        ? { outcome: "Posted this week's pipeline notes", modelTurn: true, notes: PIPELINE_NOTES }
         : { status: "done", summary: record.title };
       this.emit(record, { type: "finished", status: "done", output });
       this.schedule();
@@ -512,10 +540,14 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
     const connector = record.req.mount.kind === "connectors" ? (record.req.mount.connectors[0] ?? "") : "";
     let output: unknown = null;
     if (record.req.kind === "widget_author") {
-      output = {
-        manifest: { schemaVersion: 1, id: `agent-${record.req.id.slice(0, 6)}`, version: 1, title: record.title },
-        html: AGENT_WIDGET_HTML,
-      };
+      // The agent describes the widget; it offers HTML only where the request leaves room for it.
+      // Its HTML, when it has one that draws this spec's own data.
+      const spec = exampleFor(record.req.prompt);
+      const html = offersHtml(record.req.outputSchema) ? htmlFor(spec) : undefined;
+      output = html ? { spec, html } : { spec };
+    } else if (record.req.call) {
+      // A declarative widget's pinned read: the call's raw result, and no model turn.
+      output = pinnedResult(record.req.call.tool, this.widgetRound);
     } else if (record.req.jobId !== undefined) {
       // An agent's job fired: the mock does what that agent does.
       const id = record.req.agentId ?? "";
@@ -538,8 +570,6 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
       output = GMAIL;
     } else if (connector === LINEAR) {
       output = LINEAR_FEED;
-    } else if (record.req.kind === "widget_refresh" && /pull request/i.test(record.req.prompt)) {
-      output = OPEN_PRS;
     } else if (record.req.kind === "parse_instruction") {
       output = parseInstruction(record.req.prompt);
     } else if (record.req.kind === "check") {

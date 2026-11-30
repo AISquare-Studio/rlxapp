@@ -3,6 +3,8 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App.tsx";
 import { browserPlatform, type Platform, type WidgetSource } from "../platform/index.ts";
+import { OPEN_PRS_SPEC } from "../core/widgetExamples.ts";
+import { PREVIEW_POLICIES } from "../platform/previewPolicy.ts";
 import { WidgetHost } from "../platform/widgetHost.ts";
 import { AppProvider } from "../state/AppProvider.tsx";
 import { DEFAULT_SETTINGS, DEFAULT_WIDGETS, type WidgetInstance } from "../state/model.ts";
@@ -14,6 +16,8 @@ import { ClockWidget, PomodoroWidget, TimerWidget } from "./TimeWidgets.tsx";
 
 const settings = { ...DEFAULT_SETTINGS, onboarded: true };
 const slackWidget = DEFAULT_WIDGETS.find((w) => w.type === "slack") as WidgetInstance;
+const pomodoroWidget = DEFAULT_WIDGETS.find((w) => w.type === "pomodoro") as WidgetInstance;
+const timerWidget = DEFAULT_WIDGETS.find((w) => w.type === "timer") as WidgetInstance;
 const gmailWidget = DEFAULT_WIDGETS.find((w) => w.type === "gmail") as WidgetInstance;
 
 function wrap(children: ReactNode, services = fakeServices({ settings, stepMs: 20, seed: false })) {
@@ -30,7 +34,7 @@ afterEach(() => vi.useRealTimers());
 describe("time widgets", () => {
   it("runs a pomodoro: start counts down, pause holds, reset returns to 25:00", () => {
     vi.useFakeTimers();
-    wrap(<PomodoroWidget />);
+    wrap(<PomodoroWidget widget={pomodoroWidget} />);
     expect(screen.getByTestId("pomodoro-display").textContent).toBe("25:00");
     fireEvent.click(screen.getByRole("button", { name: "Start" }));
     act(() => vi.advanceTimersByTime(3000));
@@ -44,7 +48,7 @@ describe("time widgets", () => {
 
   it("moves from focus to a break when a session ends, and counts it", () => {
     vi.useFakeTimers();
-    wrap(<PomodoroWidget />);
+    wrap(<PomodoroWidget widget={pomodoroWidget} />);
     fireEvent.click(screen.getByRole("button", { name: "Start" }));
     act(() => vi.advanceTimersByTime(25 * 60 * 1000));
     expect(screen.getByText("Break")).toBeTruthy();
@@ -68,7 +72,7 @@ describe("time widgets", () => {
 
   it("runs a timer", () => {
     vi.useFakeTimers();
-    wrap(<TimerWidget />);
+    wrap(<TimerWidget widget={timerWidget} />);
     fireEvent.click(screen.getByRole("button", { name: "Start" }));
     act(() => vi.advanceTimersByTime(2000));
     expect(screen.getByTestId("timer-display").textContent).toBe("04:58");
@@ -181,8 +185,21 @@ describe("Gmail dashboard", () => {
   });
 });
 
-describe("agent-made widget", () => {
+/** Previews an OS row of the core's widget matrix in the browser platform (src/platform/previewPolicy.ts). */
+function previewAs(os: string | undefined) {
+  const seed = globalThis as { rlxPreviewOs?: string };
+  if (os) seed.rlxPreviewOs = os;
+  else delete seed.rlxPreviewOs;
+}
+
+afterEach(() => previewAs(undefined));
+
+const customHtmlOn = { customHtml: { on: true, acceptedResiduals: [] } };
+const htmlWidget: WidgetInstance = { id: "w-html", type: "agent", title: "Repo chart", html: "<p>hi</p>", spec: { ...OPEN_PRS_SPEC, title: "Repo chart" } };
+
+describe("Custom HTML widget", () => {
   it("renders in an iframe sandboxed to scripts only, without allow-same-origin", async () => {
+    previewAs("windows");
     wrap(<AgentFrame id="test" version={1} title="Test widget" html="<p>hi</p>" data={[]} />);
     const frame = (await screen.findByTitle("Test widget")) as HTMLIFrameElement;
     expect(frame.getAttribute("sandbox")).toBe(AGENT_WIDGET_SANDBOX);
@@ -235,7 +252,7 @@ describe("Home", () => {
   });
 });
 
-describe("agent-made widget tile in the app (widget host)", () => {
+describe("Custom HTML widget tile in the app (widget host)", () => {
   function nativeLike(source: WidgetSource, calls: string[]): Platform {
     const host = new WidgetHost({
       show: (b) => (calls.push(`show ${b.width}x${b.height}`), Promise.resolve()),
@@ -254,27 +271,50 @@ describe("agent-made widget tile in the app (widget host)", () => {
     };
   }
 
-  it("shows a calm off state, with the policy's reason behind a fold, while agent-made widgets are off", async () => {
-    const platform = nativeLike({ off: "off on macOS until the isolation probe passes there" }, []);
-    render(<App platform={platform} {...fakeServices({ settings, stepMs: 20, seed: false })} />);
-    const tile = await screen.findByRole("region", { name: "Open pull requests" });
-    expect(await within(tile).findByText("Agent-made widgets are off here for now.")).toBeTruthy();
+  it("is off by default: a calm off state with the reason behind a fold, and no frame, webview or data job", async () => {
+    const calls: string[] = [];
+    const platform = nativeLike({ host: { id: "w-html", version: 1 } }, calls);
+    const services = fakeServices({ settings: { ...settings, widgets: [htmlWidget] }, stepMs: 20, seed: false, widgetPolicy: PREVIEW_POLICIES.windows });
+    render(<App platform={platform} {...services} />);
+    const tile = await screen.findByRole("region", { name: "Repo chart" });
+    expect(await within(tile).findByText("Custom HTML widgets are off here.")).toBeTruthy();
+    expect(within(tile).getByTestId("agent-widget-off-reason").textContent).toBe("Custom HTML widgets are off. Turn them on in Settings › Widgets.");
+    expect(within(tile).getByText("Custom HTML")).toBeTruthy();
+    expect(tile.querySelector("iframe")).toBeNull();
+    expect(calls).toEqual([]);
+    expect((await services.engine.runs()).filter((r) => r.kind === "widget_refresh")).toEqual([]);
+  });
+
+  it("stays off where the core's policy says this device can't run them, even with the setting on", async () => {
+    const platform = nativeLike({ host: { id: "w-html", version: 1 } }, []);
+    render(<App platform={platform} {...fakeServices({ settings: { ...settings, widgets: [htmlWidget] }, stepMs: 20, seed: false, widgetPolicy: PREVIEW_POLICIES.macos, hostSettings: customHtmlOn })} />);
+    const tile = await screen.findByRole("region", { name: "Repo chart" });
+    expect(await within(tile).findByText("Custom HTML widgets are off here.")).toBeTruthy();
+    expect(within(tile).getByTestId("agent-widget-off-reason").textContent).toMatch(/internet name lookups/);
+    expect(tile.querySelector("iframe")).toBeNull();
+  });
+
+  it("shows the widget host's own refusal calmly when the platform won't register it", async () => {
+    const platform = nativeLike({ off: "off on Windows: no widget webview in v0 until the isolation probe passes there" }, []);
+    render(<App platform={platform} {...fakeServices({ settings: { ...settings, widgets: [htmlWidget] }, stepMs: 20, seed: false, widgetPolicy: PREVIEW_POLICIES.windows, hostSettings: customHtmlOn })} />);
+    const tile = await screen.findByRole("region", { name: "Repo chart" });
+    expect(await within(tile).findByText("Custom HTML widgets are off here for now.")).toBeTruthy();
     expect(within(tile).getByTestId("agent-widget-off-reason").textContent).toBe(
-      "Agent-made widgets are off on macOS until the isolation probe passes there.",
+      "Custom HTML widgets are off on Windows: no widget webview in v0 until the isolation probe passes there.",
     );
     expect(tile.querySelector("iframe")).toBeNull();
   });
 
   it("places the widgets webview over its tile, mounts and feeds it, and hides it while a modal is open", async () => {
     const calls: string[] = [];
-    const platform = nativeLike({ host: { id: "w-prs", version: 1 } }, calls);
+    const platform = nativeLike({ host: { id: "w-html", version: 1 } }, calls);
     const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(DOMRect.fromRect({ x: 360, y: 400, width: 280, height: 200 }));
     try {
-      render(<App platform={platform} {...fakeServices({ settings, stepMs: 20, seed: false })} />);
+      render(<App platform={platform} {...fakeServices({ settings: { ...settings, widgets: [htmlWidget] }, stepMs: 20, seed: false, widgetPolicy: PREVIEW_POLICIES.windows, hostSettings: customHtmlOn })} />);
       await screen.findByTestId("agent-widget-host-slot");
-      await vi.waitFor(() => expect(calls).toContain("push w-prs"));
-      expect(calls.slice(0, 2)).toEqual(["show 280x200", "mount w-prs@1"]);
-      expect(document.querySelector("iframe[title='Open pull requests']")).toBeNull();
+      await vi.waitFor(() => expect(calls).toContain("push w-html"));
+      expect(calls.slice(0, 2)).toEqual(["show 280x200", "mount w-html@1"]);
+      expect(document.querySelector("iframe[title='Repo chart']")).toBeNull();
 
       fireEvent.click(screen.getByRole("button", { name: /Add widget/ }));
       await vi.waitFor(() => expect(calls.at(-1)).toBe("hide"));
