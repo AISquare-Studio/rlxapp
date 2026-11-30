@@ -7,7 +7,7 @@
  * This module is the model and its rules, shared by the core and the fake engine: the owner-only
  * rule (never assumed), the unread dot's marker, and the OS badge (a dot, never a count).
  */
-import type { PairTrust } from "../engine/types.ts";
+import type { GatePin, GateTrust } from "../engine/types.ts";
 import type { ConnectorId } from "./connectors.ts";
 
 export type PendingKind =
@@ -36,15 +36,15 @@ export const APPROVE_CHOICE = "Approve and send";
 export const DISCARD_CHOICE = "Discard";
 
 /** A pairing request's two decisions (rlxd's gate asks the paired devices). */
-export const PAIR_APPROVE = "Approve"; // align to rlx #57
-export const PAIR_DENY = "Deny"; // align to rlx #57
+export const PAIR_APPROVE = "Approve";
+export const PAIR_DENY = "Deny";
 
 /**
  * What an item decides. The first six are the owner's alone (owner decision, 2026-11-25; pairing
  * a device, 2026-11-30): the manager never assumes them, however long they wait. The rest are
  * safe and reversible.
  */
-export type PendingTopic = "merge-to-main" | "release" | "spending" | "deleting" | "sending" | "pairing" | "preference" | "clarification"; // "pairing": align to rlx #57
+export type PendingTopic = "merge-to-main" | "release" | "spending" | "deleting" | "sending" | "pairing" | "preference" | "clarification";
 
 export const OWNER_ONLY_TOPICS: readonly PendingTopic[] = ["merge-to-main", "release", "spending", "deleting", "sending", "pairing"];
 
@@ -165,18 +165,22 @@ export interface PendingItem {
   /** What an approval would send (both kinds of approval carry it). */
   draft?: PendingDraft;
   /**
-   * A pairing request (kind `approval`, topic `pairing`): the app device that asks, how rlxd
-   * would trust it, and whether it is new or was updated (its binary changed). Only another
-   * paired app device answers it here; the device it is about never sees it.
+   * A pairing request (kind `approval`, topic `pairing`), from rlxd's `gate.pair.requested`: the
+   * app device that asks, how rlxd would trust it and its pin, and whether it re-pairs after an
+   * update. A paired app device answers it with `gate.pair_answer`; the device it is about never
+   * sees it.
    */
-  pairing?: PairingRequest; // align to rlx #57
+  pairing?: PairingRequest;
 }
 
-/** What a pairing request is about. */
+/** What a pairing request is about (`gate.pair.requested`). */
 export interface PairingRequest {
+  requestId: string;
   device: string;
-  trust: PairTrust;
-  reason: "new" | "updated";
+  trust: GateTrust;
+  pin?: GatePin;
+  /** `re_pair`: the device was paired before, and its binary changed. */
+  rePair: boolean;
 }
 
 /** What a source hands the list; the list gives it an id, a seq and its status. */
@@ -317,7 +321,7 @@ export function decidedLine(item: PendingItem, paired: readonly string[]): strin
     // Deny or a dismissal from anywhere pairs nothing.
     if (item.status === "answered" && item.answer === PAIR_APPROVE) return `Paired${where}`;
     if ((item.status === "answered" && item.answer === PAIR_DENY) || (item.status === "dismissed" && item.dismissedBy === "person")) return `Denied${where}`;
-    // Confirmed outside the list (rlxd's notification, `rlxd gate pair`): its delivery line says how.
+    // Settled outside the list (`rlxd gate approve` / `deny`, expired, too many wrong codes): its delivery line says how.
     return item.status === "dismissed" ? (item.delivery ?? null) : null;
   }
   if (item.status === "answered" && item.answer === APPROVE_CHOICE) {

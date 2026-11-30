@@ -487,19 +487,34 @@ An append-only, hash-chained `audit` table (`prev_hash` per row), shown in Activ
 
 ### 8.6 Unsigned pairing (weaker) and the signing release blocker
 
-**Decided 2026-11-30 (option C):** until rlx.app is signed, rlxd pins an unsigned app build the weaker way, so the owner can dogfood now; signing comes before the first public build. rlxd's side is rlx #57; the app side is on `FakeEngine` today, with provisional wire names marked `// align to rlx #57` (`gate.status`, `gate.pair`, `gate.devices`, `gate.unpair`, the `pin_changed` and `pin_refused_signed` refusals, a waiting attempt's `confirm {code, tray}`, and a pairing request as a Pending approval).
+**Decided 2026-11-30 (option C):** until rlx.app is signed, rlxd pins an unsigned app build the weaker way, so the owner can dogfood now; signing comes before the first public build. rlxd's side is rlx #57 part 3; the app side runs on `FakeEngine` today, on that wire (`src/engine/types.ts`, `GateApi`).
 
-**The pin, and where it applies.** A user-writable install (the macOS drag-install into /Applications, the per-user NSIS install in %LOCALAPPDATA%, the AppImage) is pinned at its first confirmed pairing to its executable hash (the cdhash on macOS, the file hash elsewhere), plus the per-device credential and the same uid: "unsigned (weaker)". A root- or admin-owned install (.deb/.rpm in /usr/bin, the MSI in %ProgramFiles%) pairs on its path, owner and mode, with no pin and no re-pair on update: "unsigned (protected install)". Its first pairing still takes the same outside confirm. Four conditions bind the pin:
-1. **The confirm comes from outside the app being pinned.** In 0.10.3 there are two ways, and the app lists both as text:
-   - a confirm on an already-paired device: a Pending item, `<device> wants to pair · unsigned (weaker)`, Approve / Deny. It is owner-only and never assumed. Only a paired app device's answer counts: the TUI, the CLI, Remote and the device being paired get `not_gate`, and Deny pairs nothing;
-   - the user-run `rlxd gate pair` in an interactive terminal on the host, where the user types a short code that rlxd makes for each attempt. The app shows the code; showing it confirms nothing.
+**The pin, and where it applies.**
+- An unsigned app in a user-writable install (the macOS drag-install into /Applications, the per-user NSIS install, the AppImage) is `unsigned_user`. rlxd pins it, at a pairing confirmed outside the app, to its executable hash (`pin {kind: cdhash | sha256, short}`), plus the per-device credential and the uid. It is labelled "unsigned (weaker)".
+- One installed where only root or an administrator can write (.deb/.rpm, the per-machine MSI) is `unsigned_protected`, "unsigned (protected install)". rlxd checks its path, owner and mode and pairs it at once, with no pin and no re-pair on update.
 
-   rlxd's own tray confirm comes later; the app lists it only when rlxd says it can (`confirm.tray`, off by default). The app never draws a control that confirms its own pairing (`src/screens/Pairing.tsx`), and never lists its own request.
-2. **Any binary change re-pairs through the same confirm** (hash-pinned installs). An update changes the hash, and the old credential alone never moves the pin (`pin_changed`). The app shows "rlx was updated · confirm it's still you" and stays read-only until confirmed: the core refuses every send, decision, claim, answer and message, and an Auto hold that ends meanwhile sends nothing.
-3. **Signed builds refuse the hash pin.** When rlxd's Team ID / Windows publisher build constants are set, it refuses unsigned-pin pairing (`pin_refused_signed`), so the pin can't linger into public builds. The app says "This build pairs by its signature" and offers no hash path.
-4. **The label is "unsigned (weaker)" everywhere, never dev mode.** That covers `rlxd gate devices`, Settings › Devices, the pairing state, the request on another device and the This-device line.
-   - Settings › Devices shows one line per device: `<name> · signed`, `<name> · unsigned (weaker)`, `<name> · unsigned (protected install)` or `<name> · dev mode`.
-   - Why sits behind a reveal, and Unpair is in the line's ⋯.
+**The flow.**
+1. The app says `hello` with its credential.
+2. Without one it calls `gate.pair`, which answers `pending {request_id, code, expires_at, device, trust, pin, re_pair, confirm: [device, host]}` for every `unsigned_user` approval.
+3. The app shows the code and the ways, then waits with `gate.pair_wait {request_id}` on the same connection.
+4. That resolves `paired`, or `not_gate` with a reason. `denied`, `expired`, `too_many_tries` and `not_the_requester` become calm "not paired" states, each with Ask again. `app_changed` re-pairs.
+5. A signed rlxd answers an unsigned app `signature_required`.
+
+Four conditions bind the pin:
+1. **The confirm comes from outside the app being pinned.** In 0.10.3 there are two ways, and the app lists them as text:
+   - **A confirm on an already-paired device.** The request reaches its Pending (`gate.pair.requested`) as `<device> wants to pair · unsigned (weaker)`, with Approve / Deny, answered with `gate.pair_answer` (no code).
+     - It is owner-only and never assumed.
+     - Only a paired app device's answer counts. The TUI, the CLI and Remote get `not_gate`, the device being paired gets `self_confirm`, and Deny pairs nothing.
+   - **The user-run `rlxd gate approve <request_id>`** in an interactive terminal on the host. There the user enters the request's code (`XXXX-XXXX`; three tries, then `too_many_tries`).
+     - The app shows the code and offers to copy the command, never the code. Showing it confirms nothing.
+     - Each attempt has its own code: a new attempt voids the old one.
+
+   rlxd's tray comes later. The app never draws a control that confirms its own pairing (`src/screens/Pairing.tsx`), and never lists its own request.
+2. **Any binary change re-pairs through the same confirm** (pinned installs). After an update, `hello` answers `app_changed` (`{device, pinned, now}`), so the old credential alone never moves the pin, and the app asks again (`re_pair: true`); devices paired before pins re-pair once. The app shows "rlx was updated · confirm it's still you" and stays read-only until confirmed: the core refuses every send, decision, claim, answer and message, and an Auto hold that ends meanwhile sends nothing.
+3. **Signed builds refuse the hash pin.** When rlxd's signer is set at build (the Team ID / Windows publisher constants), it requires the signature and answers an unsigned app `signature_required`, so the pin can't linger into public builds. The app says "This build pairs by its signature" and offers no hash path.
+4. **The label is "unsigned (weaker)" for a pinned `unsigned_user`, everywhere, and never dev mode.** That covers `rlxd gate devices`, Settings › Devices, the pairing state, the request on another device and the This-device line.
+   - Settings › Devices shows one line per device: `<name> · signed`, `<name> · unsigned (weaker)`, `<name> · unsigned (protected install)` or `<name> · dev mode` (rlxd's `dev` trust).
+   - Why sits behind a reveal and shows the pin, and Unpair is in the line's ⋯.
 
 **Release blocker.** Signing (an Apple Developer ID and a Windows code-signing certificate) is a release blocker for the first public rlx.app build. Buying them is an owner step.
 

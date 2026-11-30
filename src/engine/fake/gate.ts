@@ -1,52 +1,62 @@
 /**
- * FakeGate: the FakeEngine's stand-in for rlxd's per-device gate (`gate.*`), with the unsigned
- * pin rlx #57 adds. It plays rlxd's parts:
- * - a user-writable install (the macOS drag-install, the per-user NSIS, the AppImage) is pinned
- *   at its first confirm to its binary, its credential and its uid: "unsigned (weaker)". When
- *   that binary changes (an update), the old credential no longer counts: it asks for the same
- *   confirm again, and the device isn't in the gate role until it comes;
- * - a root- or admin-owned install (.deb/.rpm, the MSI) pairs on its path, owner and mode with
- *   no pin, "unsigned (protected install)", and an update doesn't re-pair it;
- * - a signed build (Team ID / Windows publisher constants set) refuses the hash pin;
- * - every attempt gets a short code, which `rlxd gate pair` asks the user to type in an
- *   interactive terminal; and every request goes to the paired devices as a Pending item,
- *   '<device> wants to pair · unsigned (weaker)', Approve / Deny. rlxd's tray can confirm it
- *   too only once it has one (after 0.10.3): off unless turned on.
+ * FakeGate: the FakeEngine's stand-in for rlxd's per-device gate (`gate.*`), with the pairing of
+ * rlx #57 part 3. It plays rlxd's parts:
+ * - an unsigned app in a user-writable install (the macOS drag-install, the per-user NSIS, the
+ *   AppImage) is `unsigned_user`: every approval is a two-step request. `gate.pair` answers
+ *   `pending` with a code, and `gate.pair_wait` resolves once the request is decided outside the
+ *   app: a paired device's `gate.pair_answer`, or `rlxd gate approve <id>` in a terminal with the
+ *   code (three tries). Approved, rlxd pins the app's binary;
+ * - an update changes the binary: `hello` answers `app_changed`, and the app re-pairs the same
+ *   way. A request waiting meanwhile ends `app_changed`;
+ * - a root- or admin-owned install is `unsigned_protected`: rlxd checks its path, owner and mode
+ *   and pairs it at once, with no pin and no re-pair on update;
+ * - a signed rlxd (its signer set at build) refuses an unsigned app: `signature_required`;
+ * - a request expires, a device can't answer its own (`self_confirm`), and only the connection
+ *   that asked may wait on it (`not_the_requester`).
+ * Each request also goes to the paired devices' Pending, as `gate.pair.requested` does.
  *
- * The confirm always comes from outside the app being paired. The demo and the tests play those
- * outsiders: another paired app device, `rlxd gate pair` in a terminal, rlxd's tray where it has
- * one, and rlx's TUI (whose Approve gets not_gate). Every device name is a placeholder.
+ * The demo and the tests play the outsiders: another paired app device ("Desk PC"), the user at
+ * the host's CLI, and rlx's TUI (whose Approve gets not_gate). Every name is a placeholder.
  */
-import { PAIR_APPROVE, PAIR_DENY, type PendingCall, type PendingDevice, type PendingItem } from "../../core/pending.ts";
-import { pairingRequestText } from "../../core/pairing.ts";
-import type { InstallKind, PairingDecider, PairingScenario } from "../demo.ts";
-import type { GateApi, GateRefusal, PairConfirm, PairResult, PairStatus, PairTrust, PairedDevice, Unsubscribe } from "../types.ts";
+import { PAIR_APPROVE, PAIR_DENY, type PendingDevice, type PendingItem } from "../../core/pending.ts";
+import { pairingRequestText, trustLabel } from "../../core/pairing.ts";
+import type { InstallKind, PairingDecider, PairingOutcome, PairingScenario } from "../demo.ts";
+import type { GateApi, GatePaired, GatePending, GatePin, GateReason, GateRefusal, GateTrust, PairedDevice, Unsubscribe } from "../types.ts";
 import type { FakePending } from "./pending.ts";
 
 /** The device that asks to pair with this host in the demo. A placeholder name. */
 export const NEW_DEVICE = "New laptop";
 
-/** How rlxd trusts an unsigned build, by how it was installed. */
-export const INSTALL_TRUST: Record<InstallKind, PairTrust> = {
-  user: "unsigned (weaker)",
-  protected: "unsigned (protected install)",
-};
+/** How rlxd trusts an unsigned app, by how it was installed. */
+export const INSTALL_TRUST: Record<InstallKind, GateTrust> = { user: "unsigned_user", protected: "unsigned_protected" };
 
-/** How rlxd trusts this preview's app build by default: unsigned, user-installed, so the weaker pin. */
-export const THIS_BUILD_TRUST: PairTrust = INSTALL_TRUST.user;
+/** Wrong codes `rlxd gate approve` takes before the request fails. */
+export const HOST_TRIES = 3;
+/** How long a request waits. */
+export const REQUEST_TTL_MS = 10 * 60_000;
 
-/** Short codes without look-alike characters (no 0/O, 1/I/L). */
-const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
-/** The attempt's short code: fixed per attempt number, so the preview's shots are stable. */
+/** A request's code, `XXXX-XXXX` in Crockford base32: fixed per attempt, so the preview's shots are stable. */
 export function attemptCode(attempt: number): string {
   let n = (attempt * 2_654_435_761) >>> 0;
   let code = "";
-  for (let i = 0; i < 6; i += 1) {
-    code += CODE_CHARS[n % CODE_CHARS.length];
-    n = Math.floor(n / CODE_CHARS.length) + attempt * 7;
+  for (let i = 0; i < 8; i += 1) {
+    code += CROCKFORD[n % 32];
+    n = (Math.floor(n / 32) + attempt * 131 + i * 17) >>> 0;
   }
-  return `${code.slice(0, 3)}-${code.slice(3)}`;
+  return `${code.slice(0, 4)}-${code.slice(4)}`;
+}
+
+/** A binary's pin: its hash's first 12 hex digits, fixed per build so the shots are stable. */
+export function binaryPin(build: number, kind: GatePin["kind"] = "cdhash"): GatePin {
+  let n = (build * 2_246_822_519 + (kind === "cdhash" ? 7 : 13)) >>> 0;
+  let short = "";
+  for (let i = 0; i < 12; i += 1) {
+    short += (n % 16).toString(16);
+    n = (Math.floor(n / 16) + build * 977 + i * 31) >>> 0;
+  }
+  return { kind, short };
 }
 
 export interface FakeGateOptions {
@@ -54,78 +64,115 @@ export interface FakeGateOptions {
   pending: FakePending;
   /** This app's connection: its device name. */
   device: string;
-  /** Another paired app device the demo plays (it answers pairing requests in Pending). */
+  /** Another paired app device the demo plays (it answers requests in Pending). */
   other: PendingDevice;
-  /** The host's paired devices to start with. */
+  /** The host's paired devices to start with; this app holds a credential if it is among them. */
   devices: PairedDevice[];
   scenario?: PairingScenario;
   /** How this app was installed; a user-writable install by default. */
   install?: InstallKind;
-  /** rlxd's tray can confirm pairings (after 0.10.3); off by default. */
-  tray?: boolean;
 }
 
-const DECIDED_BY: Record<"notification" | "gate-pair", { approve: string; deny: string }> = {
-  notification: { approve: "Confirmed in rlx's notification", deny: "Denied in rlx's notification: nothing was paired" },
-  "gate-pair": { approve: "Confirmed with rlxd gate pair", deny: "Denied with rlxd gate pair: nothing was paired" },
-};
+interface Request {
+  pending: GatePending;
+  /** This app's connection asked; or another device did. */
+  byApp: boolean;
+  triesLeft: number;
+  outcome?: GatePaired | GateRefusal;
+  waiters: ((result: GatePaired | GateRefusal) => void)[];
+}
+
+const refused = (reason: Exclude<GateReason, "app_changed" | "wrong_code">): GateRefusal => ({ error: "not_gate", detail: { reason } });
 
 export class FakeGate implements GateApi {
+  /** rlxd's paired devices, with their pins. */
   private list: PairedDevice[];
-  private state: PairStatus;
-  /** rlxd's build constants are set: it refuses unsigned-pin pairing. */
-  private signedBuild = false;
+  /** This app's credential (the app's core holds it); null before it pairs, or once revoked. */
+  private credential: string | null;
+  /** This app's binary: an update makes a new one, with a new pin. */
+  private build = 1;
   private install: InstallKind;
-  private tray: boolean;
+  /** rlxd's signer is set at build: it pairs signed apps only. */
+  private signedRlxd = false;
   private current: PairingScenario = "paired";
   private attempts = 0;
-  /** Each open request's code, by its device. */
-  private readonly codes = new Map<string, string>();
+  private readonly requests = new Map<string, Request>();
   private readonly listeners = new Set<() => void>();
   private readonly options: FakeGateOptions;
 
   constructor(options: FakeGateOptions) {
     this.options = options;
     this.install = options.install ?? "user";
-    this.tray = options.tray ?? false;
     this.list = structuredClone(options.devices);
-    const mine = this.list.find((d) => d.name === options.device);
-    this.state = mine ? { state: "paired", device: options.device, trust: mine.trust } : { state: "unpaired", device: options.device };
+    this.credential = this.record() ? `cred-${options.device}` : null;
     if (options.scenario && options.scenario !== "paired") this.setScenario(options.scenario);
   }
 
   // ---- gate.* ----------------------------------------------------------------------------------
 
-  status(): Promise<PairStatus> {
-    return Promise.resolve(structuredClone(this.state));
+  hello(): Promise<GatePaired | GateRefusal | null> {
+    const mine = this.record();
+    if (!this.credential || !mine) {
+      // Never paired, or revoked: the app holds no credential that works.
+      this.credential = null;
+      return Promise.resolve(null);
+    }
+    if (this.signedRlxd && mine.trust !== "signed") return Promise.resolve(refused("signature_required"));
+    if (this.pinChanged(mine)) {
+      return Promise.resolve({ error: "not_gate", detail: { reason: "app_changed", device: mine.device, pinned: mine.pin ?? null, now: this.pinNow() } });
+    }
+    return Promise.resolve(this.pairedReply(mine));
   }
 
-  pair(): Promise<PairResult> {
-    const s = this.state;
-    if (s.state === "paired") return Promise.resolve({ ok: true, state: "paired", trust: s.trust });
-    if (s.state === "confirm_pending") return Promise.resolve({ ok: true, state: "confirm_pending", trust: s.trust });
-    // The old credential alone never moves the pin: the confirm rlxd asked for is still the way.
-    if (s.state === "pin_changed") return Promise.resolve({ ok: false, error: "pin_changed" });
-    if (this.signedBuild || s.state === "pin_refused_signed") {
-      this.set({ state: "pin_refused_signed", device: this.options.device });
-      return Promise.resolve({ ok: false, error: "pin_refused_signed" });
+  pair(): Promise<GatePaired | GatePending | GateRefusal> {
+    const me = this.options.device;
+    if (this.signedRlxd) return Promise.resolve(refused("signature_required"));
+    if (this.install === "protected") {
+      // Root or an administrator installed it: rlxd checks its path, owner and mode, no pin.
+      const device: PairedDevice = { device: me, trust: "unsigned_protected", route: "local" };
+      this.upsert(device);
+      this.credential = `cred-${me}`;
+      this.changed();
+      return Promise.resolve(this.pairedReply(device));
     }
-    const trust = this.trust();
-    const confirm = this.raise(this.options.device, trust, "new");
-    this.set({ state: "confirm_pending", device: this.options.device, trust, confirm });
-    return Promise.resolve({ ok: true, state: "confirm_pending", trust });
+    const mine = this.record();
+    if (this.credential && mine && !this.pinChanged(mine)) return Promise.resolve(this.pairedReply(mine));
+    // A new attempt voids this app's older one: its code no longer works.
+    for (const request of this.requests.values()) if (request.byApp && !request.outcome) this.finish(request, "expired", "Replaced by a new request");
+    const request = this.open(me, "unsigned_user", this.pinNow(), Boolean(this.credential && mine), true);
+    this.changed();
+    return Promise.resolve(structuredClone(request.pending));
+  }
+
+  pairWait(requestId: string): Promise<GatePaired | GateRefusal> {
+    const request = this.requests.get(requestId);
+    // Only the connection that asked may wait on a request.
+    if (!request?.byApp) return Promise.resolve(refused("not_the_requester"));
+    if (request.outcome) return Promise.resolve(structuredClone(request.outcome));
+    return new Promise((resolve) => request.waiters.push(resolve));
+  }
+
+  async pairAnswer(requestId: string, approve: boolean): Promise<{ ok: true } | GateRefusal> {
+    const request = this.requests.get(requestId);
+    const item = this.itemFor(requestId);
+    if (!request || !item) return { error: "not_found" };
+    // This app's connection answers as its paired device. Its own request is never its to answer.
+    if (request.pending.device === this.options.device) return refused("self_confirm");
+    if (!this.isGate()) return { error: "not_gate" };
+    const result = await this.options.pending.answer(item.id, { kind: "choice", label: approve ? PAIR_APPROVE : PAIR_DENY });
+    return result?.status === "answered" ? { ok: true } : { error: "not_found" };
   }
 
   devices(): Promise<PairedDevice[]> {
     return Promise.resolve(structuredClone(this.paired()));
   }
 
-  unpair(device: string): Promise<{ ok: true } | { ok: false; error: GateRefusal }> {
+  unpair(device: string): Promise<{ ok: true } | GateRefusal> {
     // Only a paired app device holds the gate role that may revoke a credential.
-    if (this.state.state !== "paired") return Promise.resolve({ ok: false, error: "not_gate" });
-    if (!this.list.some((d) => d.name === device)) return Promise.resolve({ ok: false, error: "not_found" });
-    this.list = this.list.filter((d) => d.name !== device);
-    if (device === this.options.device) this.state = { state: "unpaired", device, why: "unpaired" };
+    if (!this.isGate()) return Promise.resolve({ error: "not_gate" });
+    if (!this.list.some((d) => d.device === device)) return Promise.resolve({ error: "not_found" });
+    this.list = this.list.filter((d) => d.device !== device);
+    if (device === this.options.device) this.credential = null;
     this.changed();
     return Promise.resolve({ ok: true });
   }
@@ -135,19 +182,17 @@ export class FakeGate implements GateApi {
     return () => this.listeners.delete(listener);
   }
 
-  // ---- for the engine ------------------------------------------------------------------------
+  // ---- for the engine and FakePending ----------------------------------------------------------
 
-  /**
-   * The gate role's names now (`Engine.gateDevices`): the paired devices whose pin holds. This
-   * device, while its binary changed and isn't confirmed again, isn't among them.
-   */
+  /** The gate role's names now (`Engine.gateDevices`): paired devices whose pin holds. */
   names(): string[] {
-    return this.paired().map((d) => d.name);
+    return this.paired().map((d) => d.device);
   }
 
-  /** A pairing request was decided in Pending (FakePending calls this). */
+  /** A request was answered in Pending by a paired app device, or dismissed (FakePending calls this). */
   decided(item: PendingItem, approved: boolean): void {
-    if (item.pairing) this.apply(item.pairing.device, item.pairing.trust, approved);
+    const request = item.pairing ? this.requests.get(item.pairing.requestId) : undefined;
+    if (request) this.finish(request, approved ? "approved" : "denied");
   }
 
   // ---- the demo and the tests ----------------------------------------------------------------
@@ -160,123 +205,162 @@ export class FakeGate implements GateApi {
     return this.install;
   }
 
-  trayConfirm(): boolean {
-    return this.tray;
-  }
-
-  /** Turns rlxd's tray confirm on or off; a waiting request says so at once. */
-  setTrayConfirm(on: boolean): void {
-    this.tray = on;
-    const s = this.state;
-    if (s.state === "confirm_pending" || s.state === "pin_changed") this.state = { ...s, confirm: { ...s.confirm, tray: on } };
+  /** Puts this app in a scenario. A request it was waiting on ends the way rlxd would end it. */
+  setScenario(scenario: PairingScenario): void {
+    const me = this.options.device;
+    this.current = scenario;
+    this.signedRlxd = scenario === "signed";
+    switch (scenario) {
+      case "paired": {
+        this.endAppRequests("expired", "Withdrawn");
+        const trust = INSTALL_TRUST[this.install];
+        this.upsert({ device: me, trust, route: "local", ...(trust === "unsigned_user" ? { pin: this.pinNow() } : {}) });
+        this.credential = `cred-${me}`;
+        break;
+      }
+      case "new":
+      case "signed":
+        // A fresh install: rlxd has never seen it, and it holds no credential.
+        this.endAppRequests("expired", "Withdrawn");
+        this.list = this.list.filter((d) => d.device !== me);
+        this.credential = null;
+        break;
+      case "updated":
+        // A new binary. A request it was waiting on ends app_changed; a pinned pairing no longer
+        // holds, so its next hello says app_changed. A protected install has no pin: no change.
+        this.build += 1;
+        this.endAppRequests("app_changed", "The app changed: rlx asks again");
+        break;
+    }
     this.changed();
   }
 
-  /** A fresh install of this app as `kind`: rlxd hasn't seen it, so it asks to pair. */
+  /** A fresh install of this app as `kind`: it starts as a new device. */
   reinstall(kind: InstallKind): void {
     this.install = kind;
     this.setScenario("new");
   }
 
-  /** Puts this device in a scenario; requests about it that were waiting become moot. */
-  setScenario(scenario: PairingScenario): void {
-    const me = this.options.device;
-    // A protected install has no pin, so an update changes nothing about its pairing.
-    if (scenario === "updated" && this.install === "protected" && this.state.state === "paired") return;
-    this.current = scenario;
-    this.signedBuild = scenario === "signed";
-    for (const item of this.options.pending.openPairings()) {
-      if (item.pairing?.device === me) this.close(item, "Withdrawn: rlx asks again");
-    }
-    const mine = this.list.find((d) => d.name === me);
-    switch (scenario) {
-      case "paired":
-        if (!mine) this.list.push({ name: me, trust: this.trust(), route: "local", pairedAt: this.options.now() });
-        this.state = { state: "paired", device: me, trust: mine?.trust ?? this.trust() };
-        break;
-      case "new":
-      case "signed":
-        // rlxd has never seen this app: it isn't paired, and it hasn't asked yet.
-        this.list = this.list.filter((d) => d.name !== me);
-        this.state = { state: "unpaired", device: me };
-        break;
-      case "updated": {
-        // It was paired; its binary changed. rlxd saw the old credential on a new binary, so it
-        // asks for the confirm again, and this device isn't in the gate role until it comes.
-        const trust = mine?.trust ?? this.trust();
-        if (!mine) this.list.push({ name: me, trust, route: "local", pairedAt: this.options.now() });
-        this.state = { state: "pin_changed", device: me, trust, confirm: this.raise(me, trust, "updated") };
-        break;
-      }
-    }
+  /** Another app device asks to pair with this host: `gate.pair.requested` on the paired devices. */
+  requestElsewhere(device = NEW_DEVICE): void {
+    this.open(device, "unsigned_user", binaryPin(this.attempts + 40, "sha256"), false, false);
     this.changed();
   }
 
-  /** Another app device asks to pair with this host: its request goes to the paired devices. */
-  requestElsewhere(device = NEW_DEVICE, trust: PairTrust = THIS_BUILD_TRUST): void {
-    this.raise(device, trust, "new");
-  }
-
   /**
-   * The user runs `rlxd gate pair` in an interactive terminal on the host and types `code` (or
-   * declines). Only the code rlxd gave the oldest waiting request's attempt confirms it; any
-   * other code pairs nothing. Null when no request is open.
+   * The user at the host's CLI: `rlxd gate approve <id>` in an interactive terminal, entering
+   * `code`, for the oldest open request. A wrong code costs a try; the last one fails the request.
    */
-  confirmAtTerminal(code: string, decision: "approve" | "deny" = "approve"): PendingCall | null {
-    const item = this.options.pending.openPairings()[0];
-    if (!item?.pairing) return null;
-    if (decision === "approve" && code !== this.codes.get(item.pairing.device)) return { ok: false, error: "bad_answer", item };
-    return this.settle(item, "gate-pair", decision);
-  }
-
-  /**
-   * Decides the oldest open pairing request from outside the app it is about. Null when none is
-   * open, or for the tray while rlxd has none. The device it is about can't decide it: that is
-   * the app this gate pins.
-   */
-  async decide(from: PairingDecider, decision: "approve" | "deny"): Promise<PendingCall | null> {
-    const item = this.options.pending.openPairings()[0];
-    if (!item?.pairing) return null;
-    const label = decision === "approve" ? PAIR_APPROVE : PAIR_DENY;
-    if (from === "device") return this.options.pending.answerFrom(this.options.other, item.id, { kind: "choice", label });
-    if (from === "tui") {
-      const tui: PendingDevice = { surface: "tui", client: "rlx" };
-      // The TUI's Approve gets not_gate; its Deny is a dismissal, which pairs nothing.
-      return decision === "approve" ? this.options.pending.answerFrom(tui, item.id, { kind: "choice", label }) : this.options.pending.dismissFrom(tui, item.id);
+  enterCode(code: string): PairingOutcome | null {
+    const request = this.oldestOpen();
+    if (!request) return null;
+    if (code !== request.pending.code) {
+      request.triesLeft -= 1;
+      if (request.triesLeft > 0) return { ok: false, error: "wrong_code", triesLeft: request.triesLeft };
+      this.finish(request, "too_many_tries", "Too many wrong codes: nothing was paired");
+      return { ok: false, error: "too_many_tries" };
     }
-    // The user typed the attempt's code at `rlxd gate pair`.
-    if (from === "gate-pair") return this.confirmAtTerminal(this.codes.get(item.pairing.device) ?? "", decision);
-    // rlxd's own tray notification: only where rlxd has one.
-    return this.tray ? this.settle(item, "notification", decision) : null;
+    this.finish(request, "approved", "Confirmed with rlxd gate approve");
+    return { ok: true };
+  }
+
+  /** `rlxd gate deny <id>` for the oldest open request. */
+  denyAtHost(): PairingOutcome | null {
+    const request = this.oldestOpen();
+    if (!request) return null;
+    this.finish(request, "denied", "Denied with rlxd gate deny: nothing was paired");
+    return { ok: true };
+  }
+
+  /** The oldest open request expires. */
+  expire(): boolean {
+    const request = this.oldestOpen();
+    if (request) this.finish(request, "expired", "Expired: nothing was paired");
+    return Boolean(request);
+  }
+
+  /** Decides the oldest open request from outside the app it is about. Null when none is open. */
+  async decide(from: PairingDecider, decision: "approve" | "deny"): Promise<PairingOutcome | null> {
+    const request = this.oldestOpen();
+    const item = request ? this.itemFor(request.pending.requestId) : undefined;
+    if (!request || !item) return null;
+    if (from === "host") return decision === "approve" ? this.enterCode(request.pending.code) : this.denyAtHost();
+    const label = decision === "approve" ? PAIR_APPROVE : PAIR_DENY;
+    // Another paired app device answers (gate.pair_answer); rlx's TUI isn't the gate: its
+    // Approve gets not_gate, and its Deny is a dismissal, which pairs nothing.
+    const device: PendingDevice = from === "device" ? this.options.other : { surface: "tui", client: "rlx" };
+    const call =
+      from === "tui" && decision === "deny" ? this.options.pending.dismissFrom(device, item.id) : await this.options.pending.answerFrom(device, item.id, { kind: "choice", label });
+    return call.ok ? { ok: true } : { ok: false, error: call.error };
   }
 
   // ---- internals -----------------------------------------------------------------------------
 
-  private trust(): PairTrust {
-    return INSTALL_TRUST[this.install];
+  private record(): PairedDevice | undefined {
+    return this.list.find((d) => d.device === this.options.device);
   }
 
-  /** The paired devices whose pin holds now. */
+  private pinNow(): GatePin {
+    return binaryPin(this.build);
+  }
+
+  /** A pinned app whose binary isn't the one pinned (or one paired before pins). */
+  private pinChanged(device: PairedDevice): boolean {
+    return device.trust === "unsigned_user" && device.pin?.short !== this.pinNow().short;
+  }
+
+  /** This app's connection holds the gate role now. */
+  private isGate(): boolean {
+    const mine = this.record();
+    return Boolean(this.credential && mine && !this.pinChanged(mine) && !(this.signedRlxd && mine.trust !== "signed"));
+  }
+
+  /** The paired devices whose pairing holds: this app's not while its pin changed. */
   private paired(): PairedDevice[] {
-    const me = this.options.device;
-    const held = this.state.state === "pin_changed";
-    return this.list.filter((d) => !(held && d.name === me));
+    return this.list.filter((d) => !(d.device === this.options.device && (this.pinChanged(d) || !this.credential)));
   }
 
-  /**
-   * rlxd raises a request: a new attempt with its own code, and an item on the paired devices'
-   * Pending. Returns how this attempt can be confirmed.
-   */
-  private raise(device: string, trust: PairTrust, reason: "new" | "updated"): PairConfirm {
+  private pairedReply(device: PairedDevice): GatePaired {
+    return { status: "paired", credential: `cred-${device.device}`, device: device.device, route: device.route, trust: device.trust, ...(device.pin ? { pin: device.pin } : {}) };
+  }
+
+  private upsert(device: PairedDevice): void {
+    this.list = [...this.list.filter((d) => d.device !== device.device), device];
+    // Keep the order rlxd lists them in: this app where it was.
+    this.list.sort((a, b) => (a.device === this.options.device ? -1 : b.device === this.options.device ? 1 : 0));
+  }
+
+  private oldestOpen(): Request | undefined {
+    return [...this.requests.values()].find((r) => !r.outcome);
+  }
+
+  private itemFor(requestId: string): PendingItem | undefined {
+    return this.options.pending.openPairings().find((i) => i.pairing?.requestId === requestId);
+  }
+
+  /** A new request: its code, and an item on the paired devices' Pending (`gate.pair.requested`). */
+  private open(device: string, trust: "unsigned_user", pin: GatePin, rePair: boolean, byApp: boolean): Request {
     this.attempts += 1;
-    const code = attemptCode(this.attempts);
-    this.codes.set(device, code);
+    const requestId = `req-${this.attempts}`;
+    const pending: GatePending = {
+      status: "pending",
+      requestId,
+      code: attemptCode(this.attempts),
+      expiresAt: this.options.now() + REQUEST_TTL_MS,
+      device,
+      trust,
+      pin,
+      rePair,
+      confirm: ["device", "host"],
+    };
+    const request: Request = { pending, byApp, triesLeft: HOST_TRIES, waiters: [] };
+    this.requests.set(requestId, request);
     void this.options.pending.add({
-      key: `pair:${device}:${this.attempts}`,
+      key: `pair:${requestId}`,
       kind: "approval",
       asker: "rlx",
-      title: reason === "updated" ? `rlx was updated on ${device}` : "A device wants to pair",
-      text: pairingRequestText(device, trust),
+      title: rePair ? `rlx was updated on ${device}` : "A device wants to pair",
+      text: pairingRequestText(device, trust, pin),
       suggested: [
         { label: PAIR_APPROVE, description: "It can approve sends from then on" },
         { label: PAIR_DENY, description: "Nothing is paired" },
@@ -284,44 +368,41 @@ export class FakeGate implements GateApi {
       topic: "pairing",
       ownerOnly: true,
       createdAt: this.options.now(),
-      pairing: { device, trust, reason },
+      pairing: { requestId, device, trust, pin, rePair },
     });
-    return { code, tray: this.tray };
+    return request;
   }
 
-  /** rlxd settles a request itself (its tray, or `rlxd gate pair`), then carries out the decision. */
-  private settle(item: PendingItem, from: "notification" | "gate-pair", decision: "approve" | "deny"): PendingCall {
-    const closed = this.close(item, DECIDED_BY[from][decision]);
-    if (!closed || !item.pairing) return { ok: false, error: "not_open", item };
-    this.apply(item.pairing.device, item.pairing.trust, decision === "approve");
-    return { ok: true, item: closed };
+  private endAppRequests(reason: "expired" | "app_changed", delivery: string): void {
+    for (const request of this.requests.values()) if (request.byApp && !request.outcome) this.finish(request, reason, delivery);
   }
 
-  private close(item: PendingItem, delivery: string): PendingItem | null {
-    if (item.pairing) this.codes.delete(item.pairing.device);
-    return this.options.pending.closePairing(item.id, delivery);
-  }
-
-  /** rlxd carries out a decision: Approve pairs the device; Deny pairs nothing (an updated device loses its old pin too). */
-  private apply(device: string, trust: PairTrust, approved: boolean): void {
+  /**
+   * rlxd ends a request: approved pins the device (and gives this app its credential); anything
+   * else pairs nothing, and a denied re-pair loses the old pin too. Its waiter hears the outcome,
+   * and its Pending item closes where it is still open.
+   */
+  private finish(request: Request, outcome: "approved" | "denied" | "expired" | "too_many_tries" | "app_changed", delivery?: string): void {
+    if (request.outcome) return;
+    const { device, pin } = request.pending;
     const me = device === this.options.device;
-    this.codes.delete(device);
-    if (approved) {
-      const known = this.list.find((d) => d.name === device);
-      if (!known) this.list.push({ name: device, trust, route: "local", pairedAt: this.options.now() });
-      if (me) {
-        this.state = { state: "paired", device, trust };
-        this.current = "paired";
-      }
+    if (outcome === "approved") {
+      const paired: PairedDevice = { device, trust: request.pending.trust, route: "local", pin };
+      this.upsert(paired);
+      if (me) this.credential = `cred-${device}`;
+      request.outcome = this.pairedReply(paired);
+    } else if (outcome === "app_changed") {
+      request.outcome = { error: "not_gate", detail: { reason: "app_changed", device, pinned: this.record()?.pin ?? null, now: this.pinNow() } };
     } else {
-      this.list = this.list.filter((d) => d.name !== device);
-      if (me) this.state = { state: "unpaired", device, why: "denied" };
+      if (outcome === "denied") {
+        this.list = this.list.filter((d) => d.device !== device);
+        if (me) this.credential = null;
+      }
+      request.outcome = refused(outcome);
     }
-    this.changed();
-  }
-
-  private set(state: PairStatus): void {
-    this.state = state;
+    const item = this.itemFor(request.pending.requestId);
+    if (item) this.options.pending.closePairing(item.id, delivery ?? (outcome === "approved" ? `Paired: ${device} · ${trustLabel(request.pending.trust, pin)}` : "Nothing was paired"));
+    for (const waiter of request.waiters.splice(0)) waiter(structuredClone(request.outcome));
     this.changed();
   }
 

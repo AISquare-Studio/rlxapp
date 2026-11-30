@@ -1,12 +1,13 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { openShell } from "./helpers.ts";
 
-// Pairing this device on an unsigned build (the 2026-11-30 decision, option C), in the browser
-// preview. The confirm comes from outside the app: the preview's demo menus play another paired
-// device ("Desk PC"), `rlxd gate pair` in a terminal with the attempt's code, rlxd's tray (only
-// once rlxd has one) and rlx's TUI. The pairing view never has a control that confirms this
-// device's own pairing.
+// Pairing this device on an unsigned build (the 2026-11-30 decision, option C; rlx #57 part 3's
+// wire), in the browser preview. The confirm comes from outside the app: the preview's demo menus
+// play another paired device ("Desk PC"), the user entering the request's code at
+// `rlxd gate approve` in a terminal, and rlx's TUI. The pairing view never has a control that
+// confirms this device's own pairing.
 
+const CODE = /^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/;
 const nav = (page: Page) => page.getByRole("navigation", { name: "Navigation" });
 const view = (page: Page) => page.getByTestId("pairing-view");
 const state = (page: Page) => page.getByTestId("pairing-body");
@@ -33,10 +34,14 @@ async function expectNothingConfirmsItself(page: Page, waiting: string) {
   await expect(state(page)).toHaveAttribute("data-state", waiting);
 }
 
-async function pendingDemo(page: Page, item: string) {
-  await nav(page).getByRole("button", { name: /^Pending on you/ }).click();
+async function pendingMenu(page: Page, item: string) {
   await page.getByRole("button", { name: "More actions for Pending on you" }).click();
   await page.getByRole("menuitem", { name: item }).click();
+}
+
+async function pendingDemo(page: Page, item: string) {
+  await nav(page).getByRole("button", { name: /^Pending on you/ }).click();
+  await pendingMenu(page, item);
 }
 
 async function devicesDemo(page: Page, item: string) {
@@ -50,20 +55,21 @@ async function deviceLines(page: Page): Promise<string[]> {
   return page.getByTestId("device-line").allTextContents();
 }
 
-test("(a) a first pairing waits for a confirm from outside: the view shows the three ways, and nothing in it confirms", async ({ page }) => {
+test("(a) a first pairing waits for a confirm from outside: the view shows the code and the ways, and nothing in it confirms", async ({ page }) => {
   await openShell(page, { pairing: "new" });
   // The window opens on what's happening.
   await expect(view(page).getByRole("heading", { name: "Confirm this device" })).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId("pairing-device")).toHaveText("Work laptop · unsigned (weaker)");
-  // rlxd's tray can't confirm in 0.10.3, so it isn't offered; the terminal needs this attempt's code.
+  // rlxd's two ways in 0.10.3: a paired device, or the request's code at `rlxd gate approve`.
   await expect(page.getByTestId("pairing-ways").getByRole("listitem")).toHaveText([
     "On a device that's already paired, in Pending on you",
-    /^In a terminal, run rlxd gate pair and type [A-Z2-9]{3}-[A-Z2-9]{3}$/,
+    /^In a terminal, run rlxd gate approve req-\d+ Copy and enter [0-9A-Z]{4}-[0-9A-Z]{4}$/,
   ]);
-  await expect(page.getByTestId("pairing-code")).toHaveText(/^[A-Z2-9]{3}-[A-Z2-9]{3}$/);
-  await expect(state(page)).toHaveAttribute("data-state", "confirm_pending");
+  await expect(page.getByTestId("pairing-code")).toHaveText(CODE);
+  await expect(page.getByRole("button", { name: "Copy the command" })).toBeVisible();
+  await expect(state(page)).toHaveAttribute("data-state", "pending");
   await expect(page.getByTestId("read-only-status")).toHaveText(/Read-only until paired/);
-  await expectNothingConfirmsItself(page, "confirm_pending");
+  await expectNothingConfirmsItself(page, "pending");
   await expect(view(page)).not.toContainText(/dev mode/i);
 
   // Read-only: it sends nothing, and its own request never shows here.
@@ -79,21 +85,12 @@ test("(a) a first pairing waits for a confirm from outside: the view shows the t
 });
 
 for (const [way, item] of [
-  ["rlxd's tray, once rlxd has one", "Confirm pairing in rlx's notification (demo)"],
-  ["`rlxd gate pair` with the code", "Confirm pairing with rlxd gate pair (demo)"],
+  ["`rlxd gate approve` with the code", "Approve pairing with rlxd gate approve and its code (demo)"],
   ["a paired device", "Approve pairing on another device (demo)"],
 ] as const) {
   test(`(b) a confirm from ${way} pairs it, labelled 'unsigned (weaker)'`, async ({ page }) => {
     await openShell(page, { pairing: "new" });
-    await expect(state(page)).toHaveAttribute("data-state", "confirm_pending", { timeout: 15_000 });
-    if (item.includes("notification")) {
-      // Off by default: Pending's demo menu doesn't offer it, and the view doesn't list it.
-      await nav(page).getByRole("button", { name: /^Pending on you/ }).click();
-      await page.getByRole("button", { name: "More actions for Pending on you" }).click();
-      await expect(page.getByRole("menuitem", { name: item })).toHaveCount(0);
-      await page.keyboard.press("Escape");
-      await devicesDemo(page, "rlx's tray can confirm (demo)");
-    }
+    await expect(state(page)).toHaveAttribute("data-state", "pending", { timeout: 15_000 });
     await pendingDemo(page, item);
     await expect(page.getByTestId("read-only-status")).toHaveCount(0);
     expect(await deviceLines(page)).toEqual(["Work laptop · unsigned (weaker)", "Desk PC · signed"]);
@@ -101,6 +98,7 @@ for (const [way, item] of [
     await expect(mine).toContainText("This device");
     await mine.getByRole("button", { name: "Why" }).click();
     await expect(mine).toContainText("isn't signed yet");
+    await expect(mine).toContainText(/\(cdhash [0-9a-f]{12}\)/);
     await expect(mine).not.toContainText(/dev mode/i);
     // Paired: it sends again.
     await nav(page).getByRole("button", { name: /^Approvals/ }).click();
@@ -113,8 +111,9 @@ test("(c) after an update it's unconfirmed and read-only, and re-pairs only thro
   await devicesDemo(page, "Update rlx on this device (demo)");
   await expect(view(page).getByRole("heading", { name: "rlx was updated · confirm it's still you" })).toBeVisible();
   await expect(page.getByTestId("pairing-device")).toHaveText("Work laptop · unsigned (weaker)");
-  await expect(state(page)).toHaveAttribute("data-state", "pin_changed");
-  await expectNothingConfirmsItself(page, "pin_changed");
+  await expect(page.getByTestId("pairing-code")).toHaveText(CODE);
+  await expect(state(page)).toHaveAttribute("data-state", "pending");
+  await expectNothingConfirmsItself(page, "pending");
 
   // It sends nothing: Approve and send and a chat message wait.
   await nav(page).getByRole("button", { name: /^Approvals/ }).click();
@@ -122,44 +121,32 @@ test("(c) after an update it's unconfirmed and read-only, and re-pairs only thro
   await page.getByRole("list", { name: "Agent channels" }).getByRole("button", { name: /^Slack agent/ }).click();
   await expect(page.getByLabel("Message Slack agent")).toBeDisabled();
 
-  // A paired device's Deny would pair nothing; its Approve re-pairs it.
-  await pendingDemo(page, "Approve pairing on another device (demo)");
+  // A wrong code at the host's CLI costs a try and pairs nothing; a paired device's Approve re-pairs it.
+  await pendingDemo(page, "Enter a wrong code at rlxd gate approve (demo)");
+  await expect(page.getByText("rlxd: wrong code, 2 tries left")).toBeVisible();
+  await expect(page.getByTestId("read-only-status")).toBeVisible();
+  await pendingMenu(page, "Approve pairing on another device (demo)");
   await page.getByTestId("read-only-status").waitFor({ state: "detached" });
   expect(await deviceLines(page)).toEqual(["Work laptop · unsigned (weaker)", "Desk PC · signed"]);
   await page.getByRole("list", { name: "Agent channels" }).getByRole("button", { name: /^Slack agent/ }).click();
   await expect(page.getByLabel("Message Slack agent")).toBeEnabled();
 });
 
-test("a protected install (root- or admin-owned) pairs 'unsigned (protected install)', and an update doesn't re-pair it", async ({ page }) => {
-  await openShell(page);
-  await devicesDemo(page, "Reinstall as a protected install (demo)");
-  await expect(view(page).getByRole("heading", { name: "Confirm this device" })).toBeVisible();
-  await expect(page.getByTestId("pairing-device")).toHaveText("Work laptop · unsigned (protected install)");
-  await expectNothingConfirmsItself(page, "confirm_pending");
-  await pendingDemo(page, "Approve pairing on another device (demo)");
-  await page.getByTestId("read-only-status").waitFor({ state: "detached" });
-  // An update changes nothing: no pin, so no confirm, and it stays able to send.
-  await devicesDemo(page, "Update rlx on this device (demo)");
-  await expect(page.getByTestId("read-only-status")).toHaveCount(0);
-  expect(await deviceLines(page)).toEqual(["Work laptop · unsigned (protected install)", "Desk PC · signed"]);
-  await nav(page).getByRole("button", { name: /^Approvals/ }).click();
-  await expect(page.getByRole("button", { name: /Approve and send/ }).first()).toBeEnabled();
-});
-
-test("(d) a signed build's refusal says it pairs by its signature, with no hash path", async ({ page }) => {
+test("(d) a signed rlxd's signature_required says this build pairs by its signature, with no hash path", async ({ page }) => {
   await openShell(page, { pairing: "signed" });
   await expect(view(page).getByRole("heading", { name: "This build pairs by its signature" })).toBeVisible({ timeout: 15_000 });
-  await expect(state(page)).toHaveAttribute("data-state", "pin_refused_signed");
-  // No way to pin it by its hash: no ways list, no rlxd gate pair, nothing to ask with.
+  await expect(state(page)).toHaveAttribute("data-state", "signature_required");
+  // No way to pin it by its hash: no ways list, no command, no code, nothing to ask with.
   await expect(page.getByTestId("pairing-ways")).toHaveCount(0);
-  await expect(view(page)).not.toContainText("rlxd gate pair");
+  await expect(view(page)).not.toContainText("rlxd gate");
+  await expect(page.getByTestId("pairing-code")).toHaveCount(0);
   await expect(view(page).getByRole("button")).toHaveCount(0);
-  await expectNothingConfirmsItself(page, "pin_refused_signed");
+  await expectNothingConfirmsItself(page, "signature_required");
   await nav(page).getByRole("button", { name: /^Pending on you/ }).click();
   await expect(page.getByText(/wants to pair/)).toHaveCount(0);
 });
 
-test("(e) on a paired device the request is owner-only, the terminal's Approve gets not_gate, and Deny pairs nothing", async ({ page }) => {
+test("(e) on a paired device the request is owner-only, rlx's TUI gets not_gate, and Deny pairs nothing", async ({ page }) => {
   await openShell(page);
   await pendingDemo(page, "A device asks to pair (demo)");
   const card = page.getByTestId("pending-card").filter({ hasText: "New laptop wants to pair · unsigned (weaker)" });
@@ -168,17 +155,16 @@ test("(e) on a paired device the request is owner-only, the terminal's Approve g
   await expect(card.getByRole("group").getByRole("button")).toHaveCount(2);
   await expect(card.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
   await expect(card.getByRole("button", { name: "Deny", exact: true })).toBeVisible();
-  // A pairing is Approve or Deny: no note, no Dismiss.
+  // A pairing is Approve or Deny: no note, no Dismiss, and no code (a device needs none).
   await expect(card.getByRole("textbox")).toHaveCount(0);
   await expect(card.getByRole("button", { name: /^More actions/ })).toHaveCount(0);
+  await expect(card).not.toContainText(/[0-9A-Z]{4}-[0-9A-Z]{4}/);
 
-  // The terminal (rlx's TUI) can't approve it: not_gate, and the request stays.
-  await page.getByRole("button", { name: "More actions for Pending on you" }).click();
-  await page.getByRole("menuitem", { name: "Approve pairing in the terminal (demo)" }).click();
+  // rlx's TUI can't approve it: not_gate, and the request stays.
+  await pendingMenu(page, "Approve pairing in rlx's TUI (demo)");
   await expect(page.getByText("The terminal was told to answer on a paired device. Nothing was paired.")).toBeVisible();
   // Never assumed, however long it waits.
-  await page.getByRole("button", { name: "More actions for Pending on you" }).click();
-  await page.getByRole("menuitem", { name: "Skip ahead a day (demo)" }).click();
+  await pendingMenu(page, "Skip ahead a day (demo)");
   await expect(card).toBeVisible();
   await expect(page.getByTestId("assumed-card").filter({ hasText: "New laptop" })).toHaveCount(0);
 
@@ -193,6 +179,37 @@ test("(e) on a paired device the request is owner-only, the terminal's Approve g
   await pendingDemo(page, "A device asks to pair (demo)");
   await page.getByTestId("pending-card").filter({ hasText: "New laptop wants to pair" }).getByRole("button", { name: "Approve" }).click();
   await expect.poll(() => deviceLines(page)).toEqual(["Work laptop · unsigned (weaker)", "Desk PC · signed", "New laptop · unsigned (weaker)"]);
+});
+
+test("an expired request, or too many wrong codes, pairs nothing; asking again shows a new code", async ({ page }) => {
+  await openShell(page, { pairing: "new" });
+  await expect(page.getByTestId("pairing-code")).toHaveText(CODE, { timeout: 15_000 });
+  const first = await page.getByTestId("pairing-code").textContent();
+  await pendingDemo(page, "Let the pairing request expire (demo)");
+  await page.getByTestId("read-only-status").click();
+  await expect(view(page).getByRole("heading", { name: "The request expired" })).toBeVisible();
+  await expect(page.getByTestId("pairing-code")).toHaveCount(0);
+  await view(page).getByRole("button", { name: "Ask to pair again" }).click();
+  await expect(page.getByTestId("pairing-code")).toHaveText(CODE);
+  expect(await page.getByTestId("pairing-code").textContent()).not.toBe(first);
+  for (let i = 0; i < 3; i += 1) await pendingDemo(page, "Enter a wrong code at rlxd gate approve (demo)");
+  await expect(page.getByText("rlxd: too many wrong codes. Nothing was paired.")).toBeVisible();
+  await page.getByTestId("read-only-status").click();
+  await expect(view(page).getByRole("heading", { name: "Too many wrong codes" })).toBeVisible();
+});
+
+test("a protected install (root- or admin-owned) pairs 'unsigned (protected install)' with no pin, and an update doesn't re-pair it", async ({ page }) => {
+  await openShell(page);
+  // rlxd checks its path, owner and mode: it pairs at once, with no request and no code.
+  await devicesDemo(page, "Reinstall as a protected install (demo)");
+  await expect.poll(() => deviceLines(page)).toEqual(["Work laptop · unsigned (protected install)", "Desk PC · signed"]);
+  await expect(page.getByTestId("read-only-status")).toHaveCount(0);
+  // An update changes nothing: no pin, so no confirm, and it stays able to send.
+  await devicesDemo(page, "Update rlx on this device (demo)");
+  await expect(page.getByTestId("read-only-status")).toHaveCount(0);
+  expect(await deviceLines(page)).toEqual(["Work laptop · unsigned (protected install)", "Desk PC · signed"]);
+  await nav(page).getByRole("button", { name: /^Approvals/ }).click();
+  await expect(page.getByRole("button", { name: /Approve and send/ }).first()).toBeEnabled();
 });
 
 test("Devices: Unpair is in each line's ⋯ and asks first; Why is behind a reveal", async ({ page }) => {

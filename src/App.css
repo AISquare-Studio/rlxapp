@@ -3842,6 +3842,21 @@ label.account-option,
   font-size: var(--rlx-text-sm);
 }
 
+/* Copies the command, never the code: the user types the code. */
+.pairing__copy {
+  padding: 0 var(--rlx-space-1);
+  border: 0;
+  background: transparent;
+  color: var(--rlx-muted);
+  font: inherit;
+  font-size: var(--rlx-text-sm);
+  cursor: pointer;
+}
+
+.pairing__copy:hover {
+  color: var(--rlx-foreground);
+}
+
 .pairing__code {
   font-weight: 600;
   letter-spacing: 0.08em;

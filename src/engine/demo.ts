@@ -14,12 +14,14 @@ import type { PendingCall } from "../core/pending.ts";
 export type PairingScenario = "paired" | "new" | "updated" | "signed";
 
 /**
- * Who decides a pairing request from outside the app being paired: rlxd's own notification (only
- * where its tray can confirm), `rlxd gate pair` in a terminal with the attempt's code (both
- * settle it in rlxd itself), another paired app device ("Desk PC") through Pending, or rlx's TUI
- * through Pending, whose Approve gets not_gate.
+ * Who decides a pairing request from outside the app being paired: another paired app device
+ * ("Desk PC", `gate.pair_answer` through Pending), the user at the host's CLI (`rlxd gate approve`
+ * with the code, or `rlxd gate deny`), or rlx's TUI through Pending, whose Approve gets not_gate.
  */
-export type PairingDecider = "notification" | "gate-pair" | "device" | "tui";
+export type PairingDecider = "device" | "host" | "tui";
+
+/** What the outsider was told: done, or refused (`not_gate`, `wrong_code` with `triesLeft`, …). */
+export type PairingOutcome = { ok: true } | { ok: false; error: string; triesLeft?: number };
 
 /**
  * How this app was installed: `user`, a user-writable install (the macOS drag-install, the
@@ -72,16 +74,17 @@ export interface DemoControls {
   installKind(): InstallKind;
   /** Reinstalls this app as `kind`: a fresh install, so it starts as a new device and asks to pair. */
   reinstall(kind: InstallKind): void;
-  /** rlxd's tray can confirm a pairing (after 0.10.3; off by default). */
-  trayConfirm(): boolean;
-  setTrayConfirm(on: boolean): void;
   /** Another app device asks to pair with this host: its request shows in Pending on the paired devices. */
   requestPairingElsewhere(): void;
   /**
    * Decides the oldest open pairing request from outside the app it is about (never from that
    * app). Resolves with rlxd's answer to that surface, or null when no request is open.
    */
-  decidePairing(from: PairingDecider, decision: "approve" | "deny"): Promise<PendingCall | null>;
+  decidePairing(from: PairingDecider, decision: "approve" | "deny"): Promise<PairingOutcome | null>;
+  /** The user enters `code` at `rlxd gate approve` for the oldest open request: a wrong one costs a try. Null when none is open. */
+  enterPairingCode(code: string): PairingOutcome | null;
+  /** The oldest open pairing request expires; false when none is open. */
+  expirePairing(): boolean;
 
   /** The accounts' scenario now. */
   accountScenario(): AccountScenario;

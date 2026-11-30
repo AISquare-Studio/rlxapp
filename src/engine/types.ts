@@ -288,95 +288,116 @@ export interface PendingApi {
 }
 
 /**
- * How rlxd trusts a paired app device, as `rlxd gate devices` labels it. An unsigned build is
- * never called dev mode.
- * - `signed`: it checks the app's code signature.
- * - `unsigned (weaker)`: an unsigned build in a user-writable install (the macOS drag-install,
- *   the per-user NSIS install, the AppImage), pinned to its executable's hash (the cdhash on
- *   macOS, the file hash elsewhere) plus the per-device credential and the uid, so any update
- *   re-pairs.
- * - `unsigned (protected install)`: an unsigned build that root or an administrator installed
- *   (.deb/.rpm, the MSI in %ProgramFiles%). It pairs on its path, owner and mode, with no pin
- *   and no re-pair on update.
- * - `dev mode`: rlxd's developer mode, which pins nothing.
+ * rlxd's per-device gate, pairing included (rlx #57 part 3). Names follow the wire, camel-cased
+ * like the rest of this file (`request_id` is `requestId`).
+ *
+ * How rlxd trusts an app device (`GateTrust`):
+ * - `signed`: signed by rlx.app's publisher, as this rlxd was built to require;
+ * - `unsigned_protected`: unsigned, installed where only root or an administrator can write
+ *   (.deb/.rpm, the per-machine MSI). It is checked on its path, owner and mode, with no pin and
+ *   no re-pair on update;
+ * - `unsigned_user`: unsigned, installed where the user can write (the macOS drag-install, the
+ *   per-user NSIS, the AppImage). Pinned to its executable's hash at a pairing confirmed outside
+ *   the app: "unsigned (weaker)". Any update re-pairs;
+ * - `dev`: rlxd's gate dev mode, which checks no identity. Never in a release build.
  */
-export type PairTrust = "signed" | "unsigned (weaker)" | "unsigned (protected install)" | "dev mode"; // align to rlx #57
+export type GateTrust = "dev" | "unsigned_user" | "unsigned_protected" | "signed";
+
+/** An `unsigned_user` app's pin: its executable's hash (the cdhash on macOS, SHA-256 elsewhere), shown by its first 12 hex digits. */
+export interface GatePin {
+  kind: "cdhash" | "sha256";
+  short: string;
+}
+
+/** `gate.pair` / `gate.pair_wait`'s `paired` reply, and `hello`'s for a paired app. */
+export interface GatePaired {
+  status: "paired";
+  /** `gate_credential`: this device's own credential (`rlxd gate unpair` revokes it alone). */
+  credential: string;
+  device: string;
+  route: "local" | "ssh";
+  trust: GateTrust;
+  pin?: GatePin;
+}
+
+/** Where a pending request can be confirmed: a paired app device, or the host's CLI (`rlxd gate approve`). */
+export type GateConfirmWay = "device" | "host";
 
 /**
- * How a waiting pairing can be confirmed, outside this app. rlxd generates `code` for each
- * attempt: the user types it at `rlxd gate pair` in an interactive terminal, so the app shows it
- * (showing it confirms nothing). `tray`: rlxd's own tray can confirm it too. That comes after
- * 0.10.3, so it is off unless rlxd says so.
+ * `gate.pair`'s `pending` reply: the request waits for a confirm from outside this app. The app
+ * shows `code` (`XXXX-XXXX`, Crockford base32), which the user enters at
+ * `rlxd gate approve <requestId>` in a terminal; showing it confirms nothing. Each attempt has its
+ * own code: a new attempt voids the old one.
  */
-export interface PairConfirm { // align to rlx #57
+export interface GatePending {
+  status: "pending";
+  requestId: string;
   code: string;
-  tray: boolean;
+  /** `expires_at`, epoch ms. */
+  expiresAt: number;
+  device: string;
+  trust: "unsigned_user";
+  pin: GatePin;
+  /** `re_pair`: this app was paired before, and its binary changed. */
+  rePair: boolean;
+  confirm: GateConfirmWay[];
 }
 
-/**
- * This app device's pairing with its host's rlxd (`gate.status`). The app never confirms its
- * own pairing: a request waits for a confirm from outside the app (rlxd's own notification, the
- * user-run `rlxd gate pair`, or an already-paired device), and only that moves it to `paired`.
- */
-export type PairStatus = // align to rlx #57
-  /** The gate role: this device approves sends. */
-  | { state: "paired"; device: string; trust: PairTrust }
-  /** A first pairing waits for its outside confirm. */
-  | { state: "confirm_pending"; device: string; trust: PairTrust; confirm: PairConfirm }
-  /**
-   * This app's binary changed (an update) since it was pinned. Its old credential alone never
-   * moves the pin: rlxd asked for the same outside confirm, and the app is unconfirmed until then.
-   */
-  | { state: "pin_changed"; device: string; trust: PairTrust; confirm: PairConfirm }
-  /**
-   * Not paired. `why`: the confirm was denied, or the device was unpaired (`rlxd gate unpair`).
-   * Without one, rlxd hasn't seen a request from it yet.
-   */
-  | { state: "unpaired"; device: string; why?: "denied" | "unpaired" }
-  /** This rlxd is a signed build (its Team ID / Windows publisher constants are set): it refuses the hash pin. */
-  | { state: "pin_refused_signed"; device: string };
+/** `not_gate`'s `detail.reason` for pairing. */
+export type GateReason =
+  /** At `hello`, or while waiting: the app's binary changed since it was pinned. Re-pair. */
+  | "app_changed"
+  /** A signed rlxd (its signer set at build) and an unsigned app: no hash pin. */
+  | "signature_required"
+  /** A device answered its own request. */
+  | "self_confirm"
+  /** The code entered at `rlxd gate approve` was wrong (`triesLeft` more). */
+  | "wrong_code"
+  /** `gate.pair_wait` from a connection that didn't make the request. */
+  | "not_the_requester"
+  | "denied"
+  | "expired"
+  | "too_many_tries";
 
-/** What rlxd answers a pairing call that didn't apply. */
-export type GateRefusal = // align to rlx #57
-  /** The binary changed: the old credential doesn't move the pin; an outside confirm does. */
-  | "pin_changed"
-  /** A signed rlxd refuses unsigned-pin pairing (no hash path). */
-  | "pin_refused_signed"
-  /** Not this connection's to do: only a paired app device unpairs devices. */
-  | "not_gate"
-  | "not_found";
+/** rlxd's refusal of a gate call. `not_gate` says why, where it can. */
+export type GateRefusal =
+  | { error: "not_gate"; detail: { reason: "app_changed"; device: string; pinned: GatePin | null; now: GatePin } }
+  | { error: "not_gate"; detail: { reason: "wrong_code"; triesLeft: number } }
+  | { error: "not_gate"; detail?: { reason: Exclude<GateReason, "app_changed" | "wrong_code"> } }
+  | { error: "not_found" };
 
-/** `gate.pair`'s answer: the request is pending its outside confirm (or already paired), or why not. */
-export type PairResult = { ok: true; state: "paired" | "confirm_pending"; trust: PairTrust } | { ok: false; error: GateRefusal }; // align to rlx #57
-
-/** One of the host's paired app devices (`gate.devices`), with how rlxd trusts it. */
+/** One of the host's paired app devices (`gate.devices`). */
 export interface PairedDevice {
-  name: string;
-  trust: PairTrust;
-  route?: "local" | "ssh";
-  /** When its pairing was confirmed (epoch ms). */
-  pairedAt?: number;
+  device: string;
+  trust: GateTrust;
+  route: "local" | "ssh";
+  pin?: GatePin;
 }
 
 /**
- * rlxd's per-device gate (`gate.*`; rlx #57 adds the unsigned pin). Every name here is
- * provisional until #57 lands. Nothing on it confirms a pairing: the confirm comes from outside
- * the app being paired.
+ * rlxd's per-device gate (`gate.*`). Nothing here confirms this app's own pairing: rlxd asks a
+ * paired device (`gate.pair.requested`, answered with `gate.pair_answer`) or the user at the
+ * host's CLI (`rlxd gate approve <id>`, with the code, in an interactive terminal).
  */
 export interface GateApi {
-  /** `gate.status`: this device's pairing. */
-  status(): Promise<PairStatus>; // align to rlx #57
   /**
-   * `gate.pair`: this app asks rlxd to pair it. It only asks: rlxd raises the confirm in its own
-   * notification and on the paired devices, and `rlxd gate pair` in a terminal confirms it too.
+   * `hello` as the app role, with this app's credential: `paired`, or `not_gate` (`app_changed`
+   * after an update, which starts a re-pair; `signature_required`). Null while this app holds no
+   * credential (never paired, or revoked): it hasn't paired, and asks with `pair`.
    */
-  pair(): Promise<PairResult>; // align to rlx #57
-  /** `gate.devices`: the host's paired app devices, with their trust. */
-  devices(): Promise<PairedDevice[]>; // align to rlx #57
+  hello(): Promise<GatePaired | GateRefusal | null>;
+  /** `gate.pair`, with the credential when it has one (a re-pair). `pending` for every unsigned_user approval. */
+  pair(): Promise<GatePaired | GatePending | GateRefusal>;
+  /** `gate.pair_wait {request_id}` on this connection: resolves once the request is decided. */
+  pairWait(requestId: string): Promise<GatePaired | GateRefusal>;
+  /** `gate.pair_answer`: this paired device answers another device's request (no code). */
+  pairAnswer(requestId: string, approve: boolean): Promise<{ ok: true } | GateRefusal>;
+  /** `gate.devices`: the host's paired app devices, with their trust and pin. */
+  devices(): Promise<PairedDevice[]>;
   /** `gate.unpair <device>`: revokes one device's credential; the others keep theirs. Only a paired app device may. */
-  unpair(device: string): Promise<{ ok: true } | { ok: false; error: GateRefusal }>; // align to rlx #57
-  /** `gate.changed`: this device's pairing or the device list changed. */
-  onChanged(listener: () => void): Unsubscribe; // align to rlx #57
+  unpair(device: string): Promise<{ ok: true } | GateRefusal>;
+  /** `gate.paired`, `gate.pair.requested`, or the device list changed. */
+  onChanged(listener: () => void): Unsubscribe;
 }
 
 export interface Engine {

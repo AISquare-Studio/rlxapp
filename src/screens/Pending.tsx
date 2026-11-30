@@ -64,12 +64,11 @@ export function Pending() {
               }),
           })),
         ),
-        // Pairing: a device asks, and outsiders decide its request. They play rlxd's own
-        // notification, `rlxd gate pair`, another paired device, and rlx's TUI (not_gate). None of
-        // them is this app: it never confirms its own pairing.
+        // Pairing: a device asks, and outsiders decide its request: another paired device, the
+        // user at the host's CLI (`rlxd gate approve` with the code), and rlx's TUI (not_gate).
+        // None of them is this app: it never confirms its own pairing.
         { label: "A device asks to pair (demo)", onSelect: () => demo.requestPairingElsewhere() },
-        // rlxd's tray confirms only where it has one (after 0.10.3).
-        ...PAIRING_DEMO.filter(({ from }) => from !== "notification" || demo.trayConfirm()).map(({ from, decision, label }) => ({
+        ...PAIRING_DEMO.map(({ from, decision, label }) => ({
           label,
           onSelect: () =>
             void demo.decidePairing(from, decision).then((result) => {
@@ -77,6 +76,15 @@ export function Pending() {
               else if (!result.ok && result.error === "not_gate") toast("The terminal was told to answer on a paired device. Nothing was paired.", "info");
             }),
         })),
+        {
+          label: "Enter a wrong code at rlxd gate approve (demo)",
+          onSelect: () => {
+            const result = demo.enterPairingCode("0000-0000");
+            if (!result) toast("No pairing request is waiting.", "info");
+            else if (!result.ok) toast(result.error === "wrong_code" ? `rlxd: wrong code, ${result.triesLeft ?? 0} tries left` : "rlxd: too many wrong codes. Nothing was paired.", "info");
+          },
+        },
+        { label: "Let the pairing request expire (demo)", onSelect: () => void (demo.expirePairing() || toast("No pairing request is waiting.", "info")) },
       ]
     : [];
 
@@ -131,11 +139,11 @@ export function Pending() {
 
 /** The demo's outsiders for a pairing request, in the Pending ⋯ menu. */
 const PAIRING_DEMO: { from: PairingDecider; decision: "approve" | "deny"; label: string }[] = [
-  { from: "notification", decision: "approve", label: "Confirm pairing in rlx's notification (demo)" },
-  { from: "gate-pair", decision: "approve", label: "Confirm pairing with rlxd gate pair (demo)" },
   { from: "device", decision: "approve", label: "Approve pairing on another device (demo)" },
   { from: "device", decision: "deny", label: "Deny pairing on another device (demo)" },
-  { from: "tui", decision: "approve", label: "Approve pairing in the terminal (demo)" },
+  { from: "host", decision: "approve", label: "Approve pairing with rlxd gate approve and its code (demo)" },
+  { from: "host", decision: "deny", label: "Deny pairing with rlxd gate deny (demo)" },
+  { from: "tui", decision: "approve", label: "Approve pairing in rlx's TUI (demo)" },
 ];
 
 /** Answers an item and says where the answer went. */
@@ -185,7 +193,7 @@ function PendingCard({ item, now, onAnswered }: { item: PendingItem; now: number
       {item.pairing ? (
         <details className="fold" data-testid="pairing-request-why">
           <summary>Why</summary>
-          <p className="muted">{requestWhy(item.pairing.device, item.pairing.trust)}</p>
+          <p className="muted">{requestWhy(item.pairing.device, item.pairing.pin)}</p>
         </details>
       ) : null}
       <Answers item={item} primary={item.pairing ? PAIR_APPROVE : approval ? APPROVE_CHOICE : undefined} onAnswer={answer} disabled={readOnly} />

@@ -1,20 +1,19 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { PairingDecider } from "../engine/demo.ts";
 import { FakeEngine, type FakeEngineOptions } from "../engine/fake/FakeEngine.ts";
-import { NEW_DEVICE, attemptCode } from "../engine/fake/gate.ts";
+import { HOST_TRIES, NEW_DEVICE, attemptCode, binaryPin } from "../engine/fake/gate.ts";
 import { OTHER_DEVICE, THIS_DEVICE } from "../engine/fake/pending.ts";
-import type { PairStatus } from "../engine/types.ts";
+import type { GatePending, GatePin } from "../engine/types.ts";
 import type { Settings } from "../state/model.ts";
 import { SLACK } from "./connectors.ts";
 import { DeviceStore } from "./device.ts";
 import { FakeCore } from "./fake/FakeCore.ts";
 import { HOLD_MS } from "./gate.ts";
 import { MemoryHostStore } from "./host.ts";
-import { confirmWays, deviceLine, isConfirmed, isReadOnly, pairingRequestText, pairingView, trustWhy } from "./pairing.ts";
-import { APPROVE_CHOICE, PAIR_APPROVE, PAIR_DENY, canAssume, decidedLine, type PendingDevice, type PendingItem } from "./pending.ts";
+import { confirmWays, deviceLine, isConfirmed, isReadOnly, pairingRequestText, pairingView, trustLabel, trustWhy, type Pairing } from "./pairing.ts";
+import { APPROVE_CHOICE, PAIR_APPROVE, PAIR_DENY, canAssume, decidedLine, type PendingDevice } from "./pending.ts";
 
 // Pairing this device on an unsigned build (the 2026-11-30 decision, option C), on FakeCore over
-// the FakeEngine, whose FakeGate plays rlxd's per-device gate with the unsigned pin (rlx #57).
+// the FakeEngine, whose FakeGate plays rlxd's gate as rlx #57 part 3's wire has it.
 
 const cores: FakeCore[] = [];
 afterEach(() => {
@@ -31,104 +30,125 @@ function make(engineOptions: FakeEngineOptions = {}, settings?: Partial<Settings
 }
 
 const ME = THIS_DEVICE.name ?? "";
+const DESK = OTHER_DEVICE.name ?? "";
+const CODE = /^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/;
 const pairing = (core: FakeCore) => core.snapshot().pairing;
+const request = (core: FakeCore): GatePending => {
+  const p = pairing(core);
+  if (p?.state !== "pending") throw new Error(`not pending: ${p?.state ?? "null"}`);
+  return p.request;
+};
 const sent = (core: FakeCore) => core.snapshot().activity.filter((a) => a.id.startsWith("act-d")).length;
-const ownRequest = async (engine: FakeEngine) => (await engine.pending.list()).find((i) => i.pairing?.device === ME && i.status === "open");
-const UNWEAK = "unsigned (weaker)";
-const PROTECTED = "unsigned (protected install)";
-const CONFIRM = { code: "K7Q-4MD", tray: false };
-/** A waiting state, whatever its attempt's code. */
-const waiting = (state: "confirm_pending" | "pin_changed", trust: string = UNWEAK) => ({ state, device: ME, trust, confirm: { code: expect.stringMatching(/^[A-Z2-9]{3}-[A-Z2-9]{3}$/), tray: false } });
+const ownItem = async (engine: FakeEngine) => (await engine.pending.list()).find((i) => i.pairing?.device === ME && i.status === "open");
+const pinned = (pin: GatePin = binaryPin(1)) => ({ state: "paired", device: ME, trust: "unsigned_user", pin }) satisfies Pairing;
+const SAMPLE: GatePending = { status: "pending", requestId: "req-1", code: "7KQ4-M2DX", expiresAt: 0, device: ME, trust: "unsigned_user", pin: binaryPin(1), rePair: false, confirm: ["device", "host"] };
 
 /**
  * Everything the app can do about its own pairing, through the core and through its own
  * connection to rlxd. None of it may confirm this device: only outsiders can.
  */
 async function tryEverythingFromInside(engine: FakeEngine, core: FakeCore): Promise<void> {
-  const own = await ownRequest(engine);
-  if (!own) throw new Error("rlxd raised no request for this device");
-  await core.askToPair();
-  await engine.gate.pair();
+  const own = await ownItem(engine);
+  if (!own?.pairing) throw new Error("rlxd raised no request for this device");
+  const requestId = own.pairing.requestId;
   await core.answerPending(own.id, { kind: "choice", label: PAIR_APPROVE });
   await core.answerPending(own.id, { kind: "text", text: "it's me" });
-  // The app's own connection answering its own request, as rlxd sees it: refused.
+  // The app's own connection answering its own request, as rlxd sees it: self_confirm.
+  await expect(engine.gate.pairAnswer(requestId, true)).resolves.toEqual({ error: "not_gate", detail: { reason: "self_confirm" } });
   await expect(engine.pending.answer(own.id, { kind: "choice", label: PAIR_APPROVE })).resolves.toMatchObject({ status: "open" });
   await core.unpairDevice(ME);
   await core.markPendingSeen();
+  // Asking again only makes a new request.
+  await core.askToPair();
 }
 
 describe("pairing's words and rules", () => {
-  it("labels an unsigned build 'unsigned (weaker)' everywhere, and never dev mode", () => {
-    expect(deviceLine("Work laptop", UNWEAK)).toBe("Work laptop · unsigned (weaker)");
-    expect(deviceLine("Desk PC", "signed")).toBe("Desk PC · signed");
-    expect(deviceLine("Build box", "dev mode")).toBe("Build box · dev mode");
-    expect(pairingRequestText("New laptop", UNWEAK)).toBe("New laptop wants to pair · unsigned (weaker)");
-    for (const state of ["confirm_pending", "pin_changed", "paired"] as const) {
-      const view = pairingView({ state, device: ME, trust: UNWEAK, confirm: CONFIRM } as PairStatus);
-      expect(view.device).toBe("Work laptop · unsigned (weaker)");
-      expect(JSON.stringify(view)).not.toMatch(/dev mode/i);
+  it("labels a pinned unsigned_user 'unsigned (weaker)' everywhere, and never dev mode", () => {
+    expect(trustLabel("unsigned_user", binaryPin(1))).toBe("unsigned (weaker)");
+    expect(trustLabel("unsigned_user")).toBe("unsigned (not pinned yet)");
+    expect(trustLabel("unsigned_protected")).toBe("unsigned (protected install)");
+    expect(trustLabel("signed")).toBe("signed");
+    expect(trustLabel("dev")).toBe("dev mode");
+    expect(deviceLine("Work laptop", "unsigned_user", binaryPin(1))).toBe("Work laptop · unsigned (weaker)");
+    expect(pairingRequestText("New laptop", "unsigned_user", binaryPin(2, "sha256"))).toBe("New laptop wants to pair · unsigned (weaker)");
+    for (const p of [{ state: "pending", request: SAMPLE }, { state: "pending", request: { ...SAMPLE, rePair: true } }, pinned()] satisfies Pairing[]) {
+      expect(pairingView(p).device).toBe("Work laptop · unsigned (weaker)");
+      expect(JSON.stringify(pairingView(p))).not.toMatch(/dev mode/i);
     }
-    expect(trustWhy(UNWEAK)).not.toMatch(/dev mode/i);
-    // A root- or admin-owned install has no pin: its own label, and no re-pair on update.
-    expect(deviceLine("Work laptop", PROTECTED)).toBe("Work laptop · unsigned (protected install)");
-    expect(trustWhy(PROTECTED)).toMatch(/Updates don't ask again/);
+    // Why shows the pin; a protected install has none, and no re-pair.
+    expect(trustWhy("unsigned_user", { kind: "cdhash", short: "3f9a1c0b7e2d" })).toMatch(/cdhash 3f9a1c0b7e2d/);
+    expect(trustWhy("unsigned_protected")).toMatch(/Updates don't ask again/);
   });
 
-  it("lists the outside ways (the tray only where rlxd has one), with the attempt's code, and no way in the app to confirm", () => {
-    expect(confirmWays(CONFIRM).map((w) => w.id)).toEqual(["device", "terminal"]);
-    expect(confirmWays(CONFIRM).find((w) => w.id === "terminal")).toMatchObject({ command: "rlxd gate pair", code: "K7Q-4MD" });
-    expect(confirmWays({ ...CONFIRM, tray: true }).map((w) => w.id)).toEqual(["device", "terminal", "notification"]);
-    // Every state's view: at most one action, and it only asks again (never confirms).
-    const states: PairStatus[] = [
-      { state: "unpaired", device: ME },
-      { state: "unpaired", device: ME, why: "denied" },
-      { state: "unpaired", device: ME, why: "unpaired" },
-      { state: "confirm_pending", device: ME, trust: UNWEAK, confirm: CONFIRM },
-      { state: "pin_changed", device: ME, trust: UNWEAK, confirm: CONFIRM },
-      { state: "pin_refused_signed", device: ME },
-      { state: "paired", device: ME, trust: UNWEAK },
+  it("lists rlxd's ways with the request's code and command, and no way in the app to confirm", () => {
+    expect(confirmWays(SAMPLE)).toEqual([
+      { id: "device", text: "On a device that's already paired, in Pending on you" },
+      { id: "host", text: "In a terminal, run", command: "rlxd gate approve req-1", code: "7KQ4-M2DX" },
+    ]);
+    const states: Pairing[] = [
+      { state: "not_paired" },
+      ...(["denied", "expired", "too_many_tries", "not_the_requester", "unpaired"] as const).map((reason) => ({ state: "not_paired" as const, reason })),
+      { state: "pending", request: SAMPLE },
+      { state: "app_changed", device: ME, pinned: binaryPin(1), now: binaryPin(2) },
+      { state: "signature_required" },
+      pinned(),
     ];
-    // Only a denied or unpaired device offers to ask again; only a waiting one lists the ways.
-    expect(states.filter((status) => pairingView(status).ask)).toEqual([states[1], states[2]]);
-    expect(states.filter((status) => pairingView(status).ways.length).map((status) => status.state)).toEqual(["confirm_pending", "pin_changed"]);
+    // Only a request that ended (or an unpair) offers to ask again; only a waiting one lists the ways.
+    expect(states.filter((p) => pairingView(p).ask).map((p) => (p.state === "not_paired" ? p.reason : p.state))).toEqual(["denied", "expired", "too_many_tries", "not_the_requester", "unpaired"]);
+    expect(states.filter((p) => pairingView(p).ways.length).map((p) => p.state)).toEqual(["pending"]);
+    expect(pairingView({ state: "pending", request: { ...SAMPLE, rePair: true } }).title).toBe("rlx was updated · confirm it's still you");
+    expect(pairingView({ state: "signature_required" })).toMatchObject({ title: "This build pairs by its signature", ways: [], ask: false });
   });
 
   it("is read-only until paired, failing closed before the first read", () => {
     expect(isConfirmed(null)).toBe(false);
     expect(isReadOnly(null)).toBe(false);
-    expect(isConfirmed({ state: "paired", device: ME, trust: UNWEAK })).toBe(true);
-    for (const state of ["confirm_pending", "pin_changed"] as const) {
-      expect(isConfirmed({ state, device: ME, trust: UNWEAK, confirm: CONFIRM })).toBe(false);
-      expect(isReadOnly({ state, device: ME, trust: UNWEAK, confirm: CONFIRM })).toBe(true);
+    expect(isConfirmed(pinned())).toBe(true);
+    for (const p of [{ state: "pending", request: SAMPLE }, { state: "not_paired" }, { state: "signature_required" }] satisfies Pairing[]) {
+      expect(isConfirmed(p)).toBe(false);
+      expect(isReadOnly(p)).toBe(true);
     }
-    expect(isReadOnly({ state: "pin_refused_signed", device: ME })).toBe(true);
   });
 });
 
 describe("FakeCore: unsigned pairing, confirmed only from outside the app", () => {
-  it("(a) an unsigned first pairing goes to confirm_pending, and nothing the app can do confirms it", async () => {
+  it("(a) a first pairing goes pending with the request's code, and nothing the app can do confirms it", async () => {
     const { engine, core } = make({ pairing: "new" });
-    // The core asks on its own: rlxd has never seen this device.
-    await vi.waitFor(() => expect(pairing(core)).toEqual(waiting("confirm_pending")));
-    const own = await ownRequest(engine);
+    // The core asks on its own at first connect: it holds no credential.
+    await vi.waitFor(() => expect(pairing(core)?.state).toBe("pending"));
+    expect(request(core)).toMatchObject({ device: ME, trust: "unsigned_user", pin: binaryPin(1), rePair: false, confirm: ["device", "host"], code: attemptCode(1) });
+    expect(request(core).code).toMatch(CODE);
+    const own = await ownItem(engine);
     expect(own).toMatchObject({ kind: "approval", topic: "pairing", ownerOnly: true, text: "Work laptop wants to pair · unsigned (weaker)" });
     // This device never lists its own request, so it never draws its Approve.
     await core.markPendingSeen();
     expect(core.snapshot().pending.some((i) => i.pairing)).toBe(false);
 
     await tryEverythingFromInside(engine, core);
-    expect(pairing(core)).toEqual(waiting("confirm_pending"));
+    expect(pairing(core)?.state).toBe("pending");
     expect(core.snapshot().gateDevices).not.toContain(ME);
-    expect((await ownRequest(engine))?.status).toBe("open");
-
     // The core's pairing calls only ask, or unpair: none of its methods confirms a pairing.
-    const calls = Object.getOwnPropertyNames(FakeCore.prototype).filter((name) => /pair/i.test(name) && !/^(readGate|pairedNow)$/.test(name));
+    const calls = Object.getOwnPropertyNames(FakeCore.prototype).filter((name) => /pair/i.test(name) && !/^(readGate|pairedNow|setPairing|paired)$/.test(name));
     expect(calls.sort()).toEqual(["askToPair", "unpairDevice"]);
+  });
+
+  it("(a) a new attempt replaces the code: the old one no longer works", async () => {
+    const { engine, core } = make({ pairing: "new" });
+    await vi.waitFor(() => expect(pairing(core)?.state).toBe("pending"));
+    const first = request(core);
+    await core.askToPair();
+    const second = request(core);
+    expect(second.requestId).not.toBe(first.requestId);
+    expect(second.code).toBe(attemptCode(2));
+    expect(second.code).not.toBe(first.code);
+    expect(engine.enterPairingCode(first.code)).toMatchObject({ ok: false, error: "wrong_code" });
+    expect(engine.enterPairingCode(second.code)).toEqual({ ok: true });
+    await vi.waitFor(() => expect(pairing(core)).toEqual(pinned()));
   });
 
   it("(a) sends nothing while it waits: no send, no approval, no answer, no message", async () => {
     const { engine, core } = make({ pairing: "new", seed: true });
-    await vi.waitFor(() => expect(pairing(core)?.state).toBe("confirm_pending"));
+    await vi.waitFor(() => expect(pairing(core)?.state).toBe("pending"));
     const before = core.snapshot();
     await expect(core.send("d-seed-1")).resolves.toBe("refused");
     await core.approveAndSend("d-seed-1");
@@ -145,77 +165,66 @@ describe("FakeCore: unsigned pairing, confirmed only from outside the app", () =
     expect((await engine.pending.show("pnd-seed-absent-write"))?.status).toBe("open");
   });
 
-  for (const from of ["notification", "gate-pair", "device"] as const satisfies readonly PairingDecider[]) {
-    it(`(b) a confirm from ${from === "gate-pair" ? "`rlxd gate pair`" : from === "device" ? "a paired device" : "rlxd's notification"} pairs it, 'unsigned (weaker)'`, async () => {
-      // rlxd's tray confirms only where rlxd has one (after 0.10.3): on here for that way.
-      const { engine, core } = make({ pairing: "new", seed: true, trayConfirm: from === "notification" });
-      await vi.waitFor(() => expect(pairing(core)?.state).toBe("confirm_pending"));
-      const result = await engine.decidePairing(from, "approve");
-      expect(result).toMatchObject({ ok: true });
-      await vi.waitFor(() => expect(pairing(core)).toEqual({ state: "paired", device: ME, trust: UNWEAK }));
-      expect(core.snapshot().devices).toContainEqual(expect.objectContaining({ name: ME, trust: UNWEAK }));
+  for (const from of ["device", "host"] as const) {
+    it(`(b) a confirm from ${from === "device" ? "a paired device (gate.pair_answer)" : "`rlxd gate approve` with the code"} pairs it, 'unsigned (weaker)'`, async () => {
+      const { engine, core } = make({ pairing: "new", seed: true });
+      await vi.waitFor(() => expect(pairing(core)?.state).toBe("pending"));
+      await expect(engine.decidePairing(from, "approve")).resolves.toEqual({ ok: true });
+      await vi.waitFor(() => expect(pairing(core)).toEqual(pinned()));
+      expect(pairingView(pairing(core)!).device).toBe("Work laptop · unsigned (weaker)");
+      expect(core.snapshot().devices).toContainEqual({ device: ME, trust: "unsigned_user", route: "local", pin: binaryPin(1) });
       await vi.waitFor(() => expect(core.snapshot().gateDevices).toContain(ME));
       // Who confirmed it, as every device's Answered fold says.
       const item = (await engine.pending.list()).find((i) => i.pairing?.device === ME);
-      expect(decidedLine(item!, [ME, OTHER_DEVICE.name ?? ""])).toBe(
-        from === "device" ? "Paired on Desk PC" : from === "notification" ? "Confirmed in rlx's notification" : "Confirmed with rlxd gate pair",
-      );
+      expect(decidedLine(item!, [ME, DESK])).toBe(from === "device" ? "Paired on Desk PC" : "Confirmed with rlxd gate approve");
       // Paired: it sends again.
       await core.approveAndSend("d-seed-1");
       expect(sent(core)).toBe(1);
     });
   }
 
-  it("(b) a Deny from a paired device pairs nothing; asking again only asks", async () => {
+  it("(b) the TUI's Approve gets not_gate and pairs nothing", async () => {
     const { engine, core } = make({ pairing: "new" });
-    await vi.waitFor(() => expect(pairing(core)?.state).toBe("confirm_pending"));
-    await expect(engine.decidePairing("device", "deny")).resolves.toMatchObject({ ok: true, item: { status: "answered", answer: PAIR_DENY } });
-    await vi.waitFor(() => expect(pairing(core)).toEqual({ state: "unpaired", device: ME, why: "denied" }));
-    expect(core.snapshot().devices.map((d) => d.name)).not.toContain(ME);
-    // A denied device doesn't ask again on its own.
+    await vi.waitFor(() => expect(pairing(core)?.state).toBe("pending"));
+    await expect(engine.decidePairing("tui", "approve")).resolves.toEqual({ ok: false, error: "not_gate" });
     await core.markPendingSeen();
-    expect((await engine.pending.list()).filter((i) => i.pairing?.device === ME && i.status === "open")).toEqual([]);
-    await core.askToPair();
-    await vi.waitFor(() => expect(pairing(core)?.state).toBe("confirm_pending"));
+    expect(pairing(core)?.state).toBe("pending");
   });
 
-  it("(c) after an update (its binary changed) it is unconfirmed, sends nothing, and re-pairs only through an outside confirm", async () => {
+  it("(c) after an update it is unconfirmed (app_changed), sends nothing, and re-pairs only through an outside confirm", async () => {
     const { engine, core } = make({ seed: true });
-    await vi.waitFor(() => expect(pairing(core)).toEqual({ state: "paired", device: ME, trust: UNWEAK }));
+    await vi.waitFor(() => expect(pairing(core)).toEqual(pinned()));
     await vi.waitFor(() => expect(core.snapshot().pending.find((i) => i.draftId === "d-seed-1")?.status).toBe("open"));
     const carry = vi.spyOn(engine.pending, "carry");
+    const pairs = vi.spyOn(engine.gate, "pair");
 
     engine.setPairingScenario("updated");
-    await vi.waitFor(() => expect(pairing(core)).toEqual(waiting("pin_changed")));
+    // hello says app_changed (it names the old pin and the new); the core re-pairs at once.
+    await expect(engine.gate.hello()).resolves.toEqual({ error: "not_gate", detail: { reason: "app_changed", device: ME, pinned: binaryPin(1), now: binaryPin(2) } });
+    await vi.waitFor(() => expect(pairing(core)?.state).toBe("pending"));
+    expect(pairs).toHaveBeenCalled();
+    expect(request(core)).toMatchObject({ rePair: true, pin: binaryPin(2) });
+    expect(pairingView(pairing(core)!).title).toBe("rlx was updated · confirm it's still you");
     // Its old credential alone doesn't count: it isn't in the gate role.
-    await vi.waitFor(() => expect(core.snapshot().gateDevices).toEqual([OTHER_DEVICE.name]));
-    await expect(engine.gate.pair()).resolves.toEqual({ ok: false, error: "pin_changed" });
-    // rlxd asked the paired devices (not this one) to confirm it.
-    expect(await ownRequest(engine)).toMatchObject({ title: "rlx was updated on Work laptop", text: "Work laptop wants to pair · unsigned (weaker)", pairing: { reason: "updated" } });
+    await vi.waitFor(() => expect(core.snapshot().gateDevices).toEqual([DESK]));
+    expect(await ownItem(engine)).toMatchObject({ title: "rlx was updated on Work laptop", text: "Work laptop wants to pair · unsigned (weaker)", pairing: { rePair: true } });
 
     // Nothing goes out: not its own sends, and not a send Desk PC approves meanwhile.
     await expect(core.send("d-seed-1")).resolves.toBe("refused");
     await core.approveAndSend("d-seed-1");
-    const denied = core.snapshot().pending.find((i) => i.id === "pnd-seed-absent-write")!;
-    await engine.pending.answerFrom(OTHER_DEVICE, denied.id, { kind: "choice", label: APPROVE_CHOICE });
+    await engine.pending.answerFrom(OTHER_DEVICE, "pnd-seed-absent-write", { kind: "choice", label: APPROVE_CHOICE });
     await core.markPendingSeen();
     expect(carry).not.toHaveBeenCalled();
-    expect(core.snapshot().activity.filter((a) => a.id === "act-pnd-seed-absent-write")).toEqual([]);
     expect(sent(core)).toBe(0);
-
     await tryEverythingFromInside(engine, core);
-    expect(pairing(core)?.state).toBe("pin_changed");
+    expect(pairing(core)?.state).toBe("pending");
 
-    // The user confirms it at `rlxd gate pair` with this attempt's code: paired again, and the
-    // send Desk PC approved meanwhile goes out once.
-    const status = pairing(core);
-    await expect(engine.decidePairing("gate-pair", "approve")).resolves.toMatchObject({ ok: true });
-    expect(status?.state === "pin_changed" && status.confirm.code).toMatch(/^[A-Z2-9]{3}-[A-Z2-9]{3}$/);
-    await vi.waitFor(() => expect(pairing(core)).toEqual({ state: "paired", device: ME, trust: UNWEAK }));
+    // The user enters this attempt's code at `rlxd gate approve`: paired again with the new pin,
+    // and the send Desk PC approved meanwhile goes out once.
+    expect(engine.enterPairingCode(request(core).code)).toEqual({ ok: true });
+    await vi.waitFor(() => expect(pairing(core)).toEqual(pinned(binaryPin(2))));
     await vi.waitFor(() => expect(core.snapshot().activity.filter((a) => a.id === "act-pnd-seed-absent-write")).toHaveLength(1));
     expect(carry).toHaveBeenCalledTimes(1);
-    await core.markPendingSeen();
-    expect(core.snapshot().activity.filter((a) => a.id === "act-pnd-seed-absent-write")).toHaveLength(1);
   });
 
   it("(c) an Auto hold that ends while the device is unconfirmed sends nothing; the draft waits again", async () => {
@@ -224,36 +233,34 @@ describe("FakeCore: unsigned pairing, confirmed only from outside the app", () =
     await vi.waitFor(() => expect(pairing(core)?.state).toBe("paired"));
     await expect(core.send("d-seed-1")).resolves.toBe("held");
     engine.setPairingScenario("updated");
-    await vi.waitFor(() => expect(pairing(core)?.state).toBe("pin_changed"));
+    await vi.waitFor(() => expect(pairing(core)?.state).toBe("pending"));
     await vi.advanceTimersByTimeAsync(HOLD_MS);
     expect(sent(core)).toBe(0);
     expect(core.snapshot().drafts.find((d) => d.id === "d-seed-1")?.status).toBe("pending");
-    // Auto doesn't hold anything new while it's unconfirmed either.
     await expect(core.send("d-seed-1")).resolves.toBe("refused");
   });
 
-  it("(c) a Deny of the re-pair leaves nothing paired, not even the old pin", async () => {
-    const { engine, core } = make();
-    await vi.waitFor(() => expect(pairing(core)?.state).toBe("paired"));
-    engine.setPairingScenario("updated");
-    await vi.waitFor(() => expect(pairing(core)?.state).toBe("pin_changed"));
-    await engine.decidePairing("gate-pair", "deny");
-    await vi.waitFor(() => expect(pairing(core)).toEqual({ state: "unpaired", device: ME, why: "denied" }));
-    expect(core.snapshot().devices.map((d) => d.name)).toEqual([OTHER_DEVICE.name]);
+  it("(c) a device paired before pins (no pin) re-pairs once", async () => {
+    const { engine, core } = make({ devices: [{ device: ME, trust: "unsigned_user", route: "local" }, { device: DESK, trust: "signed", route: "ssh" }] });
+    await expect(engine.gate.hello()).resolves.toMatchObject({ error: "not_gate", detail: { reason: "app_changed", pinned: null } });
+    await vi.waitFor(() => expect(pairing(core)?.state).toBe("pending"));
+    expect(request(core).rePair).toBe(true);
+    await engine.decidePairing("device", "approve");
+    await vi.waitFor(() => expect(pairing(core)).toEqual(pinned()));
+    await expect(engine.gate.hello()).resolves.toMatchObject({ status: "paired", pin: binaryPin(1) });
   });
 
-  it("(d) a signed build refuses the hash pin: the signature message, and no hash path", async () => {
-    const { engine, core } = make({ pairing: "signed" });
-    await vi.waitFor(() => expect(pairing(core)).toEqual({ state: "pin_refused_signed", device: ME }));
+  it("(d) a signed rlxd answers signature_required: the signature message, and no hash path", async () => {
+    const { engine, core } = make({ pairing: "signed", seed: true });
+    await vi.waitFor(() => expect(pairing(core)).toEqual({ state: "signature_required" }));
+    await expect(engine.gate.pair()).resolves.toEqual({ error: "not_gate", detail: { reason: "signature_required" } });
     const view = pairingView(pairing(core)!);
     expect(view).toMatchObject({ title: "This build pairs by its signature", ways: [], ask: false });
-    expect(JSON.stringify(view)).not.toMatch(/rlxd gate pair|hash/i);
-    // No request went anywhere, and asking again is refused the same way.
+    expect(JSON.stringify(view)).not.toMatch(/rlxd gate|code|hash/i);
+    // No request went anywhere.
     expect(engine.pending.openPairings()).toEqual([]);
-    await expect(engine.gate.pair()).resolves.toEqual({ ok: false, error: "pin_refused_signed" });
     await core.askToPair();
-    expect(pairing(core)?.state).toBe("pin_refused_signed");
-    expect(engine.pending.openPairings()).toEqual([]);
+    expect(pairing(core)).toEqual({ state: "signature_required" });
     await expect(core.send("d-seed-1")).resolves.toBe("refused");
   });
 
@@ -262,134 +269,91 @@ describe("FakeCore: unsigned pairing, confirmed only from outside the app", () =
     await vi.waitFor(() => expect(pairing(core)?.state).toBe("paired"));
     engine.requestPairingElsewhere();
     await vi.waitFor(() => expect(core.snapshot().pending.some((i) => i.pairing?.device === NEW_DEVICE)).toBe(true));
-    const request = core.snapshot().pending.find((i) => i.pairing?.device === NEW_DEVICE)!;
-    expect(request).toMatchObject({
+    const item = core.snapshot().pending.find((i) => i.pairing?.device === NEW_DEVICE)!;
+    expect(item).toMatchObject({
       kind: "approval",
       topic: "pairing",
       ownerOnly: true,
       status: "open",
       text: "New laptop wants to pair · unsigned (weaker)",
       suggested: [{ label: PAIR_APPROVE }, { label: PAIR_DENY }],
+      pairing: { device: NEW_DEVICE, trust: "unsigned_user", rePair: false, pin: { kind: "sha256" } },
     });
     // Never assumable, however long it waits.
-    expect(canAssume({ ...request, assumeAfter: 0 }, Date.now() + 365 * 86_400_000)).toBe(false);
+    expect(canAssume({ ...item, assumeAfter: 0 }, Date.now() + 365 * 86_400_000)).toBe(false);
     engine.advancePendingClock(7 * 86_400_000);
     expect(engine.assumeDue()).toBe(0);
 
-    // Only a paired app device's answer counts.
-    const elsewhere: PendingDevice[] = [{ surface: "tui", client: "rlx" }, { surface: "cli", client: "rlx" }, { surface: "remote", name: "Phone" }, { surface: "app", name: "Unpaired laptop" }];
+    // Only a paired app device's answer counts; the device it is about can't answer it either.
+    const elsewhere: PendingDevice[] = [{ surface: "tui", client: "rlx" }, { surface: "cli", client: "rlx" }, { surface: "remote", name: "Phone" }, { surface: "app", name: "Unpaired laptop" }, { surface: "app", name: NEW_DEVICE }];
     for (const device of elsewhere) {
-      await expect(engine.pending.answerFrom(device, request.id, { kind: "choice", label: PAIR_APPROVE })).resolves.toMatchObject({ ok: false, error: "not_gate", item: { status: "open" } });
+      await expect(engine.pending.answerFrom(device, item.id, { kind: "choice", label: PAIR_APPROVE })).resolves.toMatchObject({ ok: false, error: "not_gate", item: { status: "open" } });
     }
-    // The device being paired can't vouch for itself either.
-    await expect(engine.pending.answerFrom({ surface: "app", name: NEW_DEVICE }, request.id, { kind: "choice", label: PAIR_APPROVE })).resolves.toMatchObject({ ok: false, error: "not_gate" });
-    await expect(engine.decidePairing("tui", "approve")).resolves.toMatchObject({ ok: false, error: "not_gate" });
-    expect(core.snapshot().devices.map((d) => d.name)).not.toContain(NEW_DEVICE);
+    expect(core.snapshot().devices.map((d) => d.device)).not.toContain(NEW_DEVICE);
 
-    // This paired device denies it: nothing is paired.
-    await core.answerPending(request.id, { kind: "choice", label: PAIR_DENY });
-    await vi.waitFor(() => expect(core.snapshot().pending.find((i) => i.id === request.id)?.status).toBe("answered"));
-    expect(core.snapshot().devices.map((d) => d.name)).toEqual([ME, OTHER_DEVICE.name]);
-    expect(core.snapshot().gateDevices).toEqual([ME, OTHER_DEVICE.name]);
-    expect(decidedLine(core.snapshot().pending.find((i) => i.id === request.id)!, core.snapshot().gateDevices)).toBe("Denied on Work laptop");
-    // Free text decides nothing, and a pairing answer never sends anything.
-    expect(sent(core)).toBe(0);
+    // This paired device denies it (gate.pair_answer): nothing is paired.
+    const answer = vi.spyOn(engine.gate, "pairAnswer");
+    await core.answerPending(item.id, { kind: "choice", label: PAIR_DENY });
+    expect(answer).toHaveBeenCalledWith(item.pairing?.requestId, false);
+    await vi.waitFor(() => expect(core.snapshot().pending.find((i) => i.id === item.id)?.status).toBe("answered"));
+    expect(core.snapshot().devices.map((d) => d.device)).toEqual([ME, DESK]);
+    expect(core.snapshot().gateDevices).toEqual([ME, DESK]);
+    expect(decidedLine(core.snapshot().pending.find((i) => i.id === item.id)!, core.snapshot().gateDevices)).toBe("Denied on Work laptop");
   });
 
-  it("(e) a TUI Deny is a dismissal that pairs nothing; this device's Approve pairs it 'unsigned (weaker)'", async () => {
+  it("(e) a TUI Deny is a dismissal that pairs nothing; free text decides nothing; this device's Approve pairs it", async () => {
     const { engine, core } = make();
     await vi.waitFor(() => expect(pairing(core)?.state).toBe("paired"));
     engine.requestPairingElsewhere();
-    await expect(engine.decidePairing("tui", "deny")).resolves.toMatchObject({ ok: true, item: { status: "dismissed", dismissedBy: "person" } });
+    await expect(engine.decidePairing("tui", "deny")).resolves.toEqual({ ok: true });
     await core.markPendingSeen();
-    expect(core.snapshot().devices.map((d) => d.name)).not.toContain(NEW_DEVICE);
+    expect(core.snapshot().devices.map((d) => d.device)).not.toContain(NEW_DEVICE);
 
     engine.requestPairingElsewhere();
-    await vi.waitFor(() => expect(core.snapshot().pending.some((i: PendingItem) => i.pairing?.device === NEW_DEVICE && i.status === "open")).toBe(true));
-    const request = core.snapshot().pending.find((i) => i.pairing?.device === NEW_DEVICE && i.status === "open")!;
-    await core.answerPending(request.id, { kind: "text", text: "sure" });
-    expect(core.snapshot().devices.map((d) => d.name)).not.toContain(NEW_DEVICE);
-    await core.answerPending(request.id, { kind: "choice", label: PAIR_APPROVE });
-    await vi.waitFor(() => expect(core.snapshot().devices).toContainEqual(expect.objectContaining({ name: NEW_DEVICE, trust: UNWEAK })));
+    await vi.waitFor(() => expect(core.snapshot().pending.some((i) => i.pairing?.device === NEW_DEVICE && i.status === "open")).toBe(true));
+    const item = core.snapshot().pending.find((i) => i.pairing?.device === NEW_DEVICE && i.status === "open")!;
+    await core.answerPending(item.id, { kind: "text", text: "sure" });
+    expect(core.snapshot().devices.map((d) => d.device)).not.toContain(NEW_DEVICE);
+    await core.answerPending(item.id, { kind: "choice", label: PAIR_APPROVE });
+    await vi.waitFor(() => expect(core.snapshot().devices).toContainEqual(expect.objectContaining({ device: NEW_DEVICE, trust: "unsigned_user" })));
     expect(core.snapshot().gateDevices).toContain(NEW_DEVICE);
   });
 
-  it("an unconfirmed device can't unpair anyone; a paired one unpairs a device, and itself only through the same gate", async () => {
-    const { engine, core } = make({ pairing: "new" });
-    await vi.waitFor(() => expect(pairing(core)?.state).toBe("confirm_pending"));
-    await expect(core.unpairDevice(OTHER_DEVICE.name ?? "")).resolves.toBe(false);
-    await engine.decidePairing("device", "approve");
-    await vi.waitFor(() => expect(pairing(core)?.state).toBe("paired"));
-    await expect(core.unpairDevice(OTHER_DEVICE.name ?? "")).resolves.toBe(true);
-    expect(core.snapshot().devices.map((d) => d.name)).toEqual([ME]);
-    await expect(core.unpairDevice(ME)).resolves.toBe(true);
-    await vi.waitFor(() => expect(pairing(core)).toEqual({ state: "unpaired", device: ME, why: "unpaired" }));
-    // Unpaired by the owner: it doesn't ask again on its own.
-    expect(engine.pending.openPairings()).toEqual([]);
-  });
-
-  it("the terminal confirm needs this attempt's code: a wrong one pairs nothing, and every attempt gets a new one", async () => {
-    const { engine, core } = make({ pairing: "new" });
-    await vi.waitFor(() => expect(pairing(core)).toEqual(waiting("confirm_pending")));
-    const first = pairing(core);
-    const code = first?.state === "confirm_pending" ? first.confirm.code : "";
-    expect(code).toBe(attemptCode(1));
-    expect(engine.gate.confirmAtTerminal("AAA-AAA")).toMatchObject({ ok: false, error: "bad_answer" });
-    await core.markPendingSeen();
-    expect(pairing(core)?.state).toBe("confirm_pending");
-    // Denied at the terminal, then asked again: a new attempt, a new code.
-    expect(engine.gate.confirmAtTerminal("", "deny")).toMatchObject({ ok: true });
-    await vi.waitFor(() => expect(pairing(core)).toMatchObject({ state: "unpaired", why: "denied" }));
-    await core.askToPair();
-    const second = pairing(core);
-    expect(second?.state === "confirm_pending" && second.confirm.code).not.toBe(code);
-    expect(engine.gate.confirmAtTerminal(code)).toMatchObject({ ok: false, error: "bad_answer" });
-    const fresh = second?.state === "confirm_pending" ? second.confirm.code : "";
-    expect(engine.gate.confirmAtTerminal(fresh)).toMatchObject({ ok: true });
-    await vi.waitFor(() => expect(pairing(core)?.state).toBe("paired"));
-  });
-
-  it("rlxd's tray confirms only where rlxd says it has one (off by default)", async () => {
-    const { engine, core } = make({ pairing: "new" });
-    await vi.waitFor(() => expect(pairing(core)?.state).toBe("confirm_pending"));
-    expect(pairingView(pairing(core)!).ways.map((w) => w.id)).toEqual(["device", "terminal"]);
-    await expect(engine.decidePairing("notification", "approve")).resolves.toBeNull();
-    expect(pairing(core)?.state).toBe("confirm_pending");
-    engine.setTrayConfirm(true);
-    await vi.waitFor(() => expect(pairingView(pairing(core)!).ways.map((w) => w.id)).toEqual(["device", "terminal", "notification"]));
-    await engine.decidePairing("notification", "approve");
-    await vi.waitFor(() => expect(pairing(core)?.state).toBe("paired"));
-  });
-
-  it("a protected install (root- or admin-owned) pairs 'unsigned (protected install)' through the same outside confirm, and an update doesn't re-pair it", async () => {
+  it("a protected install (root- or admin-owned) pairs 'unsigned (protected install)' with no pin, and an update doesn't re-pair it", async () => {
     const { engine, core } = make({ install: "protected", pairing: "new", seed: true });
-    await vi.waitFor(() => expect(pairing(core)).toEqual(waiting("confirm_pending", PROTECTED)));
-    expect(await ownRequest(engine)).toMatchObject({ text: "Work laptop wants to pair · unsigned (protected install)" });
-    await tryEverythingFromInside(engine, core);
-    expect(pairing(core)?.state).toBe("confirm_pending");
-    await engine.decidePairing("device", "approve");
-    await vi.waitFor(() => expect(pairing(core)).toEqual({ state: "paired", device: ME, trust: PROTECTED }));
-    expect(core.snapshot().devices).toContainEqual(expect.objectContaining({ name: ME, trust: PROTECTED }));
-    // An update: no pin, so nothing to re-pair. It stays paired, in the gate role, and sends.
+    // rlxd checks its path, owner and mode: no request, no code.
+    await vi.waitFor(() => expect(pairing(core)).toEqual({ state: "paired", device: ME, trust: "unsigned_protected" }));
+    expect(engine.pending.openPairings()).toEqual([]);
+    expect(pairingView(pairing(core)!).device).toBe("Work laptop · unsigned (protected install)");
     engine.setPairingScenario("updated");
     await core.markPendingSeen();
-    expect(pairing(core)).toEqual({ state: "paired", device: ME, trust: PROTECTED });
+    await expect(engine.gate.hello()).resolves.toMatchObject({ status: "paired", trust: "unsigned_protected" });
+    expect(pairing(core)).toEqual({ state: "paired", device: ME, trust: "unsigned_protected" });
     expect(engine.pending.openPairings()).toEqual([]);
-    expect(core.snapshot().gateDevices).toContain(ME);
     await core.approveAndSend("d-seed-1");
     expect(sent(core)).toBe(1);
-    // A user-writable install of the same app is the weaker pin, and an update re-pairs it.
+    // Reinstalled where the user can write: the weaker pin, through a request.
     engine.reinstall("user");
-    await vi.waitFor(() => expect(pairing(core)).toEqual(waiting("confirm_pending")));
+    await core.askToPair();
+    expect(request(core)).toMatchObject({ trust: "unsigned_user" });
+  });
+
+  it("an unconfirmed device can't unpair anyone; a paired one unpairs a device, and itself waits for the person to ask again", async () => {
+    const { engine, core } = make({ pairing: "new" });
+    await vi.waitFor(() => expect(pairing(core)?.state).toBe("pending"));
+    await expect(core.unpairDevice(DESK)).resolves.toBe(false);
     await engine.decidePairing("device", "approve");
-    await vi.waitFor(() => expect(pairing(core)).toEqual({ state: "paired", device: ME, trust: UNWEAK }));
-    engine.setPairingScenario("updated");
-    await vi.waitFor(() => expect(pairing(core)).toEqual(waiting("pin_changed")));
+    await vi.waitFor(() => expect(pairing(core)?.state).toBe("paired"));
+    await expect(core.unpairDevice(DESK)).resolves.toBe(true);
+    expect(core.snapshot().devices.map((d) => d.device)).toEqual([ME]);
+    await expect(core.unpairDevice(ME)).resolves.toBe(true);
+    await vi.waitFor(() => expect(pairing(core)).toEqual({ state: "not_paired", reason: "unpaired" }));
+    expect(engine.pending.openPairings()).toEqual([]);
   });
 
   it("fails closed when rlxd can't say whether this device is paired", async () => {
     const engine = new FakeEngine({ stepMs: 5, seed: false });
-    vi.spyOn(engine.gate, "status").mockRejectedValue(new Error("gate.status unavailable"));
+    vi.spyOn(engine.gate, "hello").mockRejectedValue(new Error("hello unavailable"));
     vi.spyOn(console, "error").mockImplementation(() => {});
     const core = new FakeCore({ engine, device: new DeviceStore(null), host: new MemoryHostStore() });
     cores.push(core);
@@ -397,5 +361,72 @@ describe("FakeCore: unsigned pairing, confirmed only from outside the app", () =
     await core.approveAndSend("d-seed-1");
     expect(sent(core)).toBe(0);
     expect(core.snapshot().pairing).toBeNull();
+  });
+});
+
+describe("FakeGate: every not_gate reason rlxd gives on the pairing wire", () => {
+  const ready = async (options: FakeEngineOptions = { pairing: "new" }) => {
+    const made = make(options);
+    await vi.waitFor(() => expect(pairing(made.core)?.state).toBe("pending"));
+    return made;
+  };
+
+  it("denied: a paired device's Deny ends the wait; nothing is paired, and the app can ask again", async () => {
+    const { engine, core } = await ready();
+    await engine.decidePairing("device", "deny");
+    await vi.waitFor(() => expect(pairing(core)).toEqual({ state: "not_paired", reason: "denied" }));
+    expect(pairingView(pairing(core)!)).toMatchObject({ title: "Not paired", ask: true });
+    expect(core.snapshot().devices.map((d) => d.device)).not.toContain(ME);
+    await core.askToPair();
+    expect(pairing(core)?.state).toBe("pending");
+  });
+
+  it("expired: the request runs out; nothing is paired", async () => {
+    const { engine, core } = await ready();
+    expect(engine.expirePairing()).toBe(true);
+    await vi.waitFor(() => expect(pairing(core)).toEqual({ state: "not_paired", reason: "expired" }));
+    expect(pairingView(pairing(core)!)).toMatchObject({ title: "The request expired", ask: true });
+  });
+
+  it(`wrong_code: each wrong code at rlxd gate approve says how many tries are left; too_many_tries after ${HOST_TRIES}`, async () => {
+    const { engine, core } = await ready();
+    for (let left = HOST_TRIES - 1; left > 0; left -= 1) expect(engine.enterPairingCode("0000-0000")).toEqual({ ok: false, error: "wrong_code", triesLeft: left });
+    expect(pairing(core)?.state).toBe("pending");
+    expect(engine.enterPairingCode("0000-0000")).toEqual({ ok: false, error: "too_many_tries" });
+    await vi.waitFor(() => expect(pairing(core)).toEqual({ state: "not_paired", reason: "too_many_tries" }));
+    expect(pairingView(pairing(core)!)).toMatchObject({ title: "Too many wrong codes", ask: true });
+  });
+
+  it("app_changed: an update while it waits ends that request, and the app asks again with a new code", async () => {
+    const { engine, core } = await ready();
+    const first = request(core);
+    const wait = engine.gate.pairWait(first.requestId);
+    engine.setPairingScenario("updated");
+    await expect(wait).resolves.toMatchObject({ error: "not_gate", detail: { reason: "app_changed", now: binaryPin(2) } });
+    await vi.waitFor(() => expect(request(core).requestId).not.toBe(first.requestId));
+    expect(request(core)).toMatchObject({ pin: binaryPin(2) });
+    expect(request(core).code).not.toBe(first.code);
+  });
+
+  it("not_the_requester: only the connection that asked may wait on a request; the app shows it calmly, with ask again", async () => {
+    const { engine } = make();
+    engine.requestPairingElsewhere();
+    const other = engine.pending.openPairings()[0]?.pairing?.requestId ?? "";
+    await expect(engine.gate.pairWait(other)).resolves.toEqual({ error: "not_gate", detail: { reason: "not_the_requester" } });
+    await expect(engine.gate.pairWait("req-unknown")).resolves.toEqual({ error: "not_gate", detail: { reason: "not_the_requester" } });
+    expect(pairingView({ state: "not_paired", reason: "not_the_requester" })).toMatchObject({ title: "Not paired", line: "That request was made from another window.", ask: true });
+  });
+
+  it("self_confirm: a device can't answer its own request", async () => {
+    const { engine } = await ready();
+    const own = (await ownItem(engine))?.pairing?.requestId ?? "";
+    await expect(engine.gate.pairAnswer(own, true)).resolves.toEqual({ error: "not_gate", detail: { reason: "self_confirm" } });
+  });
+
+  it("signature_required: a signed rlxd refuses the unsigned app at hello and at pair", async () => {
+    const { engine } = make();
+    await expect(engine.gate.hello()).resolves.toMatchObject({ status: "paired" });
+    engine.setPairingScenario("signed");
+    await expect(engine.gate.pair()).resolves.toEqual({ error: "not_gate", detail: { reason: "signature_required" } });
   });
 });

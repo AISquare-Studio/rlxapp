@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import { App } from "../App.tsx";
 import type { PairingScenario } from "../engine/demo.ts";
@@ -46,32 +46,49 @@ describe("the pairing view", () => {
 
   it("after a Deny, its one action asks again, and asking only waits for an outside confirm", async () => {
     const { core, demo } = await openApp("new");
-    await waitFor(() => expect(screen.getByTestId("pairing-body").dataset.state).toBe("confirm_pending"));
-    await demo.decidePairing("device", "deny");
+    await waitFor(() => expect(screen.getByTestId("pairing-body").dataset.state).toBe("pending"));
+    await act(async () => {
+      await demo.decidePairing("device", "deny");
+    });
     await waitFor(() => expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Not paired"));
     const region = screen.getByTestId("pairing-view");
     expect(within(region).getAllByRole("button").map((b) => b.textContent)).toEqual(["Ask to pair again"]);
     fireEvent.click(within(region).getByRole("button", { name: "Ask to pair again" }));
-    await waitFor(() => expect(core.snapshot().pairing?.state).toBe("confirm_pending"));
+    await waitFor(() => expect(core.snapshot().pairing?.state).toBe("pending"));
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Confirm this device");
   });
 
-  it("lists the outside ways while it waits, with the attempt's code to type; rlxd's tray only once rlxd offers it", async () => {
-    const { demo } = await openApp("updated");
-    expect((await screen.findByRole("heading", { level: 1 })).textContent).toBe("rlx was updated · confirm it's still you");
+  it("shows the request's code and the command to enter it at, with Copy for the command only", async () => {
+    const { core } = await openApp("updated");
+    await waitFor(() => expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("rlx was updated · confirm it's still you"));
     expect(screen.getByTestId("pairing-device").textContent).toBe("Work laptop · unsigned (weaker)");
-    const ways = () => within(screen.getByTestId("pairing-ways")).getAllByRole("listitem").map((li) => li.textContent);
-    expect(ways()).toEqual(["On a device that's already paired, in Pending on you", `In a terminal, run rlxd gate pair and type ${attemptCode(1)}`]);
-    demo.setTrayConfirm(true);
-    await waitFor(() => expect(ways()).toHaveLength(3));
-    expect(ways()[2]).toBe("In rlx's notification on this computer");
+    const pairing = core.snapshot().pairing;
+    const request = pairing?.state === "pending" ? pairing.request : null;
+    // The code shown is the engine's for this attempt.
+    expect(screen.getByTestId("pairing-code").textContent).toBe(request?.code);
+    expect(request?.code).toBe(attemptCode(1));
+    const items = within(screen.getByTestId("pairing-ways")).getAllByRole("listitem");
+    expect(items.map((li) => li.textContent)).toEqual([
+      "On a device that's already paired, in Pending on you",
+      `In a terminal, run rlxd gate approve ${request?.requestId ?? ""} Copy and enter ${request?.code ?? ""}`,
+    ]);
+    expect(within(items[1]!).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(["Copy the command"]);
+  });
+
+  it("a new attempt replaces the code it shows", async () => {
+    const { core } = await openApp("new");
+    await waitFor(() => expect(screen.getByTestId("pairing-code").textContent).toBe(attemptCode(1)));
+    await act(async () => {
+      await core.askToPair();
+    });
+    expect(screen.getByTestId("pairing-code").textContent).toBe(attemptCode(2));
   });
 
   it("(signed) says it pairs by its signature, with no hash path and nothing to press but Why", async () => {
     await openApp("signed");
     await waitFor(() => expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("This build pairs by its signature"));
     const region = screen.getByTestId("pairing-view");
-    expect(region.textContent).not.toMatch(/rlxd gate pair/);
+    expect(region.textContent).not.toMatch(/rlxd gate|code/);
     expect(screen.queryByTestId("pairing-ways")).toBeNull();
     expect(within(region).queryAllByRole("button")).toEqual([]);
   });
@@ -88,7 +105,9 @@ describe("Settings › Devices", () => {
     expect(why.getAttribute("aria-expanded")).toBe("false");
     expect(within(mine).getByText(/isn't signed yet/).hidden).toBe(true);
     fireEvent.click(why);
+    // Why shows the pin.
     expect(within(mine).getByText(/isn't signed yet/).hidden).toBe(false);
+    expect(within(mine).getByText(/isn't signed yet/).textContent).toMatch(/\(cdhash [0-9a-f]{12}\)/);
     expect(within(mine).getByRole("button", { name: "More for Work laptop" })).toBeTruthy();
   });
 
@@ -97,6 +116,7 @@ describe("Settings › Devices", () => {
     await screen.findByTestId("pairing-body");
     fireEvent.click(within(nav).getByRole("button", { name: "Settings" }));
     await waitFor(() => expect(screen.getAllByTestId("device-line")[0]?.textContent).toBe("Work laptop · unsigned (weaker)"));
+    expect(screen.getAllByTestId("device-line").map((l) => l.textContent)).toEqual(["Work laptop · unsigned (weaker)", "Desk PC · signed"]);
     const list = screen.getByTestId("device-list");
     expect(list.textContent).toMatch(/Waiting for your confirm/);
     expect(within(list).queryAllByRole("button", { name: /^More for/ })).toEqual([]);

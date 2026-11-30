@@ -242,8 +242,8 @@ export class FakePending implements PendingApi {
   }
 
   /**
-   * rlxd's gate closes a pairing request it settled itself: confirmed in its own notification or
-   * with `rlxd gate pair`, or moot (the device's scenario changed). The list says how.
+   * rlxd's gate closes a pairing request it settled itself: at the host's CLI (`rlxd gate
+   * approve` / `deny`), expired, failed on wrong codes, or moot (the app changed). The list says how.
    */
   closePairing(id: string, delivery: string): PendingItem | null {
     const item = this.find(id);
