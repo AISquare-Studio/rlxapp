@@ -38,7 +38,9 @@ test("every screen is reachable by clicking from Home, with no console errors", 
   };
   await expect(page.getByRole("heading", { level: 1, name: "Home" })).toBeVisible();
   await twoPanes();
-  await expect(page.locator('iframe[title="Open pull requests"]')).toBeVisible();
+  // Declarative by default: rlx draws agent-made widgets itself, with no frame.
+  await expect(page.getByRole("region", { name: "Open pull requests" }).getByTestId("declarative-body")).toBeVisible();
+  await expect(page.locator("iframe")).toHaveCount(0);
 
   await nav.getByRole("button", { name: "Agents", exact: true }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();

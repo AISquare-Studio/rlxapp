@@ -49,6 +49,20 @@ export function wantsBriefing(outputSchema: unknown): boolean {
   return typeof outputSchema === "object" && outputSchema !== null && (outputSchema as { $id?: unknown }).$id === BRIEFING_SCHEMA.$id;
 }
 
+/**
+ * The output schema of a WidgetAuthor run (architecture §5.4): `{ spec }`, a declarative widget
+ * spec (src/core/widgetSpec.ts). With Custom HTML widgets on and available, `{ spec, html? }`:
+ * the agent may also offer agent-written HTML. Without, the schema has no place for HTML.
+ */
+export function widgetAuthorSchema(offerHtml: boolean): { $id: string } {
+  return { $id: offerHtml ? "rlx.widget-author.v1+html" : "rlx.widget-author.v1" };
+}
+
+/** Whether a WidgetAuthor request leaves room for a Custom HTML offer. */
+export function offersHtml(outputSchema: unknown): boolean {
+  return typeof outputSchema === "object" && outputSchema !== null && (outputSchema as { $id?: unknown }).$id === "rlx.widget-author.v1+html";
+}
+
 /** A chat turn in an agent's channel: a Task for that agent that no job fired. */
 export function isChatTurn(run: Pick<RunSummary, "kind" | "agentId" | "jobId">): boolean {
   return run.kind === "task" && run.agentId !== undefined && run.jobId === undefined;

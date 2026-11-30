@@ -33,12 +33,22 @@ const tile = { x: 360, y: 400, width: 280, height: 200 };
 
 describe("parsePolicy", () => {
   it("reads the core's switch: on, or off with the reason", () => {
-    expect(parsePolicy({ widgetWebview: false, builtins: "main", agentWidgets: "off: off on Linux: no widget webview in v0" })).toEqual({
+    expect(parsePolicy({ widgetWebview: false, builtins: "main", agentWidgets: "off: off on Linux: no widget webview in v0", agentWidgetsEligibility: "ineligible: this OS has no widget webview in v0", residual: null })).toEqual({
       widgetWebview: false,
       builtins: "main",
       agentWidgets: { on: false, reason: "off on Linux: no widget webview in v0" },
+      eligibility: { eligible: false, reason: "this OS has no widget webview in v0" },
+      residual: null,
     });
     expect(parsePolicy({ widgetWebview: true, builtins: "widgets", agentWidgets: "on" }).agentWidgets).toEqual({ on: true });
+  });
+
+  it("reads eligibility and the residual, and counts a core that doesn't report eligibility as ineligible", () => {
+    expect(parsePolicy({ widgetWebview: true, builtins: "widgets", agentWidgets: "on", agentWidgetsEligibility: "eligible", residual: "local-network" })).toMatchObject({
+      eligibility: { eligible: true },
+      residual: "local-network",
+    });
+    expect(parsePolicy({ widgetWebview: true, builtins: "widgets", agentWidgets: "on" })).toMatchObject({ eligibility: { eligible: false }, residual: null });
   });
 });
 

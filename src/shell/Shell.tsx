@@ -366,7 +366,7 @@ function Notices() {
               className="button button--sm button--primary"
               onClick={() => {
                 void core.dismissNotice(n.id);
-                navigate({ name: "channel", id: n.channel });
+                navigate(n.channel ? { name: "channel", id: n.channel } : { name: "home" });
               }}
             >
               Open

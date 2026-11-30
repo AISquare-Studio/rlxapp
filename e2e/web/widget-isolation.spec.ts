@@ -1,15 +1,18 @@
 import { expect, test } from "@playwright/test";
-import { openShell } from "./helpers.ts";
+import { OPEN_PRS_SPEC } from "../../src/core/widgetExamples.ts";
+import { AGENT_WIDGET_HTML } from "../../src/engine/fake/data.ts";
+import { customHtmlWidget, openShell } from "./helpers.ts";
 
-// Acceptance 3: an agent-made widget's iframe cannot read the app's document.
-test("an agent-made widget is sandboxed: no parent.document, no storage, but it still renders its data", async ({ page }) => {
+// Acceptance 3: a Custom HTML (agent-written) widget's iframe cannot read the app's document.
+// Custom HTML is an opt-in, so this turns it on, on the preview's Windows row (eligible).
+test("a Custom HTML widget is sandboxed: no parent.document, no storage, but it still renders its data", async ({ page }) => {
   const errors: string[] = [];
   page.on("console", (msg) => {
     if (msg.type() === "error") errors.push(msg.text());
   });
-  await openShell(page);
+  await openShell(page, { os: "windows", customHtml: true, widgets: [customHtmlWidget(AGENT_WIDGET_HTML, OPEN_PRS_SPEC)] });
 
-  const iframe = page.locator('iframe[title="Open pull requests"]');
+  const iframe = page.locator('iframe[title="Repo chart"]');
   await expect(iframe).toHaveAttribute("sandbox", "allow-scripts");
   expect(await iframe.getAttribute("sandbox")).not.toContain("allow-same-origin");
 

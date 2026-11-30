@@ -14,14 +14,39 @@ export interface WidgetPolicy {
   widgetWebview: boolean;
   /** Where built-in widgets render: the widgets webview, or escaped React in main. */
   builtins: "widgets" | "main";
+  /** The core's build-time switch for agent-made HTML widgets. */
   agentWidgets: { on: true } | { on: false; reason: string };
+  /**
+   * Whether this machine could run agent-made HTML widgets at all ("Custom HTML widgets"): only
+   * a widgets webview behind the deny-all proxy, and never where a measured residual rules it
+   * out (src-tauri/src/widget_host/proxy.rs's matrix).
+   */
+  eligibility: { eligible: true } | { eligible: false; reason: string };
+  /**
+   * What the deny-all proxy leaves open here, as measured: `"dns-prefetch-leak"` on macOS today
+   * (so macOS isn't eligible), null where nothing measured gets past it.
+   */
+  residual: string | null;
 }
 
-/** `widgets_policy`'s answer, as the UI uses it. */
-export function parsePolicy(raw: { widgetWebview: boolean; builtins: "widgets" | "main"; agentWidgets: string }): WidgetPolicy {
+/** `widgets_policy`'s answer, as the core sends it. */
+export interface RawWidgetPolicy {
+  widgetWebview: boolean;
+  builtins: "widgets" | "main";
+  agentWidgets: string;
+  /** `"eligible"`, or `"ineligible: <reason>"`; absent from a core that predates it. */
+  agentWidgetsEligibility?: string;
+  residual?: string | null;
+}
+
+/** `widgets_policy`'s answer, as the UI uses it. A core that doesn't say counts as ineligible. */
+export function parsePolicy(raw: RawWidgetPolicy): WidgetPolicy {
   const agentWidgets: WidgetPolicy["agentWidgets"] =
     raw.agentWidgets === "on" ? { on: true } : { on: false, reason: raw.agentWidgets.replace(/^off:\s*/, "") };
-  return { widgetWebview: raw.widgetWebview, builtins: raw.builtins, agentWidgets };
+  const said = raw.agentWidgetsEligibility;
+  const eligibility: WidgetPolicy["eligibility"] =
+    said === "eligible" ? { eligible: true } : { eligible: false, reason: said ? said.replace(/^ineligible:\s*/, "") : "this core doesn't report eligibility" };
+  return { widgetWebview: raw.widgetWebview, builtins: raw.builtins, agentWidgets, eligibility, residual: raw.residual ?? null };
 }
 
 /** The widget host's commands (src/engine/adapter/native.ts in the app; fakes in tests). */
