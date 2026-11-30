@@ -167,6 +167,22 @@ for (const theme of ["dark", "light"] as const) {
     await assumed.getByRole("button", { name: "Change" }).click();
     await page.waitForTimeout(200);
     await shot(page, `${label}-36-pending-change`);
+    await assumed.getByRole("button", { name: "Cancel" }).click();
+
+    // Who decided (hub ruling 3): another paired app device approves the denied write, and the
+    // terminal discards the held draft. Each decided approval shows one quiet line.
+    const demo = async (name: string, left: string) => {
+      await page.getByRole("button", { name: "More actions for Pending on you" }).click();
+      await page.getByRole("menuitem", { name }).click();
+      await page.getByTestId("pending-count").filter({ hasText: left }).waitFor();
+    };
+    await demo("Approve on another device (demo)", "5");
+    await demo("Discard in the terminal (demo)", "4");
+    // The earlier answer's toast has gone (they last 4.5 s), as in the before shot.
+    await page.locator(".toast").first().waitFor({ state: "detached", timeout: 6000 });
+    await page.locator("main").evaluate((el) => el.scrollTo(0, el.scrollHeight));
+    await page.waitForTimeout(300);
+    await shot(page, `${label}-53-pending-who-decided`);
 
     await nav.getByRole("button", { name: "Settings" }).click();
     await page.locator("#pending").scrollIntoViewIfNeeded();

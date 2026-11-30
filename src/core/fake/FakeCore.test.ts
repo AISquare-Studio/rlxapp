@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeEngine } from "../../engine/fake/FakeEngine.ts";
-import { seedPending } from "../../engine/fake/pending.ts";
+import { ELSEWHERE, OTHER_DEVICE, THIS_DEVICE, seedPending } from "../../engine/fake/pending.ts";
 import { BRIEFING_SCHEMA } from "../../engine/runs.ts";
 import { seedAgents, type Agent } from "../../state/agents.ts";
 import { DEFAULT_WIDGETS, DEVICE_SETTING_KEYS, type Settings } from "../../state/model.ts";
@@ -8,7 +8,7 @@ import { GMAIL, LINEAR, SLACK } from "../connectors.ts";
 import { DEVICE_STORAGE_KEY, DeviceStore, LEGACY_SETTINGS_KEY, migrateLegacySettings, type DeviceStorage } from "../device.ts";
 import { HOLD_MS } from "../gate.ts";
 import { MemoryHostStore, type HostStore } from "../host.ts";
-import { APPROVE_CHOICE, DISCARD_CHOICE, pendingUnread, type PendingItem } from "../pending.ts";
+import { APPROVE_CHOICE, DISCARD_CHOICE, decidedLine, pendingUnread, type PendingDevice, type PendingItem } from "../pending.ts";
 import { FakeCore } from "./FakeCore.ts";
 import { FAKE_HOST_STORAGE_KEY, LocalHostStore, openFakeHost } from "./hostStore.ts";
 
@@ -54,6 +54,8 @@ function make({ seedRuns = false, engine = new FakeEngine({ stepMs: 5, seed: see
   cores.push(core);
   return { engine, storage, device: deviceStore, host, core };
 }
+
+const byIdOf = (core: FakeCore, id: string) => core.snapshot().pending.find((i) => i.id === id);
 
 const draftFor = (destination: string) => ({ origin: "widget" as const, connector: GMAIL, destination, body: "Hi", context: "" });
 
@@ -664,6 +666,126 @@ describe("FakeCore delivers what ran while the app was closed (F-d)", () => {
   });
 });
 
+describe("FakeCore: only a paired app device approves a send (hub ruling 3)", () => {
+  const SURFACES: PendingDevice[] = [{ surface: "tui", client: "rlx" }, { surface: "cli", client: "rlx" }, { surface: "remote", name: "Phone" }];
+  const approve = { kind: "choice", label: APPROVE_CHOICE } as const;
+  const itemOf = (core: FakeCore, draftId: string) => core.snapshot().pending.find((i) => i.draftId === draftId);
+  const sends = (core: FakeCore, id: string) => core.snapshot().activity.filter((a) => a.id === `act-${id}`).length;
+
+  it("(a) sends another paired app device's approval exactly once, however often its event arrives", async () => {
+    const { core, engine } = make();
+    await vi.waitFor(() => expect(itemOf(core, "d-seed-1")?.status).toBe("open"));
+    const id = itemOf(core, "d-seed-1")!.id;
+    await engine.pending.answerFrom(OTHER_DEVICE, id, approve);
+    // The change arrives twice more while the first claim is in flight, then again after it.
+    void core.markPendingSeen();
+    void core.markPendingSeen();
+    await vi.waitFor(() => expect(sends(core, "d-seed-1")).toBe(1));
+    engine.addPendingItem();
+    await core.markPendingSeen();
+    expect(sends(core, "d-seed-1")).toBe(1);
+    expect(core.snapshot().drafts.some((d) => d.id === "d-seed-1")).toBe(false);
+    // A second answer from anywhere is refused: the first decision wins.
+    await expect(engine.pending.answerFrom(THIS_DEVICE, id, { kind: "choice", label: DISCARD_CHOICE })).resolves.toMatchObject({ ok: false, error: "already_answered" });
+  });
+
+  it("(a) sends it once across two windows on one host: the host's claim picks one", async () => {
+    const engine = new FakeEngine({ stepMs: 5, seed: false });
+    const one = make({ engine }).core;
+    const two = make({ engine }).core;
+    await vi.waitFor(() => expect(itemOf(one, "d-seed-1")?.status).toBe("open"));
+    await vi.waitFor(() => expect(itemOf(two, "d-seed-1")?.status).toBe("open"));
+    await engine.pending.answerFrom(OTHER_DEVICE, itemOf(one, "d-seed-1")!.id, approve);
+    await vi.waitFor(() => expect(one.snapshot().drafts.some((d) => d.id === "d-seed-1") || two.snapshot().drafts.some((d) => d.id === "d-seed-1")).toBe(false));
+    expect(sends(one, "d-seed-1") + sends(two, "d-seed-1")).toBe(1);
+    await expect(engine.pending.carry(itemOf(one, "d-seed-1")!.id)).resolves.toMatchObject({ ok: false, error: "already_carried" });
+  });
+
+  it("(b) never sends an Approve from the terminal, the CLI or Remote: rlxd answers not_gate, and the item stays open", async () => {
+    const { core, engine } = make();
+    await vi.waitFor(() => expect(itemOf(core, "d-seed-1")?.status).toBe("open"));
+    const id = itemOf(core, "d-seed-1")!.id;
+    const before = core.snapshot();
+    for (const device of [...SURFACES, { surface: "app", name: "Unpaired laptop" } as const]) {
+      await expect(engine.pending.answerFrom(device, id, approve)).resolves.toMatchObject({ ok: false, error: "not_gate", item: { status: "open" } });
+    }
+    await core.markPendingSeen();
+    // Nothing new in the app: the item is open as it was, the draft waits, nothing sent, no notice.
+    expect(itemOf(core, "d-seed-1")).toEqual(before.pending.find((i) => i.id === id));
+    expect(core.snapshot().drafts).toEqual(before.drafts);
+    expect(core.snapshot().activity).toEqual(before.activity);
+    expect(core.snapshot().notices).toEqual(before.notices);
+    // It is still the owner's to decide here.
+    await core.answerPending(id, approve);
+    expect(sends(core, "d-seed-1")).toBe(1);
+  });
+
+  it("(b) never sends an Approve the host recorded from a surface that isn't a paired app (fails closed)", async () => {
+    const at = Date.now();
+    const seed = seedPending(at).map((i) =>
+      i.id === "pnd-seed-absent-write"
+        ? { ...i, status: "answered" as const, answer: APPROVE_CHOICE, answeredBy: "person" as const, answeredAt: at, answeredDevice: { surface: "tui" as const } }
+        : i,
+    );
+    const engine = new FakeEngine({ stepMs: 5, pending: seed });
+    // The app checks it itself: it never even asks the host to claim the send.
+    const carry = vi.spyOn(engine.pending, "carry");
+    const { core } = make({ engine });
+    await vi.waitFor(() => expect(byIdOf(core, "pnd-seed-absent-write")?.status).toBe("answered"));
+    await core.markPendingSeen();
+    expect(carry).not.toHaveBeenCalled();
+    expect(sends(core, "pnd-seed-absent-write")).toBe(0);
+    expect(byIdOf(core, "pnd-seed-absent-write")?.carriedBy).toBeUndefined();
+    expect(decidedLine(byIdOf(core, "pnd-seed-absent-write")!)).toBe("Not sent: only rlx.app approves a send");
+  });
+
+  it("(c) drops the draft and never sends on a Discard from the terminal, the CLI, Remote or another app device", async () => {
+    const { core, engine } = make();
+    const drafts = await Promise.all(["ops team", "design team", "sales team", "support team"].map((to) => core.createDraft(draftFor(to))));
+    const [tui, cli, remote, desk] = drafts.map((d) => itemOf(core, d)!.id) as [string, string, string, string];
+    SURFACES.forEach((device, i) => expect(engine.pending.dismissFrom(device, [tui, cli, remote][i]!)).toMatchObject({ ok: true }));
+    await engine.pending.answerFrom(OTHER_DEVICE, desk, { kind: "choice", label: DISCARD_CHOICE });
+    await vi.waitFor(() => expect(core.snapshot().drafts.filter((d) => drafts.includes(d.id))).toEqual([]));
+    await core.markPendingSeen();
+    for (const d of drafts) expect(sends(core, d)).toBe(0);
+    expect(drafts.map((d) => decidedLine(itemOf(core, d)!))).toEqual([
+      "Discarded in the terminal",
+      "Discarded from the command line",
+      "Discarded on Phone",
+      "Discarded on Desk PC",
+    ]);
+  });
+
+  it("(d) never re-sends a decided approval after a relaunch; one approved while no app was open is sent once", async () => {
+    const at = Date.now();
+    const seed = seedPending(at).map((i) =>
+      i.id === "pnd-seed-absent-write"
+        ? { ...i, status: "answered" as const, answer: APPROVE_CHOICE, answeredBy: "person" as const, answeredAt: at, answeredDevice: OTHER_DEVICE }
+        : i,
+    );
+    const engine = new FakeEngine({ stepMs: 5, pending: seed });
+    const host = new MemoryHostStore();
+    const storage = new MemoryStorage();
+    const first = make({ engine, host, storage });
+    // Desk PC approved the denied write while no app was open: nobody claimed it, so this launch carries it, once.
+    await vi.waitFor(() => expect(sends(first.core, "pnd-seed-absent-write")).toBe(1));
+    // And Desk PC approves the held draft while this window is open: sent here, once.
+    await vi.waitFor(() => expect(itemOf(first.core, "d-seed-1")?.status).toBe("open"));
+    await engine.pending.answerFrom(OTHER_DEVICE, itemOf(first.core, "d-seed-1")!.id, approve);
+    await vi.waitFor(() => expect(sends(first.core, "d-seed-1")).toBe(1));
+    first.core.dispose();
+
+    // A relaunch onto the same host and device: the drafts come back from the seed, and neither is sent again.
+    const second = make({ engine, host, storage });
+    await vi.waitFor(() => expect(itemOf(second.core, "d-seed-1")?.carriedBy).toBeTruthy());
+    await second.core.markPendingSeen();
+    expect(sends(second.core, "d-seed-1")).toBe(0);
+    expect(sends(second.core, "pnd-seed-absent-write")).toBe(0);
+    // The claimed draft's local copy goes, unsent.
+    expect(second.core.snapshot().drafts.some((d) => d.id === "d-seed-1")).toBe(false);
+  });
+});
+
 describe("FakeCore Pending on you", () => {
   const byId = (core: FakeCore, id: string) => core.snapshot().pending.find((i) => i.id === id);
 
@@ -731,17 +853,20 @@ describe("FakeCore Pending on you", () => {
     expect(byId(core, "pnd-seed-absent-write")?.status).toBe("answered");
   });
 
-  it("acts on the gate's decisions made on another surface", async () => {
+  it("acts on another paired app device's Approve, and on a Discard from the terminal", async () => {
     const { core, engine } = make();
     const a = await core.createDraft(draftFor("Lena"));
     const b = await core.createDraft(draftFor("Ama"));
     const itemFor = (draftId: string) => core.snapshot().pending.find((i) => i.draftId === draftId)!;
-    // The TUI approves one and dismisses the other.
-    await engine.pending.answer(itemFor(a).id, { kind: "choice", label: APPROVE_CHOICE });
-    await engine.pending.dismiss(itemFor(b).id);
+    // Desk PC (another paired app) approves one; the TUI discards the other (a dismissal: only the app answers a send).
+    await expect(engine.pending.answerFrom(OTHER_DEVICE, itemFor(a).id, { kind: "choice", label: APPROVE_CHOICE })).resolves.toMatchObject({ ok: true });
+    expect(engine.pending.dismissFrom(ELSEWHERE.terminal, itemFor(b).id)).toMatchObject({ ok: true });
     await vi.waitFor(() => expect(core.snapshot().drafts.map((d) => d.id)).not.toContain(b));
-    expect(core.snapshot().activity[0]).toMatchObject({ id: `act-${a}`, destination: "Lena" });
+    await vi.waitFor(() => expect(core.snapshot().activity[0]).toMatchObject({ id: `act-${a}`, destination: "Lena", approvedBy: "owner" }));
     expect(core.snapshot().activity.some((x) => x.id === `act-${b}`)).toBe(false);
+    expect(decidedLine(itemFor(a))).toBe("Approved on Desk PC");
+    expect(itemFor(a).carriedBy).toMatchObject({ device: "Work laptop" });
+    expect(decidedLine(itemFor(b))).toBe("Discarded in the terminal");
   });
 
   it("never sends from a stale window what another surface discarded: the host's record decides", async () => {
@@ -749,24 +874,25 @@ describe("FakeCore Pending on you", () => {
     const id = await core.createDraft(draftFor("Lena"));
     const item = core.snapshot().pending.find((i) => i.draftId === id)!;
     // The TUI discards; this window still shows the item open and approves it.
-    void engine.pending.answer(item.id, { kind: "choice", label: DISCARD_CHOICE });
+    engine.pending.dismissFrom(ELSEWHERE.terminal, item.id);
     expect(core.snapshot().pending.find((i) => i.id === item.id)?.status).toBe("open");
     await core.answerPending(item.id, { kind: "choice", label: APPROVE_CHOICE });
     expect(core.snapshot().activity.some((a) => a.id === `act-${id}`)).toBe(false);
     expect(core.snapshot().drafts.some((d) => d.id === id)).toBe(false);
-    expect(byId(core, item.id)).toMatchObject({ status: "answered", answer: DISCARD_CHOICE });
-    // The same holds from the Approvals screen.
+    expect(byId(core, item.id)).toMatchObject({ status: "dismissed", dismissedBy: "person", answeredDevice: { surface: "tui" } });
+    // The same holds from the Approvals screen, and for another app device's Discard.
     const other = await core.createDraft(draftFor("Ama"));
     const otherItem = core.snapshot().pending.find((i) => i.draftId === other)!;
-    void engine.pending.answer(otherItem.id, { kind: "choice", label: DISCARD_CHOICE });
+    void engine.pending.answerFrom(OTHER_DEVICE, otherItem.id, { kind: "choice", label: DISCARD_CHOICE });
     await core.approveAndSend(other);
     expect(core.snapshot().activity.some((a) => a.id === `act-${other}`)).toBe(false);
+    expect(byId(core, otherItem.id)).toMatchObject({ status: "answered", answer: DISCARD_CHOICE, answeredDevice: OTHER_DEVICE });
   });
 
-  it("sends a denied write approved on another surface, once, through the one gate", async () => {
+  it("sends a denied write another paired app device approved, once, through the one gate", async () => {
     const { core, engine } = make({ engine: new FakeEngine({ stepMs: 5, pending: seedPending(Date.now()) }) });
     await vi.waitFor(() => expect(byId(core, "pnd-seed-absent-write")?.status).toBe("open"));
-    await engine.pending.answer("pnd-seed-absent-write", { kind: "choice", label: APPROVE_CHOICE });
+    await engine.pending.answerFrom(OTHER_DEVICE, "pnd-seed-absent-write", { kind: "choice", label: APPROVE_CHOICE });
     await vi.waitFor(() => expect(core.snapshot().activity[0]).toMatchObject({ id: "act-pnd-seed-absent-write", approvedBy: "owner" }));
     // Re-reads never send it twice.
     await core.markPendingSeen();
@@ -775,23 +901,13 @@ describe("FakeCore Pending on you", () => {
     expect(core.snapshot().activity.filter((a) => a.id === "act-pnd-seed-absent-write")).toHaveLength(1);
   });
 
-  it("never re-sends a denied write decided before this core saw it waiting (a relaunch)", async () => {
-    const seed = seedPending(Date.now()).map((i) =>
-      i.id === "pnd-seed-absent-write" ? { ...i, status: "answered" as const, answer: APPROVE_CHOICE, answeredBy: "person" as const, answeredAt: Date.now() } : i,
-    );
-    const { core } = make({ engine: new FakeEngine({ stepMs: 5, pending: seed }) });
-    await vi.waitFor(() => expect(byId(core, "pnd-seed-absent-write")?.status).toBe("answered"));
-    await core.markPendingSeen();
-    expect(core.snapshot().activity.some((a) => a.id === "act-pnd-seed-absent-write")).toBe(false);
-  });
-
   it("lets a discard made elsewhere during Auto's hold win: nothing is sent", async () => {
     vi.useFakeTimers();
     const { core, engine } = make({ settings: { sendModes: { [SLACK]: "auto" } } });
     await vi.waitFor(() => expect(core.snapshot().pending.some((i) => i.draftId === "d-seed-1")).toBe(true));
     await expect(core.send("d-seed-1")).resolves.toBe("held");
     const item = core.snapshot().pending.find((i) => i.draftId === "d-seed-1")!;
-    await engine.pending.answer(item.id, { kind: "choice", label: DISCARD_CHOICE });
+    engine.pending.dismissFrom(ELSEWHERE.terminal, item.id);
     await vi.advanceTimersByTimeAsync(HOLD_MS);
     await vi.waitFor(() => expect(core.snapshot().drafts.some((d) => d.id === "d-seed-1")).toBe(false));
     expect(core.snapshot().activity.some((a) => a.id === "act-d-seed-1")).toBe(false);

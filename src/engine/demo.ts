@@ -4,6 +4,8 @@
  * every demo affordance when they are absent.
  */
 
+import type { PendingCall } from "../core/pending.ts";
+
 /** The Claude Code states onboarding can show. */
 export type ClaudeMock = "not-installed" | "signed-out" | "signed-in";
 
@@ -29,6 +31,13 @@ export interface DemoControls {
   assumeDue(): number;
   /** Another device opens the Pending section: the shared last-seen marker moves to the newest item. */
   openPendingElsewhere(): void;
+  /**
+   * Another surface decides the oldest open approval: `device`, another paired app device
+   * ("Desk PC"), or `terminal`, rlx's TUI. Only a paired app device's Approve sends; the
+   * terminal's gets `not_gate` and changes nothing. A Discard from either never sends.
+   * Resolves with rlxd's answer to that surface, or null when no approval is open.
+   */
+  decideApprovalElsewhere(from: "device" | "terminal", decision: "approve" | "discard"): Promise<PendingCall | null>;
   /** The accounts' scenario now. */
   accountScenario(): AccountScenario;
   /** Switches the accounts to a scenario; their connectors' changes fire as a refresh would. */

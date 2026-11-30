@@ -5,7 +5,7 @@
  * `RlxEngine` lives in the Rust core and talks to rlxd; the UI shell runs on `FakeEngine`
  * (./fake/), which implements the same shapes with scripted, mock data.
  */
-import type { NewPendingItem, PendingAnswer, PendingItem } from "../core/pending.ts";
+import type { NewPendingItem, PendingAnswer, PendingCall, PendingItem } from "../core/pending.ts";
 
 export type RunId = string;
 
@@ -236,13 +236,25 @@ export interface PendingApi {
    * manager redoes the dependent work) or the same one (confirmed). An approval is decided only
    * by an explicit choice; free text on one is a note and never sends. Resolves with the item
    * as it now is (unchanged if the answer didn't apply), or null for an unknown id.
+   *
+   * The host records who answered (`answeredDevice`): this app's connection is its paired gate
+   * device. Only a paired app device decides an approval (hub ruling 3): the TUI, the CLI and
+   * Remote get `not_gate` from rlxd, and the item stays open.
    */
   answer(id: string, answer: PendingAnswer): Promise<PendingItem | null>;
   /**
-   * `pending.dismiss`: closes an open item without the owner's answer: the owner dismissed it,
-   * or its asker withdrew it (`reason` says why, e.g. the gate sent the draft under Auto).
+   * `pending.dismiss`: closes an open item without an answer. Without a `reason`, the person
+   * dismissed it (an approval's Discard from any surface: it never sends); with one, its asker
+   * withdrew it and says why (e.g. the gate sent the draft under Auto).
    */
   dismiss(id: string, reason?: string): Promise<PendingItem | null>;
+  /**
+   * `pending.carry` (rlx #691, 6.3): claims an approved item's send for this device, once across
+   * every device and relaunch. The first claim wins; a later one gets `already_carried`, and an
+   * item that wasn't approved by a paired app device gets `not_approved`. The app sends only
+   * what it claimed.
+   */
+  carry(id: string): Promise<PendingCall>;
   /**
    * `pending.seen`: the per-user last-seen marker (the newest item seq seen, on any device).
    * With a seq it moves the marker forward to it (never back); resolves with the marker.

@@ -45,8 +45,8 @@ import {
   signedInIdentity,
 } from "./data.ts";
 import { wantsBriefing } from "../runs.ts";
-import type { PendingItem } from "../../core/pending.ts";
-import { FakePending, seedPending } from "./pending.ts";
+import type { PendingCall, PendingDevice, PendingItem } from "../../core/pending.ts";
+import { FakePending, OTHER_DEVICE, THIS_DEVICE, seedPending, type ELSEWHERE } from "./pending.ts";
 
 export type { AccountScenario, ClaudeMock } from "../demo.ts";
 
@@ -78,6 +78,10 @@ export interface FakeEngineOptions {
   seed?: boolean;
   /** "Pending on you"'s items, instead of the seed's. */
   pending?: PendingItem[];
+  /** This app's paired gate device (its connection's `answered_device`); a placeholder name by default. */
+  gateDevice?: PendingDevice;
+  /** The host's paired app devices; by default this one and one other ("Desk PC"). */
+  paired?: string[];
   now?: () => number;
 }
 
@@ -123,6 +127,8 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
     this.pending = new FakePending(
       {
         now: () => this.now(),
+        device: options.gateDevice ?? THIS_DEVICE,
+        paired: options.paired ?? [options.gateDevice?.name ?? THIS_DEVICE.name ?? "", OTHER_DEVICE.name ?? ""],
         resumeRun: (run, reply) => this.resume(run, reply),
         setMuted: async (muted) => {
           await this.updateHostSettings({ pendingMuted: muted });
@@ -166,6 +172,10 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
 
   openPendingElsewhere(): void {
     this.pending.openElsewhere();
+  }
+
+  decideApprovalElsewhere(from: keyof typeof ELSEWHERE, decision: "approve" | "discard"): Promise<PendingCall | null> {
+    return this.pending.decideElsewhere(from, decision);
   }
 
   accountScenario(): AccountScenario {
