@@ -22,6 +22,9 @@ export const CLAUDE_DOCS: ConnectorId = "claude.ai Claude Docs";
 export const TICKTICK: ConnectorId = "claude.ai TickTick";
 /** A local MCP server keeps its own name: there is no claude.ai prefix. */
 export const CHROME_DEVTOOLS: ConnectorId = "chrome-devtools";
+/** Read by the example declarative widgets (src/core/widgetExamples.ts). */
+export const GITHUB: ConnectorId = "claude.ai GitHub";
+export const HUBSPOT: ConnectorId = "claude.ai HubSpot";
 
 /** Labels that aren't just the name: Google Drive is offered for its meeting transcripts. */
 const LABELS: Record<ConnectorId, string> = {

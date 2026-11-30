@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { GMAIL, SLACK } from "../core/connectors.ts";
 import type { NewDraft } from "../core/types.ts";
-import type { Feed, FeedItem, GmailDashboard } from "../engine/fake/data.ts";
+import type { Feed, FeedItem, GmailDashboard } from "../core/feeds.ts";
 import { useNow, useWidgetData } from "../engine/hooks.ts";
 import { useApp } from "../state/context.ts";
 import type { WidgetInstance } from "../state/model.ts";

@@ -7,6 +7,7 @@ import { FakeCore } from "../core/fake/FakeCore.ts";
 import { MemoryHostStore, type HostStore } from "../core/host.ts";
 import { pickDevice } from "../core/device.ts";
 import { FakeEngine, type FakeEngineOptions } from "../engine/fake/FakeEngine.ts";
+import type { WidgetPolicy } from "../platform/widgetHost.ts";
 import type { Settings } from "../state/model.ts";
 
 export interface FakeServicesOptions extends FakeEngineOptions {
@@ -15,14 +16,22 @@ export interface FakeServicesOptions extends FakeEngineOptions {
   /** Share these to relaunch onto the same host and device. */
   host?: HostStore;
   device?: DeviceStore;
+  /** This device's widget policy; absent, the core fails closed (no Custom HTML). */
+  widgetPolicy?: WidgetPolicy;
 }
 
 const live = new Set<FakeCore>();
 
-export function fakeServices({ settings, host = new MemoryHostStore(), device, ...engineOptions }: FakeServicesOptions = {}) {
+export function fakeServices({ settings, host = new MemoryHostStore(), device, widgetPolicy, ...engineOptions }: FakeServicesOptions = {}) {
   const engine = new FakeEngine({ stepMs: 50, ...engineOptions });
   const deviceStore = device ?? new DeviceStore(globalThis.localStorage, pickDevice(settings ?? {}));
-  const core = new FakeCore({ engine, device: deviceStore, host, settings });
+  const core = new FakeCore({
+    engine,
+    device: deviceStore,
+    host,
+    settings,
+    widgetPolicy: widgetPolicy ? () => Promise.resolve(widgetPolicy) : undefined,
+  });
   live.add(core);
   return { engine, developer: engine, demo: engine, core, host, device: deviceStore };
 }

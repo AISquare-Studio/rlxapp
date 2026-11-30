@@ -14,11 +14,14 @@
  * this device's `DeviceStore`. `FakeCore` (./fake/) implements this over any `Engine`.
  */
 import type { AccountChoice, ClaudeAccount, HostSettings, Unsubscribe } from "../engine/types.ts";
+import type { WidgetPolicy } from "../platform/widgetHost.ts";
 import type { Agent } from "../state/agents.ts";
 import type { ActivityItem, Card, Draft, Message, Notice, Proposal, SendMode, Settings, StandingApproval, WidgetInstance } from "../state/model.ts";
 import type { ConnectorId } from "./connectors.ts";
 import type { SendResult } from "./gate.ts";
 import type { PendingAnswer, PendingItem, PendingMarker } from "./pending.ts";
+import type { PomodoroAction, PomodoroState, TimerAction, TimerState } from "./timers.ts";
+import type { WidgetSpec } from "./widgetSpec.ts";
 
 /** What a window has on screen, so what it shows isn't counted unread. */
 export type Surface = { kind: "channel"; id: string } | { kind: "pending" };
@@ -32,6 +35,28 @@ export interface WidgetData {
   /** `held`: its account route isn't ready (src/core/accounts.ts), so the refresh waits; nothing moves silently. */
   status: "refreshing" | "ok" | "error" | "held";
   fetchedAt: number | null;
+  /**
+   * A declarative widget's last good refresh: it found new data, or the same as before. Its
+   * refreshes are pinned reads, so neither used Claude.
+   */
+  lastRefresh?: "new" | "same";
+}
+
+/**
+ * What "Ask <Agent> to make a widget" returns: the agent's spec, validated by the core, and one
+ * dry-run refresh's data for the preview. `html` is a Custom HTML alternative, offered only
+ * while Custom HTML widgets are on and available on this device.
+ */
+export interface WidgetProposal {
+  spec: WidgetSpec;
+  sample: unknown;
+  html?: string;
+}
+
+/** A connector the Edit form can read from, with its read tools. */
+export interface WidgetSource {
+  connector: ConnectorId;
+  tools: string[];
 }
 
 /** The Claude accounts rlx can run on, with their connectors and usage (task #23). */
@@ -73,8 +98,18 @@ export interface CoreSnapshot {
   pending: PendingItem[];
   /** The unread dot: the shared last-seen marker, and the host's mute and off switch. */
   pendingMarker: PendingMarker;
-  /** The rlx service's settings (start at login, its tray icon), from the engine; null until read. */
+  /** The rlx service's settings (start at login, its tray icon, Custom HTML widgets), from the engine; null until read. */
   service: HostSettings | null;
+  /** This device's widget policy from the core (where widgets render, Custom HTML eligibility); null until read. */
+  widgetPolicy: WidgetPolicy | null;
+  /**
+   * Widgets whose spec fails the core's gate (the validator, or a tool that isn't read-only), by
+   * widget id, with why. The core never runs them; their tiles say so.
+   */
+  widgetProblems: Record<string, string>;
+  /** The timer and pomodoro widgets, by widget id; absent until first used. */
+  timers: Record<string, TimerState>;
+  pomodoros: Record<string, PomodoroState>;
   /** Every Claude account's connectors and usage, for the "Using account" pickers. */
   accounts: AccountsView;
 }
@@ -107,15 +142,48 @@ export interface Core {
    * (a native dialog in the real core); resolves whether the mode is now set.
    */
   setSendMode(connector: ConnectorId, mode: SendMode): Promise<boolean>;
-  /** The rlx service's settings, written through the engine. */
-  updateServiceSettings(patch: Partial<HostSettings>): Promise<void>;
+  /** The rlx service's settings, written through the engine. Custom HTML widgets go through `setCustomHtml` only. */
+  updateServiceSettings(patch: Partial<Omit<HostSettings, "customHtml">>): Promise<void>;
 
   // ---- Home's widgets -----------------------------------------------------------------------
+  /**
+   * Adds a widget. Rejects a declarative widget whose spec fails the validator or reads with a
+   * tool that isn't a read tool, and a Custom HTML widget unless Custom HTML is on and available
+   * on this device.
+   */
   addWidget(widget: WidgetInstance): Promise<void>;
   removeWidget(id: string): Promise<void>;
   moveWidget(id: string, to: number): Promise<void>;
   /** Refreshes a watched widget now. */
   refreshWidget(id: string): Promise<void>;
+  /**
+   * "Ask <Agent> to make a widget": a tool-less WidgetAuthor run on `account` (the Ask widget's
+   * "Using account") describes one; the core validates the spec (rejecting an invalid one) and
+   * dry-runs one refresh for the preview. A held account rejects with the reason, like every run.
+   */
+  proposeWidget(request: string, account: AccountChoice): Promise<WidgetProposal>;
+  /**
+   * One dry-run refresh of a spec for a preview (after an edit), on the account the widget will
+   * use; adds nothing. Rejects an invalid spec. Where that account's route is held it runs
+   * nothing and resolves null: the preview says why (the "Using account" notice).
+   */
+  previewWidget(spec: WidgetSpec): Promise<unknown>;
+  /** The connectors and read tools a declarative widget may read from. */
+  widgetSources(): Promise<WidgetSource[]>;
+  /**
+   * Opens a link a widget shows, after the owner clicked it: https only, and only a link in that
+   * widget's current data or its spec. The engine hands it to the system browser; the main
+   * window never opens one itself. Resolves whether it opened.
+   */
+  openLink(widgetId: string, url: string): Promise<boolean>;
+  /**
+   * "Custom HTML widgets (advanced)", a host setting through the engine. Turning it on is refused
+   * where this device's policy says no, and, where it has a residual, unless `confirmResidual`
+   * names it (the owner confirmed its warning). Resolves whether it is now on.
+   */
+  setCustomHtml(on: boolean, confirmResidual?: string): Promise<boolean>;
+  updateTimer(widgetId: string, action: TimerAction): Promise<void>;
+  updatePomodoro(widgetId: string, action: PomodoroAction): Promise<void>;
 
   // ---- agents and their schedule -------------------------------------------------------------
   /**
@@ -150,12 +218,6 @@ export interface Core {
   /** Stops Auto's hold; the draft waits again. */
   undoSend(id: string): Promise<void>;
   revokeApproval(id: string): Promise<void>;
-
-  /**
-   * Makes a widget from what the owner asked for (the Ask flow's widget_author run), on
-   * `account`; resolves with its title and HTML, for the preview.
-   */
-  authorWidget(prompt: string, account: AccountChoice): Promise<{ title: string; html: string }>;
 
   // ---- accounts and their connectors (task #23) ------------------------------------------------
   /** Checks every account's connectors again. */

@@ -612,11 +612,20 @@ input[type="color"] {
   margin-bottom: var(--rlx-space-4);
 }
 
+/* The real control, invisible, over the whole switch: a click anywhere on it toggles it. */
 .switch input {
   position: absolute;
   inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
   margin: 0;
   opacity: 0;
+  cursor: pointer;
+}
+
+.switch input:disabled {
+  cursor: default;
 }
 
 .switch__track {
@@ -716,10 +725,13 @@ input[type="color"] {
 }
 
 .widget__header {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--rlx-space-2);
+  /* The tools' height (.icon-button--sm), so revealing them never moves the tile's content. */
+  min-height: 26px;
   cursor: grab;
 }
 
@@ -2511,9 +2523,18 @@ input[type="color"] {
   margin: 0;
 }
 
-/* A widget's own tools appear on hover or focus anywhere in it; its items reveal their own text. */
+/*
+ * A widget's own tools appear on hover or focus anywhere in it, over the header's end: they take
+ * no room at rest, so the title keeps the whole line. Its items reveal their own text.
+ */
 .widget .widget__tools {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  padding-left: var(--rlx-space-2);
+  background: var(--rlx-panel);
   opacity: 0;
+  transform: translateY(-50%);
   transition: opacity var(--rlx-motion);
 }
 
@@ -2524,7 +2545,11 @@ input[type="color"] {
 
 @media (hover: none) {
   .widget .widget__tools {
+    position: static;
+    padding-left: 0;
+    background: none;
     opacity: 1;
+    transform: none;
   }
 }
 
@@ -3298,4 +3323,485 @@ label.account-option,
   .window-buttons {
     margin-left: 0;
   }
+}
+
+/* ---- declarative widgets: drawn by rlx from a spec (src/widgets/declarative/) -------------- */
+/* Calm: grouped by spacing, one border width, no dividers between rows, secondary text revealed. */
+.widget__title {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--rlx-space-2);
+  min-width: 0;
+}
+
+/* One line, however long; the full title is on the header's hover or focus (.widget__full). */
+.widget__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.widget__icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--rlx-muted);
+}
+
+.widget__badge {
+  flex: none;
+  color: var(--rlx-muted);
+  font-weight: 500;
+}
+
+/* A cut-off (or tool-covered) title in full, under the header while it's hovered or focused. */
+.widget__full {
+  position: absolute;
+  top: calc(100% + var(--rlx-space-1));
+  right: 0;
+  left: 0;
+  z-index: 5;
+  margin: 0;
+  padding: var(--rlx-space-2) var(--rlx-space-3);
+  background: var(--rlx-surface);
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  border-radius: var(--rlx-radius-sm);
+  box-shadow: var(--rlx-shadow-overlay);
+  font-size: var(--rlx-text-md);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity var(--rlx-motion);
+}
+
+.widget__header:hover .widget__full,
+.widget__header:focus-within .widget__full {
+  visibility: visible;
+  opacity: 1;
+}
+
+.decl {
+  min-width: 0;
+}
+
+.decl-empty {
+  padding: var(--rlx-space-2) 0;
+}
+
+.decl-link {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.decl-link:hover {
+  text-decoration: underline;
+  text-decoration-color: var(--rlx-border-strong);
+}
+
+/* The real host shows only while the link is hovered or focused, and takes no space until then. */
+.decl-link__host {
+  display: none;
+  color: var(--rlx-muted);
+  font-size: var(--rlx-text-sm);
+  font-weight: 400;
+}
+
+.decl-link:hover .decl-link__host,
+.decl-link:focus-visible .decl-link__host {
+  display: inline;
+  opacity: 1;
+}
+
+.decl-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-1);
+}
+
+.decl-list__item {
+  display: flex;
+  align-items: baseline;
+  gap: var(--rlx-space-2);
+  min-width: 0;
+  padding: var(--rlx-space-2);
+  margin: 0 calc(-1 * var(--rlx-space-2));
+  border-radius: var(--rlx-radius-sm);
+}
+
+.decl-list__item:hover,
+.decl-list__item:focus-within {
+  background: var(--rlx-hover-bg);
+}
+
+.decl-list__title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.decl-list__sub {
+  flex: none;
+  margin-left: auto;
+  color: var(--rlx-muted);
+  font-size: var(--rlx-text-sm);
+}
+
+.decl-table-wrap {
+  overflow-x: auto;
+}
+
+.decl-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--rlx-text-sm);
+}
+
+.decl-table th {
+  padding: 0 var(--rlx-space-2) var(--rlx-space-2) 0;
+  color: var(--rlx-muted);
+  font-weight: 500;
+  text-align: left;
+}
+
+.decl-table td {
+  padding: var(--rlx-space-1) var(--rlx-space-2) var(--rlx-space-1) 0;
+  white-space: nowrap;
+}
+
+.decl-metric {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-1);
+  padding: var(--rlx-space-2) 0;
+}
+
+.decl-metric__value {
+  font-size: var(--rlx-text-display);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+.decl-metric__line {
+  display: flex;
+  align-items: baseline;
+  gap: var(--rlx-space-2);
+  font-size: var(--rlx-text-sm);
+}
+
+.decl-metric__delta {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.decl-metric__delta.is-good {
+  color: var(--rlx-accent);
+}
+
+.decl-metric__delta.is-bad {
+  color: var(--rlx-warning);
+}
+
+.decl-bars {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-2);
+}
+
+.decl-bars__row {
+  display: grid;
+  grid-template-columns: minmax(0, 7fr) minmax(0, 10fr) auto;
+  align-items: center;
+  gap: var(--rlx-space-2);
+  font-size: var(--rlx-text-sm);
+}
+
+.decl-bars__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.decl-bars__track {
+  height: var(--rlx-space-2);
+  border-radius: var(--rlx-radius-pill);
+  background: var(--rlx-chip-bg);
+  overflow: hidden;
+}
+
+.decl-bars__bar {
+  display: block;
+  height: 100%;
+  width: calc(var(--value, 0) * 100%);
+  border-radius: var(--rlx-radius-pill);
+  /* The muted accent: the number beside each bar carries the value. */
+  background: var(--rlx-selection-border);
+}
+
+.decl-bars__value {
+  min-width: var(--rlx-space-6);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--rlx-muted);
+}
+
+.decl-line {
+  margin: 0;
+}
+
+.decl-line__plot {
+  display: block;
+  width: 100%;
+  height: var(--rlx-space-12);
+  overflow: visible;
+}
+
+.decl-line__path {
+  fill: none;
+  stroke: var(--rlx-primary);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.decl-line__axis {
+  display: flex;
+  justify-content: space-between;
+  margin-top: var(--rlx-space-2);
+  font-size: var(--rlx-text-sm);
+}
+
+.decl-checklist ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-2);
+}
+
+.decl-checklist li {
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-2);
+}
+
+.decl-checklist li.is-done {
+  color: var(--rlx-muted);
+}
+
+.decl-checklist__count {
+  margin: 0 0 var(--rlx-space-2);
+  font-size: var(--rlx-text-sm);
+}
+
+.decl-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: var(--rlx-space-4);
+  height: var(--rlx-space-4);
+  border: var(--rlx-border-width) solid var(--rlx-border-strong);
+  border-radius: var(--rlx-radius-pill);
+  font-size: var(--rlx-text-sm);
+  line-height: 1;
+}
+
+.is-done > .decl-check {
+  border-color: var(--rlx-selection-border);
+  background: var(--rlx-selection-bg);
+  color: var(--rlx-accent);
+}
+
+.decl-text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-2);
+}
+
+.decl-text p,
+.decl-text ul,
+.decl-text ol {
+  margin: 0;
+}
+
+.decl-text ul,
+.decl-text ol {
+  padding-left: var(--rlx-space-4);
+}
+
+.decl-text__heading {
+  margin: 0;
+  font-size: var(--rlx-text-md);
+}
+
+.decl-text code {
+  padding: 0 var(--rlx-space-1);
+  border-radius: var(--rlx-radius-xs);
+  background: var(--rlx-chip-bg);
+  font-family: var(--rlx-font-mono);
+  font-size: var(--rlx-text-sm);
+}
+
+.decl-text .decl-link {
+  text-decoration: underline;
+  text-decoration-color: var(--rlx-border-strong);
+}
+
+.decl-kv {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-2);
+  margin: 0;
+}
+
+.decl-kv__row {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: var(--rlx-space-3);
+}
+
+.decl-kv dt {
+  font-size: var(--rlx-text-sm);
+}
+
+.decl-kv dd {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.decl-progress {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-2);
+  padding: var(--rlx-space-2) 0;
+}
+
+.decl-progress__track {
+  height: var(--rlx-space-2);
+  border-radius: var(--rlx-radius-pill);
+  background: var(--rlx-chip-bg);
+  overflow: hidden;
+}
+
+.decl-progress__bar {
+  display: block;
+  height: 100%;
+  width: calc(var(--value, 0) * 100%);
+  border-radius: var(--rlx-radius-pill);
+  background: var(--rlx-accent);
+}
+
+.decl-progress__line {
+  margin: 0;
+  font-size: var(--rlx-text-sm);
+}
+
+.decl-errors {
+  margin: var(--rlx-space-2) 0 0;
+  padding-left: var(--rlx-space-4);
+  font-size: var(--rlx-text-sm);
+}
+
+/* The Ask flow: the preview card looks like the tile it becomes. */
+.decl-flow {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-4);
+}
+
+.decl-flow > .field {
+  margin: 0;
+}
+
+.decl-flow__hint {
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-2);
+  margin: 0;
+  font-size: var(--rlx-text-sm);
+}
+
+.decl-preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-3);
+  padding: var(--rlx-space-4);
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  border-radius: var(--rlx-radius-md);
+  background: var(--rlx-panel);
+}
+
+.decl-preview__head {
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-2);
+}
+
+.decl-preview__line {
+  margin: 0;
+  font-size: var(--rlx-text-sm);
+}
+
+.decl-edit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--rlx-space-3);
+}
+
+/* The grid spaces the fields; a field's own margin would double it. */
+.decl-edit .field,
+.decl-edit .field-group {
+  margin: 0;
+}
+
+.decl-edit__wide {
+  grid-column: 1 / -1;
+}
+
+.decl-json {
+  width: 100%;
+  margin-bottom: var(--rlx-space-2);
+  font-family: var(--rlx-font-mono);
+  font-size: var(--rlx-text-sm);
+}
+
+.decl-failed p {
+  margin: 0;
+}
+
+.settings__note {
+  max-width: 60ch;
+  margin: var(--rlx-space-2) 0 0;
+}
+
+.decl-edit__note {
+  margin: 0;
+  font-size: var(--rlx-text-sm);
+}
+
+.confirm-check {
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-2);
+  margin-top: var(--rlx-space-4);
 }

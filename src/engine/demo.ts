@@ -19,6 +19,8 @@ export interface DemoControls {
   setClaudeState(state: ClaudeMock): void;
   /** Makes the next Slack fetch find `count` new messages, so it takes a model turn. */
   simulateNewSlack(count?: number): void;
+  /** Makes the next read of every declarative widget's source find new data. */
+  simulateNewWidgetData(): void;
 
   // ---- "Pending on you" ----------------------------------------------------------------------
   /** A new item arrives from one of rlx's sources (a board question, a release, a pane dialog, a blocked task). */

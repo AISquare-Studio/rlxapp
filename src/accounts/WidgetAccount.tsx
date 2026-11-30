@@ -24,7 +24,7 @@ export function WidgetAccount({ widget, title, settingsOpen, children }: { widge
   return (
     <>
       {settingsOpen && usesAccount(widget) ? <AccountPicker connectors={connectors} value={choice} onChange={choose} name={`account-${widget.id}`} /> : null}
-      {job && !canRun(r) ? <AccountNotice r={r} subject={title} variant={variant} onUseAuto={choice.kind === "pinned" ? () => choose(AUTO_ACCOUNT) : undefined} /> : children}
+      {job && !job.fromAgent && !canRun(r) ? <AccountNotice r={r} subject={title} variant={variant} onUseAuto={choice.kind === "pinned" ? () => choose(AUTO_ACCOUNT) : undefined} /> : children}
     </>
   );
 }
