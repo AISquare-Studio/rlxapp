@@ -25,6 +25,12 @@ export function DevicesSection() {
         { label: "Start as a new device (demo)", onSelect: () => demo.setPairingScenario("new") },
         { label: "Update rlx on this device (demo)", onSelect: () => demo.setPairingScenario("updated") },
         { label: "Use a signed build of rlx (demo)", onSelect: () => demo.setPairingScenario("signed") },
+        demo.installKind() === "user"
+          ? { label: "Reinstall as a protected install (demo)", onSelect: () => demo.reinstall("protected") }
+          : { label: "Reinstall as a user install (demo)", onSelect: () => demo.reinstall("user") },
+        demo.trayConfirm()
+          ? { label: "rlx's tray can't confirm (demo)", onSelect: () => demo.setTrayConfirm(false) }
+          : { label: "rlx's tray can confirm (demo)", onSelect: () => demo.setTrayConfirm(true) },
       ]
     : [];
   const unpair = (name: string) => {

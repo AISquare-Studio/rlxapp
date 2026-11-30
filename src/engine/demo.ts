@@ -14,11 +14,19 @@ import type { PendingCall } from "../core/pending.ts";
 export type PairingScenario = "paired" | "new" | "updated" | "signed";
 
 /**
- * Who decides a pairing request from outside the app being paired: rlxd's own notification,
- * `rlxd gate pair` in a terminal (both settle it in rlxd itself), another paired app device
- * ("Desk PC") through Pending, or rlx's TUI through Pending, whose Approve gets not_gate.
+ * Who decides a pairing request from outside the app being paired: rlxd's own notification (only
+ * where its tray can confirm), `rlxd gate pair` in a terminal with the attempt's code (both
+ * settle it in rlxd itself), another paired app device ("Desk PC") through Pending, or rlx's TUI
+ * through Pending, whose Approve gets not_gate.
  */
 export type PairingDecider = "notification" | "gate-pair" | "device" | "tui";
+
+/**
+ * How this app was installed: `user`, a user-writable install (the macOS drag-install, the
+ * per-user NSIS, the AppImage), hash-pinned the weaker way; or `protected`, a root- or
+ * admin-owned one (.deb/.rpm, the MSI), which pairs on path, owner and mode with no pin.
+ */
+export type InstallKind = "user" | "protected";
 
 /** The Claude Code states onboarding can show. */
 export type ClaudeMock = "not-installed" | "signed-out" | "signed-in";
@@ -60,6 +68,13 @@ export interface DemoControls {
   pairingScenario(): PairingScenario;
   /** Puts this device in a pairing scenario; a request about it that was waiting is withdrawn. */
   setPairingScenario(scenario: PairingScenario): void;
+  /** How this app is installed now. */
+  installKind(): InstallKind;
+  /** Reinstalls this app as `kind`: a fresh install, so it starts as a new device and asks to pair. */
+  reinstall(kind: InstallKind): void;
+  /** rlxd's tray can confirm a pairing (after 0.10.3; off by default). */
+  trayConfirm(): boolean;
+  setTrayConfirm(on: boolean): void;
   /** Another app device asks to pair with this host: its request shows in Pending on the paired devices. */
   requestPairingElsewhere(): void;
   /**

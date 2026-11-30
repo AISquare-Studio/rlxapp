@@ -1,4 +1,4 @@
-import { CONFIRM_WAYS, pairingView, type PairingView } from "../core/pairing.ts";
+import { pairingView, type PairingView } from "../core/pairing.ts";
 import type { PairStatus } from "../engine/types.ts";
 import { useApp } from "../state/context.ts";
 import { CenterNav } from "../ui/CenterNav.tsx";
@@ -32,18 +32,25 @@ function PairingBody({ status, view, onAsk }: { status: PairStatus; view: Pairin
         </p>
       ) : null}
       {view.line ? <p className="muted pairing__line">{view.line}</p> : null}
-      {view.ways ? (
+      {view.ways.length ? (
         <div className="pairing__ways">
           <p className="pairing__lead">Confirm it one of these ways:</p>
-          {/* Text only: each way is outside this app, so none of them is a control here. */}
+          {/* Text only: each way is outside this app, so none of them is a control here. The
+              code is for the user to type at `rlxd gate pair`; showing it confirms nothing. */}
           <ul data-testid="pairing-ways">
-            {CONFIRM_WAYS.map((way) => (
+            {view.ways.map((way) => (
               <li key={way.id}>
                 {way.text}
                 {way.command ? (
                   <>
                     {" "}
                     <code>{way.command}</code>
+                  </>
+                ) : null}
+                {way.code ? (
+                  <>
+                    {" "}
+                    and type <code className="pairing__code" data-testid="pairing-code">{way.code}</code>
                   </>
                 ) : null}
               </li>

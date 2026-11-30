@@ -4,7 +4,7 @@
  * rlx or a connector.
  */
 import { GMAIL as GMAIL_ID, GOOGLE_CALENDAR, GOOGLE_DRIVE, LINEAR, SLACK, connectorLabel, type ConnectorId } from "../../core/connectors.ts";
-import type { AccountScenario, ClaudeMock, DemoControls, PairingDecider, PairingScenario } from "../demo.ts";
+import type { AccountScenario, ClaudeMock, DemoControls, InstallKind, PairingDecider, PairingScenario } from "../demo.ts";
 import type {
   BoardTask,
   ClaudeAccount,
@@ -45,7 +45,7 @@ import {
 } from "./data.ts";
 import { offersHtml, wantsBriefing } from "../runs.ts";
 import type { PendingCall, PendingDevice, PendingItem } from "../../core/pending.ts";
-import { FakeGate, THIS_BUILD_TRUST } from "./gate.ts";
+import { FakeGate, INSTALL_TRUST } from "./gate.ts";
 import { FakePending, OTHER_DEVICE, THIS_DEVICE, seedPending, type ELSEWHERE } from "./pending.ts";
 import { PIPELINE_NOTES, exampleFor, htmlFor, pinnedResult } from "./widgetData.ts";
 
@@ -87,6 +87,10 @@ export interface FakeEngineOptions {
   devices?: PairedDevice[];
   /** This device's pairing to start in (the preview's browser checks); paired by default. */
   pairing?: PairingScenario;
+  /** How this app was installed; a user-writable install (the weaker pin) by default. */
+  install?: InstallKind;
+  /** rlxd's tray can confirm pairings (after 0.10.3); off by default. */
+  trayConfirm?: boolean;
   now?: () => number;
   /** The host's service settings to start from (tests; the preview's browser checks). */
   hostSettings?: Partial<HostSettings>;
@@ -148,8 +152,8 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
     const devices: PairedDevice[] =
       options.devices ??
       (options.paired ?? [me, other]).map((name) =>
-        // The preview's own build is unsigned (the weaker pin); Desk PC runs a signed one.
-        name === other ? { name, trust: "signed" as const, route: "ssh" as const } : { name, trust: THIS_BUILD_TRUST, route: "local" as const },
+        // The preview's own build is unsigned (the weaker pin, unless root installed it); Desk PC runs a signed one.
+        name === other ? { name, trust: "signed" as const, route: "ssh" as const } : { name, trust: INSTALL_TRUST[options.install ?? "user"], route: "local" as const },
       );
     this.pending = new FakePending(
       {
@@ -164,7 +168,16 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
       },
       options.pending ?? (seed ? seedPending(this.now()) : []),
     );
-    this.gate = new FakeGate({ now: () => this.now(), pending: this.pending, device: me, other: OTHER_DEVICE, devices, scenario: options.pairing });
+    this.gate = new FakeGate({
+      now: () => this.now(),
+      pending: this.pending,
+      device: me,
+      other: OTHER_DEVICE,
+      devices,
+      scenario: options.pairing,
+      install: options.install,
+      tray: options.trayConfirm,
+    });
     if (options.hostSettings) this.hosts.set(this.host, { ...DEFAULT_HOST_SETTINGS, ...options.hostSettings });
     const now = this.now();
     // Checked a little while ago, as a stored map would be.
@@ -219,6 +232,22 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
 
   setPairingScenario(scenario: PairingScenario): void {
     this.gate.setScenario(scenario);
+  }
+
+  installKind(): InstallKind {
+    return this.gate.installKind();
+  }
+
+  reinstall(kind: InstallKind): void {
+    this.gate.reinstall(kind);
+  }
+
+  trayConfirm(): boolean {
+    return this.gate.trayConfirm();
+  }
+
+  setTrayConfirm(on: boolean): void {
+    this.gate.setTrayConfirm(on);
   }
 
   requestPairingElsewhere(): void {

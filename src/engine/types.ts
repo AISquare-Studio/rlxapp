@@ -288,13 +288,30 @@ export interface PendingApi {
 }
 
 /**
- * How rlxd trusts a paired app device, as `rlxd gate devices` labels it. `signed`: it checks the
- * app's code signature. `unsigned (weaker)`: an unsigned build, pinned to its executable's hash
- * (the cdhash on macOS, the file hash on Windows) plus the per-device credential and the uid,
- * so any update re-pairs. `dev mode`: rlxd's developer mode, which pins nothing. An unsigned
- * build is never called dev mode.
+ * How rlxd trusts a paired app device, as `rlxd gate devices` labels it. An unsigned build is
+ * never called dev mode.
+ * - `signed`: it checks the app's code signature.
+ * - `unsigned (weaker)`: an unsigned build in a user-writable install (the macOS drag-install,
+ *   the per-user NSIS install, the AppImage), pinned to its executable's hash (the cdhash on
+ *   macOS, the file hash elsewhere) plus the per-device credential and the uid, so any update
+ *   re-pairs.
+ * - `unsigned (protected install)`: an unsigned build that root or an administrator installed
+ *   (.deb/.rpm, the MSI in %ProgramFiles%). It pairs on its path, owner and mode, with no pin
+ *   and no re-pair on update.
+ * - `dev mode`: rlxd's developer mode, which pins nothing.
  */
-export type PairTrust = "signed" | "unsigned (weaker)" | "dev mode"; // align to rlx #57
+export type PairTrust = "signed" | "unsigned (weaker)" | "unsigned (protected install)" | "dev mode"; // align to rlx #57
+
+/**
+ * How a waiting pairing can be confirmed, outside this app. rlxd generates `code` for each
+ * attempt: the user types it at `rlxd gate pair` in an interactive terminal, so the app shows it
+ * (showing it confirms nothing). `tray`: rlxd's own tray can confirm it too. That comes after
+ * 0.10.3, so it is off unless rlxd says so.
+ */
+export interface PairConfirm { // align to rlx #57
+  code: string;
+  tray: boolean;
+}
 
 /**
  * This app device's pairing with its host's rlxd (`gate.status`). The app never confirms its
@@ -305,12 +322,12 @@ export type PairStatus = // align to rlx #57
   /** The gate role: this device approves sends. */
   | { state: "paired"; device: string; trust: PairTrust }
   /** A first pairing waits for its outside confirm. */
-  | { state: "confirm_pending"; device: string; trust: PairTrust }
+  | { state: "confirm_pending"; device: string; trust: PairTrust; confirm: PairConfirm }
   /**
    * This app's binary changed (an update) since it was pinned. Its old credential alone never
    * moves the pin: rlxd asked for the same outside confirm, and the app is unconfirmed until then.
    */
-  | { state: "pin_changed"; device: string; trust: PairTrust }
+  | { state: "pin_changed"; device: string; trust: PairTrust; confirm: PairConfirm }
   /**
    * Not paired. `why`: the confirm was denied, or the device was unpaired (`rlxd gate unpair`).
    * Without one, rlxd hasn't seen a request from it yet.

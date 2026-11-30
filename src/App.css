@@ -3842,6 +3842,11 @@ label.account-option,
   font-size: var(--rlx-text-sm);
 }
 
+.pairing__code {
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
 .pairing__why p {
   margin: 0;
   max-width: 60ch;

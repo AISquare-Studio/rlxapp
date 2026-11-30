@@ -68,7 +68,8 @@ export function Pending() {
         // notification, `rlxd gate pair`, another paired device, and rlx's TUI (not_gate). None of
         // them is this app: it never confirms its own pairing.
         { label: "A device asks to pair (demo)", onSelect: () => demo.requestPairingElsewhere() },
-        ...PAIRING_DEMO.map(({ from, decision, label }) => ({
+        // rlxd's tray confirms only where it has one (after 0.10.3).
+        ...PAIRING_DEMO.filter(({ from }) => from !== "notification" || demo.trayConfirm()).map(({ from, decision, label }) => ({
           label,
           onSelect: () =>
             void demo.decidePairing(from, decision).then((result) => {

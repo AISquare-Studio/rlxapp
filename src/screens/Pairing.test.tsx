@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { beforeEach, describe, expect, it } from "vitest";
 import { App } from "../App.tsx";
 import type { PairingScenario } from "../engine/demo.ts";
+import { attemptCode } from "../engine/fake/gate.ts";
 import { browserPlatform } from "../platform/index.ts";
 import { DEFAULT_SETTINGS } from "../state/model.ts";
 import { fakeServices } from "../test/fakeServices.ts";
@@ -55,15 +56,15 @@ describe("the pairing view", () => {
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Confirm this device");
   });
 
-  it("lists the three outside ways while it waits, and the signed build's message without them", async () => {
-    await openApp("updated");
+  it("lists the outside ways while it waits, with the attempt's code to type; rlxd's tray only once rlxd offers it", async () => {
+    const { demo } = await openApp("updated");
     expect((await screen.findByRole("heading", { level: 1 })).textContent).toBe("rlx was updated · confirm it's still you");
     expect(screen.getByTestId("pairing-device").textContent).toBe("Work laptop · unsigned (weaker)");
-    expect(within(screen.getByTestId("pairing-ways")).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
-      "In rlx's notification on this computer",
-      "In a terminal, run rlxd gate pair",
-      "On a device that's already paired, in Pending on you",
-    ]);
+    const ways = () => within(screen.getByTestId("pairing-ways")).getAllByRole("listitem").map((li) => li.textContent);
+    expect(ways()).toEqual(["On a device that's already paired, in Pending on you", `In a terminal, run rlxd gate pair and type ${attemptCode(1)}`]);
+    demo.setTrayConfirm(true);
+    await waitFor(() => expect(ways()).toHaveLength(3));
+    expect(ways()[2]).toBe("In rlx's notification on this computer");
   });
 
   it("(signed) says it pairs by its signature, with no hash path and nothing to press but Why", async () => {

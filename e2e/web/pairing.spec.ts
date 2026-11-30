@@ -2,9 +2,10 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { openShell } from "./helpers.ts";
 
 // Pairing this device on an unsigned build (the 2026-11-30 decision, option C), in the browser
-// preview. The confirm comes from outside the app: the preview's demo menus play rlxd's own
-// notification, `rlxd gate pair` in a terminal, another paired device ("Desk PC") and rlx's TUI.
-// The pairing view itself never has a control that confirms this device's own pairing.
+// preview. The confirm comes from outside the app: the preview's demo menus play another paired
+// device ("Desk PC"), `rlxd gate pair` in a terminal with the attempt's code, rlxd's tray (only
+// once rlxd has one) and rlx's TUI. The pairing view never has a control that confirms this
+// device's own pairing.
 
 const nav = (page: Page) => page.getByRole("navigation", { name: "Navigation" });
 const view = (page: Page) => page.getByTestId("pairing-view");
@@ -54,11 +55,12 @@ test("(a) a first pairing waits for a confirm from outside: the view shows the t
   // The window opens on what's happening.
   await expect(view(page).getByRole("heading", { name: "Confirm this device" })).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId("pairing-device")).toHaveText("Work laptop · unsigned (weaker)");
+  // rlxd's tray can't confirm in 0.10.3, so it isn't offered; the terminal needs this attempt's code.
   await expect(page.getByTestId("pairing-ways").getByRole("listitem")).toHaveText([
-    "In rlx's notification on this computer",
-    "In a terminal, run rlxd gate pair",
     "On a device that's already paired, in Pending on you",
+    /^In a terminal, run rlxd gate pair and type [A-Z2-9]{3}-[A-Z2-9]{3}$/,
   ]);
+  await expect(page.getByTestId("pairing-code")).toHaveText(/^[A-Z2-9]{3}-[A-Z2-9]{3}$/);
   await expect(state(page)).toHaveAttribute("data-state", "confirm_pending");
   await expect(page.getByTestId("read-only-status")).toHaveText(/Read-only until paired/);
   await expectNothingConfirmsItself(page, "confirm_pending");
@@ -77,13 +79,21 @@ test("(a) a first pairing waits for a confirm from outside: the view shows the t
 });
 
 for (const [way, item] of [
-  ["rlxd's notification", "Confirm pairing in rlx's notification (demo)"],
-  ["`rlxd gate pair`", "Confirm pairing with rlxd gate pair (demo)"],
+  ["rlxd's tray, once rlxd has one", "Confirm pairing in rlx's notification (demo)"],
+  ["`rlxd gate pair` with the code", "Confirm pairing with rlxd gate pair (demo)"],
   ["a paired device", "Approve pairing on another device (demo)"],
 ] as const) {
   test(`(b) a confirm from ${way} pairs it, labelled 'unsigned (weaker)'`, async ({ page }) => {
     await openShell(page, { pairing: "new" });
     await expect(state(page)).toHaveAttribute("data-state", "confirm_pending", { timeout: 15_000 });
+    if (item.includes("notification")) {
+      // Off by default: Pending's demo menu doesn't offer it, and the view doesn't list it.
+      await nav(page).getByRole("button", { name: /^Pending on you/ }).click();
+      await page.getByRole("button", { name: "More actions for Pending on you" }).click();
+      await expect(page.getByRole("menuitem", { name: item })).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await devicesDemo(page, "rlx's tray can confirm (demo)");
+    }
     await pendingDemo(page, item);
     await expect(page.getByTestId("read-only-status")).toHaveCount(0);
     expect(await deviceLines(page)).toEqual(["Work laptop · unsigned (weaker)", "Desk PC · signed"]);
@@ -118,6 +128,22 @@ test("(c) after an update it's unconfirmed and read-only, and re-pairs only thro
   expect(await deviceLines(page)).toEqual(["Work laptop · unsigned (weaker)", "Desk PC · signed"]);
   await page.getByRole("list", { name: "Agent channels" }).getByRole("button", { name: /^Slack agent/ }).click();
   await expect(page.getByLabel("Message Slack agent")).toBeEnabled();
+});
+
+test("a protected install (root- or admin-owned) pairs 'unsigned (protected install)', and an update doesn't re-pair it", async ({ page }) => {
+  await openShell(page);
+  await devicesDemo(page, "Reinstall as a protected install (demo)");
+  await expect(view(page).getByRole("heading", { name: "Confirm this device" })).toBeVisible();
+  await expect(page.getByTestId("pairing-device")).toHaveText("Work laptop · unsigned (protected install)");
+  await expectNothingConfirmsItself(page, "confirm_pending");
+  await pendingDemo(page, "Approve pairing on another device (demo)");
+  await page.getByTestId("read-only-status").waitFor({ state: "detached" });
+  // An update changes nothing: no pin, so no confirm, and it stays able to send.
+  await devicesDemo(page, "Update rlx on this device (demo)");
+  await expect(page.getByTestId("read-only-status")).toHaveCount(0);
+  expect(await deviceLines(page)).toEqual(["Work laptop · unsigned (protected install)", "Desk PC · signed"]);
+  await nav(page).getByRole("button", { name: /^Approvals/ }).click();
+  await expect(page.getByRole("button", { name: /Approve and send/ }).first()).toBeEnabled();
 });
 
 test("(d) a signed build's refusal says it pairs by its signature, with no hash path", async ({ page }) => {
