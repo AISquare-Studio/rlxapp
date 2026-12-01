@@ -61,7 +61,7 @@ test("(a) a first pairing waits for a confirm from outside: the view shows the c
   // The window opens on what's happening.
   await expect(view(page).getByRole("heading", { name: "Confirm this device" })).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId("pairing-device")).toHaveText("Work laptop · unsigned (weaker)");
-  // rlxd's two ways in 0.10.3: the request's code at `rlxd gate approve`, or a paired device. On a
+  // rlxd's two ways in 0.11.0: the request's code at `rlxd gate approve`, or a paired device. On a
   // single computer it's the terminal (rlx #713: a same-code device there can't confirm).
   await expect(page.getByTestId("pairing-ways").getByRole("listitem")).toHaveText([
     /^On this computer: in a terminal, run rlxd gate approve req-\d+ Copy and enter [0-9A-Z]{4}-[0-9A-Z]{4}$/,

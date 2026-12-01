@@ -240,7 +240,7 @@ export interface HostSettings {
 
 /**
  * "Pending on you": the host's one list of what waits on the owner, mirroring rlxd's planned
- * `pending.*` (owner brief, pending-on-you.md; the 0.10.3 handoff addendum). rlxd's sources add
+ * `pending.*` (owner brief, pending-on-you.md; the 0.11.0 handoff addendum). rlxd's sources add
  * to it on their own (board questions, blocked tasks, failed handovers, dialogs left open in
  * panes, runs' questions, writes it denied while the app was away); a client adds what only it
  * knows (the app's send gate: the drafts it holds).

@@ -5,7 +5,7 @@
  * password except "wrong", and keeps none.
  *
  * The preview's hosts, one per path through the connect flow:
- * - devbox: ssh-agent signs in, rlx 0.10.3 runs (outcome 1), and its own theme (Catppuccin).
+ * - devbox: ssh-agent signs in, rlx 0.11.0 runs (outcome 1), and its own theme (Catppuccin).
  * - legacy: a ~/.ssh key, rlx 0.9.2 speaks protocol 0 (outcome 2; upgrading fixes it).
  * - sleepy: a ~/.ssh/config Host entry, rlx is installed but stopped (outcome 3).
  * - bare: ssh-agent, no rlx at all (outcome 4).
@@ -25,7 +25,7 @@ export interface FakeSshHost {
   settings?: Partial<Settings>;
 }
 
-const CURRENT = { version: "0.10.3", protocol: SUPPORTED_PROTOCOLS.max, running: true };
+const CURRENT = { version: "0.11.0", protocol: SUPPORTED_PROTOCOLS.max, running: true };
 
 export const FAKE_SSH_HOSTS: Record<string, FakeSshHost> = {
   devbox: { fingerprint: "SHA256:q7Lm2c9vXr4dP0aKf8sT1yE6uBn3hJ5wZgC2oV1iR0M", keyless: "agent", rlx: CURRENT, settings: { family: "catppuccin" } },

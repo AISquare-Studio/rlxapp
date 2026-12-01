@@ -39,7 +39,7 @@ flowchart TB
       FAKE["FakeEngine: scripted, replayed"]
     end
   end
-  subgraph RLX["rlx 0.10.3"]
+  subgraph RLX["rlx 0.11.0"]
     RLXD["rlxd, Rust daemon: headless runs, PTY host, user scheduler, event push"]
     PY["rlx Python: orchestration, fleet, board, TUI for Developer mode"]
   end
@@ -55,7 +55,7 @@ flowchart TB
   BUS --- GATE
   BUS --- STO
   SCH --> ENG
-  ENG -.->|"until rlx 0.10.3"| FAKE
+  ENG -.->|"until rlx 0.11.0"| FAKE
   ENG -->|"client crate"| RLXD
   SUP -->|"start, watch, restart"| RLXD
   PY --- RLXD
@@ -380,7 +380,7 @@ Plain-text parts put the URL in parentheses, names are escaped per target, and m
 
 **Three modes** (owner decision): **Draft** (the default: the owner approves every send), **Standing approval** (a confirmed approval plus the send-time check, §8.2 and §8.3) and **Auto** (opt-in per connector: a 10 s hold with Undo). All three share one gate and one path.
 
-**The gate sees every call.** Claude Code pre-allows anything in `--allowedTools` (E2) or the user's `permissions.allow`, past any permission prompt. So, as in the rlx 0.10.3 handoff:
+**The gate sees every call.** Claude Code pre-allows anything in `--allowedTools` (E2) or the user's `permissions.allow`, past any permission prompt. So, as in the rlx 0.11.0 handoff:
 - `--allowedTools` is never passed, and `--setting-sources project` keeps user settings out;
 - ask F's PreToolUse hook (matcher `*`) is the gate: it runs before the permission check (per Claude Code's hook docs; unconfirmed here) and asks the app about every call;
 - the permission mode is pinned to `dontAsk`, so a call no hook allowed is denied, never prompted (unconfirmed here). `--permission-prompts host` is an alternative route the handoff's first probe compares, not a second layer.
@@ -501,7 +501,7 @@ An append-only, hash-chained `audit` table (`prev_hash` per row), shown in Activ
 5. A signed rlxd answers an unsigned app `signature_required`.
 
 Four conditions bind the pin:
-1. **The confirm comes from outside the app being pinned.** In 0.10.3 there are two ways, and the app lists them as text:
+1. **The confirm comes from outside the app being pinned.** In 0.11.0 there are two ways, and the app lists them as text:
    - **A confirm on an already-paired device.** The request reaches its Pending (`gate.pair.requested`) as `<device> wants to pair · unsigned (weaker)`, with Approve / Deny, answered with `gate.pair_answer` (no code).
      - It is owner-only and never assumed.
      - Only a paired app device's answer counts. The TUI, the CLI and Remote get `not_gate`, the device being paired gets `self_confirm`, and Deny pairs nothing.
@@ -597,7 +597,7 @@ So the app checks `rlx --json upgrade --check` (fields at [install.py:96-105](ht
 
 **The split, rejected.** The survey's direct-`claude -p` simple mode was rejected on 2026-11-25: all agent work, in both modes, goes through rlx.
 
-**The engine is rlxd** (owner decision, 2026-11-25): a long-running Rust daemon in rlx's Cargo workspace, shipped with rlx, with a client crate rlxapp depends on. It replaces tmux as process host (portable-pty, ConPTY on Windows), runs headless Claude Code emitting stream-json, takes hooks over a local socket, runs the user scheduler and pushes events to the TUI, rlxapp and Remote; Python stays the orchestration brain and TUI. rlx 0.10.3 carries rlxd, native Windows, the connector surface, a non-project home and asks A–D; rlx's `docs/plans/0.10.3-handoff.md` drafts the app contract.
+**The engine is rlxd** (owner decision, 2026-11-25): a long-running Rust daemon in rlx's Cargo workspace, shipped with rlx, with a client crate rlxapp depends on. It replaces tmux as process host (portable-pty, ConPTY on Windows), runs headless Claude Code emitting stream-json, takes hooks over a local socket, runs the user scheduler and pushes events to the TUI, rlxapp and Remote; Python stays the orchestration brain and TUI. rlx 0.11.0 carries rlxd, native Windows, the connector surface, a non-project home and asks A–D; rlx's `docs/plans/0.11.0-handoff.md` drafts the app contract.
 
 **What rlxd wraps** (E2, E6, E7, E10, E11; connectors in §4):
 - **Streaming.** `-p --output-format stream-json --verbose`. **`--verbose` is required**: without it, `claude` exits 1 with "When using --print, --output-format=stream-json requires --verbose" (E10). `--include-partial-messages` adds partial chunks; `--input-format stream-json` takes streaming input.
