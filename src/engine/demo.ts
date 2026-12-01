@@ -9,7 +9,7 @@
 
 import type { ConnectorId } from "../core/connectors.ts";
 import type { PendingCall } from "../core/pending.ts";
-import type { RoutingSet } from "./types.ts";
+import type { PolicySet, RoutingSet } from "./types.ts";
 
 /**
  * Who changes a routing preference from outside this app: the manager agent (`rlx accounts
@@ -116,6 +116,12 @@ export interface DemoControls {
   changeRoutingElsewhere(who: RoutingWriter, connector: ConnectorId, account: string | null): RoutingSet;
   /** Another surface sets (or, with null, clears) a space's account in `routing.spaces`. */
   changeSpaceElsewhere(who: RoutingWriter, space: string, account: string | null): RoutingSet;
+  /**
+   * Another surface turns the current space's "Let Claude Code keep its own memory" on or off
+   * (`policy.claude_memory`). Only `device` (another paired app device) may; the others get
+   * `not_gate`. Returns rlxd's answer to that surface.
+   */
+  changeMemoryElsewhere(who: RoutingWriter, on: boolean): PolicySet;
   accountScenario(): AccountScenario;
   /** Switches the accounts to a scenario; their connectors' changes fire as a refresh would. */
   setAccountScenario(scenario: AccountScenario): void;

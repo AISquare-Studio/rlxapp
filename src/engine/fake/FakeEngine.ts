@@ -48,9 +48,11 @@ import type { PendingCall, PendingDevice, PendingItem } from "../../core/pending
 import { FakeGate, INSTALL_TRUST, binaryPin } from "./gate.ts";
 import { FakePending, OTHER_DEVICE, THIS_DEVICE, seedPending, type ELSEWHERE } from "./pending.ts";
 import { FakeRouting, ROUTING_ACTORS } from "./routing.ts";
+import { FakePolicy } from "./policy.ts";
 import type { ConnectorPreferences } from "../../core/accounts.ts";
 import { accountRef, sendAccount } from "../../core/routing.ts";
-import type { RoutingSet, SettingsActor } from "../types.ts";
+import { withMemory } from "../../core/claudeMemory.ts";
+import type { PolicySet, RoutingSet, SettingsActor } from "../types.ts";
 import { PIPELINE_NOTES, exampleFor, htmlFor, pinnedResult } from "./widgetData.ts";
 
 export type { AccountScenario, ClaudeMock } from "../demo.ts";
@@ -98,7 +100,20 @@ export interface FakeEngineOptions {
   now?: () => number;
   /** The host's service settings to start from (tests; the preview's browser checks). */
   hostSettings?: Partial<HostSettings>;
+  /**
+   * The current space's id this host reports (`Engine.space()`); `FAKE_SPACE` by default. Pass
+   * `null` to model rlxd not having named the space yet, so the per-space switch stays disabled.
+   */
+  space?: string | null;
 }
+
+/**
+ * The fake current-space id. The app has no explicit space view yet, so one "This space" section
+ * stands for the host's rlx home / project this window shows; FakeEngine serves one host, so one
+ * path-like id is enough. The real `RlxEngine` reports the actual space path from rlxd (handoff
+ * §2.5 / the settings space key). A placeholder path: no real name. // align to rlxd #68 / handoff 2.5
+ */
+export const FAKE_SPACE = "/Users/demo/project";
 
 const MAX_RUNNING_TASKS = 2;
 
@@ -138,12 +153,16 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls, Previe
   private readonly hosts = new Map<string, HostSettings>([["local", { ...DEFAULT_HOST_SETTINGS }]]);
   private readonly host = "local";
   private readonly hostListeners = new Set<(settings: HostSettings) => void>();
+  /** The current space's id this host reports (`FAKE_SPACE`, or null when a test models it unknown). */
+  private readonly spaceId: string | null;
   /** The host's "Pending on you" list (rlxd's `pending.*`). */
   readonly pending: FakePending;
   /** rlxd's per-device gate: this device's pairing and the host's paired devices (`gate.*`). */
   readonly gate: FakeGate;
   /** The host's routing preferences (`routing.*`), with who changed each. */
   readonly routing: FakeRouting;
+  /** The host's protected policy keys (`policy.claude_memory`): gate-only, with who changed each. */
+  readonly policy: FakePolicy;
   private scenario: AccountScenario = "measured";
   /** Every Claude account rlx has, with its connectors: the brief's measured map at first. */
   private claudeAccounts: ClaudeAccount[];
@@ -194,7 +213,16 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls, Previe
       scenario: options.pairing,
       install: options.install,
     });
+    // `policy.claude_memory` is gate-only: a write is allowed only from a paired app device, whose
+    // vouched by_device is one of the host's paired devices now. Every other surface gets not_gate.
+    this.policy = new FakePolicy({
+      now: () => this.now(),
+      me: self,
+      isGate: (by) => by.by_role === "app" && by.by_device !== undefined && this.gate.names().includes(by.by_device),
+    });
     if (options.hostSettings) this.hosts.set(this.host, { ...DEFAULT_HOST_SETTINGS, ...options.hostSettings });
+    // Default to the fake space; `null` is an explicit choice (space not yet named), so don't ?? it away.
+    this.spaceId = options.space === undefined ? FAKE_SPACE : options.space;
     const now = this.now();
     // Checked a little while ago, as a stored map would be.
     this.claudeAccounts = mockAccounts("measured", now - 12 * 60_000, nextFivePm(now));
@@ -303,6 +331,18 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls, Previe
     const by: SettingsActor = who === "device" ? { by_role: "app", by_client: "rlx.app", by_device: OTHER_DEVICE.name ?? "" } : ROUTING_ACTORS[who];
     const { [space]: _was, ...rest } = this.routing.current("routing.spaces");
     return this.routing.setFrom(by, "routing.spaces", account ? { ...rest, [space]: { account } } : rest);
+  }
+
+  /**
+   * Another surface turns the current space's Claude Code memory on or off (`policy.claude_memory`).
+   * `device` is another paired app device ("Desk PC"), the only outside surface that may: its change
+   * shows in one quiet vouched-first line. The manager agent, the terminal and the CLI are not the
+   * gate: their write gets `not_gate` and changes nothing. This key never sends anything.
+   */
+  changeMemoryElsewhere(who: RoutingWriter, on: boolean): PolicySet {
+    const by: SettingsActor = who === "device" ? { by_role: "app", by_client: "rlx.app", by_device: OTHER_DEVICE.name ?? "" } : ROUTING_ACTORS[who];
+    // Another surface writes the space this window shows; it only ever runs with a known space.
+    return this.policy.setFrom(by, withMemory(this.policy.current(), this.spaceId ?? FAKE_SPACE, on));
   }
 
   accountScenario(): AccountScenario {
@@ -514,6 +554,11 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls, Previe
 
   gateDevices(): Promise<string[]> {
     return Promise.resolve(this.gate.names());
+  }
+
+  /** The current space's id this host shows (`FAKE_SPACE`), or null when a test models it unknown. */
+  space(): Promise<string | null> {
+    return Promise.resolve(this.spaceId);
   }
 
   hostSettings(): Promise<HostSettings> {

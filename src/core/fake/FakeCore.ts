@@ -15,11 +15,13 @@ import { BRIEFING_SCHEMA, isAgentRun, widgetAuthorSchema, type Briefing } from "
 import {
   AUTO_ACCOUNT,
   type AccountChoice,
+  type ClaudeMemoryValue,
   type Engine,
   type HostSettings,
   type GatePaired,
   type GateRefusal,
   type PairedDevice,
+  type PolicyChange,
   type RoutingChange,
   type RoutingKey,
   type RoutingValue,
@@ -35,6 +37,7 @@ import { MANAGER_ID, START_OF_DAY_ID, avatarFor, jobIdFor, nextWake, scheduleLab
 import { signOffText, type ActivityItem, type Card, type Draft, type Message, type Proposal, type SendMode, type Settings, type WidgetInstance } from "../../state/model.ts";
 import { canRun, findConnector, holdReason, route, type ConnectorPreferences, type Route } from "../accounts.ts";
 import { accountRef, revertedValue, sendAccount, type SendAccount } from "../routing.ts";
+import { CLAUDE_MEMORY_KEY, withMemory } from "../claudeMemory.ts";
 import type { WidgetPolicy } from "../../platform/widgetHost.ts";
 import type { ConnectorId } from "../connectors.ts";
 import { CUSTOM_HTML_DEFAULT, customHtmlOn, customHtmlStatus } from "../customHtml.ts";
@@ -201,6 +204,9 @@ export class FakeCore implements Core {
   /** routing reads, numbered like runs() reads: a slow older read never overwrites a newer one. */
   private routingReadsIssued = 0;
   private routingReadsApplied = 0;
+  /** policy reads (`policy.claude_memory`), numbered the same way. */
+  private policyReadsIssued = 0;
+  private policyReadsApplied = 0;
   /** The host blob's migration marker, kept on every save. */
   private readonly migratedFrom?: string;
   /** accounts() reads, numbered like runs() reads. */
@@ -256,6 +262,7 @@ export class FakeCore implements Core {
       devices: [],
       selfConfirmRefused: [],
       routing: { versions: { "routing.connectors": 0, "routing.spaces": 0 }, spaces: {}, changes: [], self: null },
+      claudeMemory: { version: 0, spaces: {}, changes: [], self: null, space: null },
       service: null,
       accounts: { list: null, refreshing: false, connecting: null, waitingFor: [] },
       widgetPolicy: null,
@@ -274,6 +281,9 @@ export class FakeCore implements Core {
     // The host's routing preferences, and who changes them from any surface.
     this.offs.push(this.engine.routing.onChanged(() => void this.readRouting()));
     void this.startRouting();
+    // The host's protected `policy.claude_memory`, and who changes it from any surface.
+    this.offs.push(this.engine.policy.onChanged(() => void this.readClaudeMemory()));
+    void this.readClaudeMemory();
     this.readRuns();
     void this.readPending();
     this.readAccounts();
@@ -765,6 +775,37 @@ export class FakeCore implements Core {
       result = await this.engine.routing.set("routing.connectors", next(this.state.settings.connectorAccounts), this.state.routing.versions["routing.connectors"]).catch(() => null);
     }
     await this.readRouting();
+  }
+
+  // ---- Claude Code's own memory (the protected `policy.claude_memory`) ---------------------------
+
+  /** Reads the key, its recent changes (who, when, before and after), and the engine's current-space id. */
+  private async readClaudeMemory(): Promise<void> {
+    const read = ++this.policyReadsIssued;
+    let current: { value: ClaudeMemoryValue; version: number };
+    let changes: PolicyChange[];
+    let space: string | null;
+    try {
+      [current, changes, space] = await Promise.all([this.engine.policy.get(CLAUDE_MEMORY_KEY), this.engine.policy.history(ROUTING_SHOWN), this.engine.space()]);
+    } catch (error: unknown) {
+      console.error("policy read failed", error);
+      return;
+    }
+    if (this.disposed || read < this.policyReadsApplied) return;
+    this.policyReadsApplied = read;
+    this.set({ claudeMemory: { version: current.version, spaces: current.value.spaces, changes, self: this.engine.policy.self(), space } });
+  }
+
+  async setClaudeMemory(space: string, on: boolean): Promise<void> {
+    const value = withMemory({ spaces: this.state.claudeMemory.spaces }, space, on);
+    // Over the version this device read: if another paired device changed it first, read the latest
+    // and make the change again over it, once. A non-gate device gets `not_gate`: nothing changes.
+    let result = await this.engine.policy.set(CLAUDE_MEMORY_KEY, value, this.state.claudeMemory.version).catch(() => null);
+    if (result && !result.ok && result.error === "conflict") {
+      await this.readClaudeMemory();
+      result = await this.engine.policy.set(CLAUDE_MEMORY_KEY, withMemory({ spaces: this.state.claudeMemory.spaces }, space, on), this.state.claudeMemory.version).catch(() => null);
+    }
+    await this.readClaudeMemory();
   }
 
   async waitFor(account: string): Promise<void> {

@@ -1,14 +1,27 @@
 import { useState } from "react";
 import { SignOff } from "../brand/SignOff.tsx";
+import {
+  CLAUDE_MEMORY_LABEL,
+  CLAUDE_MEMORY_LOCKED,
+  CLAUDE_MEMORY_ON_NOTE,
+  CLAUDE_MEMORY_UNKNOWN_SPACE,
+  CLAUDE_MEMORY_WHY,
+  externalMemoryChange,
+  memoryChangedBy,
+  memoryOn,
+} from "../core/claudeMemory.ts";
 import { connectorLabel } from "../core/connectors.ts";
 import { CUSTOM_HTML_DEFAULT, customHtmlStatus, sandboxReach } from "../core/customHtml.ts";
+import { isConfirmed } from "../core/pairing.ts";
 import { SANDBOX_HOME, engineHome, homeProblem } from "../engine/adapter/home.ts";
-import { useHostSettings } from "../engine/hooks.ts";
+import { useHostSettings, useNow } from "../engine/hooks.ts";
 import { useApp } from "../state/context.ts";
 import { CONNECTOR_NAMES, type Density, type SendMode, type ThemeMode } from "../state/model.ts";
 import { ACCENT_PRESETS, FAMILIES, fitAccent, resolveTheme, type ThemeFamily } from "../theme/themes.ts";
 import { CenterNav } from "../ui/CenterNav.tsx";
 import { Modal } from "../ui/Modal.tsx";
+import { MoreMenu, type MenuItem } from "../ui/MoreMenu.tsx";
+import { ago } from "../widgets/time.ts";
 import { useSessions } from "../sessions/useSessions.ts";
 import { DevicesSection } from "./Devices.tsx";
 
@@ -74,6 +87,7 @@ export function Settings({ osDark }: { osDark: boolean }) {
           { id: "pending", label: "Pending on you" },
           { id: "widgets", label: "Widgets" },
           { id: "service", label: "rlx service" },
+          { id: "space", label: "This space" },
           { id: "devices", label: "Devices" },
           { id: "device", label: "This device" },
           { id: "developer", label: "Developer" },
@@ -217,6 +231,7 @@ export function Settings({ osDark }: { osDark: boolean }) {
       <WidgetsSection />
 
       <ServiceSection />
+      <SpaceSection />
       <DevicesSection />
 
       <section className="settings__section" id="device" aria-labelledby="device-title">
@@ -515,6 +530,78 @@ function ServiceSection() {
           ))}
         </div>
       </fieldset>
+    </section>
+  );
+}
+
+/**
+ * Settings › This space: the current space's own settings (the rlx this window shows), shared by
+ * every device on it. "Let Claude Code keep its own memory" is the protected `policy.claude_memory`
+ * (hub ruling + rlxd #68), OFF by default: when off, rlxd turns Claude Code's auto-memory off for
+ * runs here, so erase can remove everything — rlx keeps its own memory of what matters. Only a
+ * paired app device (the gate) may change it; an unpaired or app_changed device sees it disabled,
+ * with how to change it. A change made on another paired device shows one quiet vouched-first line.
+ * The space id comes from the engine (core state), never a constant: until the engine names it the
+ * switch is disabled and nothing is written, so no write lands under a phantom space.
+ */
+function SpaceSection() {
+  const { state, core, demo } = useApp();
+  const now = useNow(30_000);
+  const paired = isConfirmed(state.pairing);
+  const space = state.claudeMemory.space;
+  const known = space !== null;
+  const on = known && memoryOn({ spaces: state.claudeMemory.spaces }, space);
+  const external = known ? externalMemoryChange(state.claudeMemory.changes, space, state.claudeMemory.self) : undefined;
+  const firstName = state.settings.ownerName.split(" ")[0] ?? "Your";
+  const demoItems: MenuItem[] = demo
+    ? [
+        { label: "Desk PC turns on Claude Code memory (demo)", onSelect: () => void demo.changeMemoryElsewhere("device", true) },
+        { label: "Desk PC turns off Claude Code memory (demo)", onSelect: () => void demo.changeMemoryElsewhere("device", false) },
+      ]
+    : [];
+  return (
+    <section className="settings__section" id="space" aria-labelledby="space-title">
+      <div className="settings__section-head">
+        <h2 id="space-title">This space</h2>
+        {demo ? <MoreMenu label="This space demo controls" items={demoItems} className="settings__demo-menu" /> : null}
+      </div>
+      <p className="muted">{firstName}'s space — the rlx this window shows. Everyone on it sees these.</p>
+      <label className="switch">
+        <input
+          type="checkbox"
+          role="switch"
+          checked={on}
+          disabled={!paired || !known}
+          onChange={(e) => {
+            if (known) void core.setClaudeMemory(space, e.target.checked);
+          }}
+        />
+        <span className="switch__track" aria-hidden="true" />
+        {CLAUDE_MEMORY_LABEL}
+      </label>
+      {!known ? (
+        <p className="muted" data-testid="claude-memory-unknown">
+          {CLAUDE_MEMORY_UNKNOWN_SPACE}
+        </p>
+      ) : !paired ? (
+        <p className="muted" data-testid="claude-memory-locked">
+          {CLAUDE_MEMORY_LOCKED}
+        </p>
+      ) : null}
+      {paired && on ? (
+        <p className="settings__note" data-testid="claude-memory-note">
+          {CLAUDE_MEMORY_ON_NOTE}
+        </p>
+      ) : null}
+      {external ? (
+        <p className="muted account-picker__changed" data-testid="claude-memory-changed">
+          {memoryChangedBy(external.by)} · {ago(now, external.at)}
+        </p>
+      ) : null}
+      <details className="fold" data-testid="claude-memory-why">
+        <summary>Why</summary>
+        <p className="muted">{CLAUDE_MEMORY_WHY}</p>
+      </details>
     </section>
   );
 }

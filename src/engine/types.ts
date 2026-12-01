@@ -500,6 +500,54 @@ export interface RoutingApi {
   self(): SettingsActor;
 }
 
+/** The one PROTECTED settings key the app reads and writes: Claude Code's own memory, per space (rlxd #68). */
+export type PolicyKey = "policy.claude_memory";
+
+/**
+ * `policy.claude_memory`'s value: the spaces where Claude Code may keep its own memory for the
+ * runs rlxd starts for the app. An absent space is OFF, the default. rlxd turns Claude Code's
+ * auto-memory off for a space that isn't listed here. // align to rlxd #68
+ */
+export interface ClaudeMemoryValue {
+  spaces: Record<string, "on">;
+}
+
+/** One change to the policy key (`settings.history`'s entry): which key, who, when, and the value before and after. */
+export interface PolicyChange {
+  key: PolicyKey;
+  /** The home's version count after this change (one count for every key). */
+  version: number;
+  at: number;
+  by: SettingsActor;
+  value: ClaudeMemoryValue;
+  previous: ClaudeMemoryValue;
+}
+
+/**
+ * A protected write's result: ok with the new version; a version conflict (reload and try again);
+ * or `not_gate`, the only surface allowed being a paired app device (the gate). // align to rlxd #68
+ */
+export type PolicySet = { ok: true; version: number } | { ok: false; error: "conflict"; version: number } | { ok: false; error: "not_gate" };
+
+/**
+ * The host's PROTECTED policy keys (only `policy.claude_memory`): read by anyone, written only by
+ * a paired app device. Every other surface — the CLI, the TUI, an agent, a remote, an unpaired or
+ * app_changed app — gets `not_gate`, both to set and to delete. Changes carry who made them
+ * (by_role, by_device vouched; by_client self-declared), like settings events. // align to rlxd #68/#716
+ */
+export interface PolicyApi {
+  /** `settings.get {key}`: the value and the version of its last change (0: never set). */
+  get(key: PolicyKey): Promise<{ value: ClaudeMemoryValue; version: number }>;
+  /** `settings.set {key, value, expected_version?}` from this app's connection: `not_gate` unless this is a paired app device; `conflict` if the key changed since `expectedVersion`. */
+  set(key: PolicyKey, value: ClaudeMemoryValue, expectedVersion?: number): Promise<PolicySet>;
+  /** `settings.history {prefix: "policy.", limit?}`: the latest changes to the key, newest first. */
+  history(limit?: number): Promise<PolicyChange[]>;
+  /** `settings.changed` for the policy key, from any client. */
+  onChanged(listener: (change: PolicyChange) => void): Unsubscribe;
+  /** This app's own connection, as rlxd names it on its changes (its `hello` and its paired device). */
+  self(): SettingsActor;
+}
+
 export interface Engine {
   /** The protocol-version handshake. */
   hello(): Promise<EngineInfo>;
@@ -540,6 +588,17 @@ export interface Engine {
   readonly pending: PendingApi;
   /** The host's routing preferences (`routing.connectors`, `routing.spaces`), with who changed them. */
   readonly routing: RoutingApi;
+  /** The host's protected policy keys (only `policy.claude_memory`): gate-only writes, with who changed each. */
+  readonly policy: PolicyApi;
+  /**
+   * The current space's id: the rlx home / project this window shows, which keys the host's
+   * per-space settings (`routing.spaces`, `policy.claude_memory`). rlxd reports it as the space
+   * path (handoff §2.5 / the settings space key); `null` while it isn't known yet, so a per-space
+   * switch stays disabled rather than writing under a phantom space that never matches. The real
+   * `RlxEngine` reads it from rlxd; `FakeEngine` serves one host, so one fixed id stands for it.
+   * // align to rlxd #68 / handoff 2.5
+   */
+  space(): Promise<string | null>;
   /**
    * The host's paired app devices, by name (rlxd's `gate.devices`): the gate role. Only their
    * Approve sends; this app's own device is among them.
