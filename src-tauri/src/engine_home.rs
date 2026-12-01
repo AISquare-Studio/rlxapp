@@ -10,7 +10,7 @@
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
-/// The sandboxed rlx 0.10.3 home for app development.
+/// The sandboxed rlx 0.11.0 home for app development.
 pub const SANDBOX_HOME: &str = "~/.rlx-sandbox";
 
 /// The owner's real rlx home directory name, spelled so a grep finds only this guard.

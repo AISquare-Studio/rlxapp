@@ -12,7 +12,7 @@
 //!   upgrade, and the channel to rlxd's socket. The handoff addendum's per-device pairing runs
 //!   over the same connection's `exec`.
 //!
-//! The real transport (russh) needs rlxd (rlx 0.10.3), so it isn't here yet. Until then the
+//! The real transport (russh) needs rlxd (rlx 0.11.0), so it isn't here yet. Until then the
 //! UI runs on the TypeScript fake behind the FakeEngine (src/core/fake/FakeSsh.ts), which keeps
 //! the same rules (known hosts keyed by host and port, no password kept) and the same supported
 //! protocol range (a test keeps the two ranges equal).
@@ -34,7 +34,7 @@ pub const SUPPORTED_PROTOCOLS: RangeInclusive<u32> = 1..=1;
 /// The port when the owner doesn't name one.
 pub const DEFAULT_PORT: u16 = 22;
 
-/// The commands rlx runs for the app over a session. Provisional: rlx 0.10.3's handoff
+/// The commands rlx runs for the app over a session. Provisional: rlx 0.11.0's handoff
 /// addendum (detection and start, §3) names them; these follow its draft.
 pub mod commands {
     /// Prints one JSON object: `{installed, version, running, protocol: {min, max}, socket}`.
@@ -593,7 +593,7 @@ mod tests {
             fingerprint: KEY.into(),
             keyless,
             found,
-            upgrade_to: self::found("0.10.3", (1, 1), true),
+            upgrade_to: self::found("0.11.0", (1, 1), true),
         }
     }
 
@@ -606,9 +606,9 @@ mod tests {
     #[test]
     fn classifies_the_four_outcomes_and_negotiates_the_newest_shared_protocol() {
         assert_eq!(
-            classify(Some(&found("0.10.3", (0, 1), true))),
+            classify(Some(&found("0.11.0", (0, 1), true))),
             Detect::Supported {
-                version: "0.10.3".into(),
+                version: "0.11.0".into(),
                 protocol: 1,
                 socket: SOCKET.into()
             }
@@ -620,9 +620,9 @@ mod tests {
             }
         );
         assert_eq!(
-            classify(Some(&found("0.10.3", (1, 1), false))),
+            classify(Some(&found("0.11.0", (1, 1), false))),
             Detect::Stopped {
-                version: "0.10.3".into()
+                version: "0.11.0".into()
             }
         );
         assert_eq!(classify(None), Detect::NotFound);
@@ -688,7 +688,7 @@ mod tests {
     #[test]
     fn the_password_is_the_fallback_and_the_connection_keeps_none() {
         let ssh = FakeSshTransport::default()
-            .with_host("pw", host(None, Some(found("0.10.3", (1, 1), true))))
+            .with_host("pw", host(None, Some(found("0.11.0", (1, 1), true))))
             .knowing("pw", 22, KEY);
         let mut conn = run(ssh.connect(&target("pw", 22), HostKeyPolicy::KnownOnly)).unwrap();
         assert_eq!(
@@ -709,7 +709,7 @@ mod tests {
         let ssh = FakeSshTransport::default()
             .with_host(
                 "sleepy",
-                host(Some(Auth::Config), Some(found("0.10.3", (1, 1), false))),
+                host(Some(Auth::Config), Some(found("0.11.0", (1, 1), false))),
             )
             .with_host(
                 "legacy",

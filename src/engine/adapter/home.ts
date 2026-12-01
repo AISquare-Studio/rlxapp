@@ -4,7 +4,7 @@
  * is the real one is refused.
  */
 
-/** The sandboxed rlx 0.10.3 home ws2 builds for app development. */
+/** The sandboxed rlx 0.11.0 home ws2 builds for app development. */
 export const SANDBOX_HOME = "~/.rlx-sandbox";
 
 /** The owner's real rlx home, spelled so a grep for it finds only this guard. */

@@ -1,6 +1,6 @@
 /**
  * FakeEngine: the Engine interface on scripted, mock data. It drives the UI shell and its tests
- * until RlxEngine (rlx 0.10.3's rlxd) exists. Nothing here touches the network, Claude Code,
+ * until RlxEngine (rlx 0.11.0's rlxd) exists. Nothing here touches the network, Claude Code,
  * rlx or a connector.
  */
 import { GMAIL as GMAIL_ID, GOOGLE_CALENDAR, GOOGLE_DRIVE, LINEAR, SLACK, connectorLabel, type ConnectorId } from "../../core/connectors.ts";
@@ -359,7 +359,7 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls, Previe
   // ---- Engine --------------------------------------------------------------------------
 
   hello(): Promise<EngineInfo> {
-    return Promise.resolve({ protocolVersion: 1, engineVersion: "fake-0.10.3", capabilities: ["fake"] });
+    return Promise.resolve({ protocolVersion: 1, engineVersion: "fake-0.11.0", capabilities: ["fake"] });
   }
 
   status(): Promise<EngineStatus> {
