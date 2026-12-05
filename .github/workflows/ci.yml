@@ -95,7 +95,12 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential file libssl-dev libxdo-dev \
             libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
-            webkit2gtk-driver xvfb
+            webkit2gtk-driver xvfb tmux
+
+      # Terminals' Rust tests run on a private tmux server (src-tauri/src/terminal/tmux/tests.rs).
+      - name: Install tmux (macOS)
+        if: runner.os == 'macOS' && hashFiles('src-tauri/Cargo.toml') != ''
+        run: command -v tmux || brew install tmux
 
       - uses: actions/setup-node@v7
         if: hashFiles('src-tauri/Cargo.toml') != ''
@@ -141,10 +146,22 @@ jobs:
         working-directory: src-tauri
         run: cargo clippy --locked --all-targets -- -D warnings
 
+      # Where tmux is installed (macOS, Linux), the Terminals tests must run, never skip.
       - name: Test (Rust)
         if: hashFiles('src-tauri/Cargo.toml') != ''
         working-directory: src-tauri
-        run: cargo test --locked
+        run: |
+          if [ "$RUNNER_OS" != Windows ]; then export RLXAPP_REQUIRE_TMUX=1; fi
+          cargo test --locked
+
+      # The Terminals test build (cargo feature terminal-drive: a scripted run for
+      # scripts/mac-terminal-check.sh) is linted and tested too. Releases never enable it.
+      - name: Clippy and test (Rust, terminal-drive test build)
+        if: hashFiles('src-tauri/Cargo.toml') != ''
+        working-directory: src-tauri
+        run: |
+          cargo clippy --locked --all-targets --features terminal-drive -- -D warnings
+          cargo test --locked --features terminal-drive terminal::drive
 
       # The test build (cargo feature e2e: the widget isolation probe and its canary) is
       # linted and tested too. Releases never enable it.
@@ -298,6 +315,19 @@ jobs:
             echo "::warning::macOS window-only capture didn't run (exit $code; 3 = the runner refused screencapture -l)"
             echo "### macOS window-only capture: not taken (exit $code; 3 = the runner refused screencapture -l)" >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      # Developer › Terminals in the real app, on a private tmux server with stand-in agents:
+      # idle CPU and memory with 0, 1 and 10 views and keystroke latency (a debug build on a
+      # runner VM, so a check of shape, not the PR's table), window-only captures in the dark and
+      # light themes (skipped, and said so, if the runner refuses screencapture -l), and the
+      # server and its panes surviving the app's quit. Runs after the native e2e steps: it
+      # rebuilds target/debug/rlxapp with terminal-drive.
+      - name: macOS Terminals check
+        if: runner.os == 'macOS' && hashFiles('src-tauri/Cargo.toml') != ''
+        run: |
+          npm run tauri build -- --debug --no-bundle --features terminal-drive
+          scripts/mac-terminal-check.sh --app src-tauri/target/debug/rlxapp --idle-seconds 15 --report e2e/results/terminals-macos.md
+          cat e2e/results/terminals-macos.md >> "$GITHUB_STEP_SUMMARY"
 
       # With frames.js's WebRTC removal skipped: records what WebView2's network setup alone
       # does with WebRTC (its UDP gets past the proxy, so frames.js is the barrier), and still

@@ -19,7 +19,7 @@ import { useChrome } from "./useChrome.ts";
 import { WindowButtons } from "./WindowChrome.tsx";
 import { MoreMenu, type MenuItem } from "../ui/MoreMenu.tsx";
 
-const DEV_SCREENS = new Set<ScreenName>(["runs", "fleet", "board", "panes"]);
+const DEV_SCREENS = new Set<ScreenName>(["runs", "fleet", "board", "panes", "terminals"]);
 
 const MIN_SIDEBAR = 200;
 const MAX_SIDEBAR = 380;

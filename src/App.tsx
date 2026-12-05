@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Splash } from "./brand/Splash.tsx";
 import type { HostServices, Sessions, SessionsSnapshot } from "./core/sessions.ts";
 import type { Platform } from "./platform/index.ts";
@@ -19,6 +19,9 @@ import { useApp } from "./state/context.ts";
 import { effectiveAccent, resolveTheme } from "./theme/themes.ts";
 import { useOsDark } from "./theme/useOsDark.ts";
 import "./App.css";
+
+/** Terminals load on first use: xterm.js stays out of the start-up bundle. */
+const Terminals = lazy(() => import("./terminal/TerminalsScreen.tsx"));
 
 /**
  * The UI's seams, all interfaces: the composition root (main.tsx) chooses what implements them.
@@ -80,7 +83,7 @@ function Root({ measuring }: { measuring: boolean }) {
     root.style.colorScheme = theme.dark ? "dark" : "light";
   }, [theme, accent, density]);
 
-  const devScreen = screen.name === "runs" || screen.name === "fleet" || screen.name === "board" || screen.name === "panes";
+  const devScreen = screen.name === "runs" || screen.name === "fleet" || screen.name === "board" || screen.name === "panes" || screen.name === "terminals";
   useEffect(() => {
     if (devScreen && !devMode) navigate({ name: "home" });
   }, [devScreen, devMode, navigate]);
@@ -123,6 +126,11 @@ function Root({ measuring }: { measuring: boolean }) {
       {devMode && screen.name === "fleet" ? <Fleet /> : null}
       {devMode && screen.name === "board" ? <Board /> : null}
       {devMode && screen.name === "panes" ? <Panes /> : null}
+      {devMode && screen.name === "terminals" ? (
+        <Suspense fallback={null}>
+          <Terminals />
+        </Suspense>
+      ) : null}
       </Shell>
     </WindowFrame>
   );

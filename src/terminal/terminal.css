@@ -1,0 +1,187 @@
+/* Developer › Terminals (src/terminal/). Design tokens only (rule-calm-design). */
+
+.terms-screen {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.terms {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(160px, 220px) minmax(0, 1fr);
+  gap: var(--rlx-space-4);
+}
+
+.terms__list {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.terms__list-head,
+.terms__head {
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-2);
+  margin-bottom: var(--rlx-space-2);
+}
+
+.terms__title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--rlx-text-md);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.terms__problem {
+  margin: 0 0 var(--rlx-space-2);
+  font-size: var(--rlx-text-sm);
+}
+
+.terms__group + .terms__group {
+  margin-top: var(--rlx-space-3);
+}
+
+.terms__project {
+  margin: 0 0 var(--rlx-space-1);
+  font-size: var(--rlx-text-sm);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.terms__agents {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.terms__agent {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-2);
+  padding: var(--rlx-space-1) var(--rlx-space-2);
+  border: var(--rlx-border-width) solid transparent;
+  border-radius: var(--rlx-radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.terms__agent:hover:not(:disabled) {
+  background: var(--rlx-hover-bg);
+}
+
+.terms__agent.is-active {
+  background: var(--rlx-selection-bg);
+  border-color: var(--rlx-selection-border);
+}
+
+.terms__agent:disabled {
+  cursor: default;
+  color: var(--rlx-muted);
+}
+
+.terms__label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A view open behind the one shown: a small neutral dot. */
+.terms__open {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--rlx-border-strong);
+}
+
+.terms__main {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.terms__hint {
+  font-size: var(--rlx-text-sm);
+  white-space: nowrap;
+}
+
+.terms__views {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.term-view {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  overflow: auto;
+  padding: var(--rlx-space-2);
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  border-radius: var(--rlx-radius-md);
+  background: var(--rlx-background);
+}
+
+.term-view[hidden] {
+  display: none;
+}
+
+.term-view__screen {
+  width: max-content;
+}
+
+/* xterm.js's root element carries the class `terminal`, which App.css styles for the Panes
+   screen's read-only output (padding, a minimum height, its own colours). Undone here, so the
+   view is exactly the pane's cells, on the theme's background. */
+.term-view .terminal.xterm {
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border-radius: 0;
+  background: var(--rlx-background);
+  color: inherit;
+  white-space: normal;
+}
+
+.term-view .xterm .xterm-viewport {
+  background-color: var(--rlx-background);
+}
+
+.term-view__note {
+  position: absolute;
+  inset: auto var(--rlx-space-3) var(--rlx-space-3) var(--rlx-space-3);
+  margin: 0;
+  padding: var(--rlx-space-2) var(--rlx-space-3);
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  border-radius: var(--rlx-radius-sm);
+  background: var(--rlx-surface);
+  font-size: var(--rlx-text-sm);
+}
+
+@media (max-width: 640px) {
+  .terms {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 30%) minmax(0, 1fr);
+  }
+
+  .terms__hint {
+    display: none;
+  }
+}

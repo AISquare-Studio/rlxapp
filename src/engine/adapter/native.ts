@@ -2,9 +2,10 @@
  * The engine adapter's native side: the only module that calls into the Rust core over Tauri IPC.
  * `grep -rn "invoke(" src` matches only here (acceptance 9).
  */
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import type { PaneTarget, TerminalAgent, TerminalInput, TerminalStatus, ViewEvent } from "../../terminal/types.ts";
 
 /** Shape returned by the Rust `app_info` command (src-tauri/src/lib.rs). */
 export interface NativeAppInfo {
@@ -130,4 +131,37 @@ export async function nativeOnMaximizedChange(listener: (maximized: boolean) => 
   return window.onResized(() => {
     void window.isMaximized().then(listener);
   });
+}
+
+// ---- terminals (src-tauri/src/terminal; main webview only) -------------------------------
+
+export function nativeTerminalStatus(): Promise<TerminalStatus> {
+  return invoke<TerminalStatus>("terminal_status");
+}
+
+export function nativeTerminalAgents(): Promise<TerminalAgent[]> {
+  return invoke<TerminalAgent[]>("terminal_agents");
+}
+
+/** Opens a view of `target`; its screen and output arrive on `onEvent`, in order. */
+export function nativeTerminalOpen(target: PaneTarget, onEvent: (event: ViewEvent) => void): Promise<number> {
+  const events = new Channel<ViewEvent>();
+  events.onmessage = onEvent;
+  return invoke<number>("terminal_open", { target, events });
+}
+
+export async function nativeTerminalWrite(view: number, input: TerminalInput): Promise<void> {
+  await invoke("terminal_write", { view, input });
+}
+
+export async function nativeTerminalResize(view: number, cols: number, rows: number): Promise<void> {
+  await invoke("terminal_resize", { view, cols, rows });
+}
+
+export async function nativeTerminalAck(view: number, bytes: number): Promise<void> {
+  await invoke("terminal_ack", { view, bytes });
+}
+
+export async function nativeTerminalClose(view: number): Promise<void> {
+  await invoke("terminal_close", { view });
 }

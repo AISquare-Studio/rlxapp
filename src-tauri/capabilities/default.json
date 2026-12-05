@@ -17,6 +17,13 @@
     "allow-widgets-hide",
     "allow-widgets-mount",
     "allow-widgets-push",
-    "allow-widgets-register"
+    "allow-widgets-register",
+    "allow-terminal-status",
+    "allow-terminal-agents",
+    "allow-terminal-open",
+    "allow-terminal-write",
+    "allow-terminal-resize",
+    "allow-terminal-ack",
+    "allow-terminal-close"
   ]
 }
