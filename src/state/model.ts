@@ -31,7 +31,9 @@ export type Screen =
   | { name: "runs"; runId?: string }
   | { name: "fleet" }
   | { name: "board" }
-  | { name: "panes"; agentId?: string };
+  | { name: "panes"; agentId?: string }
+  /** A fleet agent's real terminal (src/terminal/). */
+  | { name: "terminals" };
 
 export type ScreenName = Screen["name"];
 
@@ -304,5 +306,7 @@ export function screenTitle(screen: Screen): string {
       return "Board";
     case "panes":
       return "Panes";
+    case "terminals":
+      return "Terminals";
   }
 }

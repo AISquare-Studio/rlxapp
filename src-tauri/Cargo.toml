@@ -21,6 +21,9 @@ tauri-build = { version = "2", features = [] }
 # Test builds only: the widget isolation probe and its canary command (src/e2e/). CI's native
 # end-to-end steps and scripts/mac-native-check.sh build with it; releases never do.
 e2e = []
+# Test builds only: a scripted run of Developer › Terminals on a private tmux server
+# (src/terminal/drive.rs, scripts/mac-terminal-check.sh). Releases never enable it.
+terminal-drive = []
 
 [dependencies]
 # `unstable` provides Window::add_child, for the widgets child webview (docs/architecture.md §5.3).

@@ -11,6 +11,7 @@ pub mod chrome;
 pub mod engine_home;
 mod probe;
 pub mod session;
+pub mod terminal;
 pub mod widget_host;
 
 use probe::Probe;
@@ -126,6 +127,7 @@ pub fn run() {
         .manage(Probe::from_env())
         .manage(widget_host::Registry::default())
         .manage(widget_host::state::HostState::default())
+        .manage(terminal::Terminals::default())
         .register_uri_scheme_protocol(widget_host::SCHEME, widget_scheme)
         // The main window, with this OS's chrome (src/chrome.rs); test builds then start the
         // isolation probe (src/e2e/).
@@ -153,8 +155,19 @@ pub fn run() {
         widget_host::commands::widgets_hide,
         widget_host::commands::widgets_mount,
         widget_host::commands::widgets_push,
-        widget_host::commands::widgets_register
+        widget_host::commands::widgets_register,
+        terminal::terminal_status,
+        terminal::terminal_agents,
+        terminal::terminal_open,
+        terminal::terminal_write,
+        terminal::terminal_resize,
+        terminal::terminal_ack,
+        terminal::terminal_close
     ]);
+
+    // Test builds of Developer › Terminals: a scripted run (src/terminal/drive.rs).
+    #[cfg(feature = "terminal-drive")]
+    let builder = builder.on_page_load(terminal::drive::page_loaded);
 
     // Test builds: the isolation probe's state, canary command and page-load hook (src/e2e/).
     #[cfg(feature = "e2e")]
@@ -169,6 +182,13 @@ pub fn run() {
             widget_host::commands::widgets_mount,
             widget_host::commands::widgets_push,
             widget_host::commands::widgets_register,
+            terminal::terminal_status,
+            terminal::terminal_agents,
+            terminal::terminal_open,
+            terminal::terminal_write,
+            terminal::terminal_resize,
+            terminal::terminal_ack,
+            terminal::terminal_close,
             e2e::e2e_canary
         ])
         .on_page_load(e2e::page_loaded);
@@ -253,7 +273,15 @@ mod tests {
                 "allow-widgets-hide",
                 "allow-widgets-mount",
                 "allow-widgets-push",
-                "allow-widgets-register"
+                "allow-widgets-register",
+                // Terminals (src/terminal/): a fleet agent's tmux pane.
+                "allow-terminal-status",
+                "allow-terminal-agents",
+                "allow-terminal-open",
+                "allow-terminal-write",
+                "allow-terminal-resize",
+                "allow-terminal-ack",
+                "allow-terminal-close"
             ])
         );
     }

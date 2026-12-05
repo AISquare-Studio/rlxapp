@@ -18,6 +18,13 @@ fn main() {
         "widgets_mount",
         "widgets_push",
         "widgets_register",
+        "terminal_status",
+        "terminal_agents",
+        "terminal_open",
+        "terminal_write",
+        "terminal_resize",
+        "terminal_ack",
+        "terminal_close",
     ];
     let commands: &'static [&'static str] = if std::env::var_os("CARGO_FEATURE_E2E").is_some() {
         let mut list = COMMANDS.to_vec();
