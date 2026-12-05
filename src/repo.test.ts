@@ -127,49 +127,121 @@ describe("declarative widgets", () => {
  * piece back).
  */
 describe("deprecated/", () => {
-  // Every source that builds, tests included: the web UI and the Rust core.
-  // (This file is left out: its own examples below are imports into deprecated/, as strings.)
+  // Every file that builds, tests or configures something: the web UI, its tests, scripts and
+  // configs, CI, and the Rust core with its manifest and configs. (This file is left out: its
+  // self-test below holds paths into deprecated/, as strings.)
   const web = Object.entries(
     import.meta.glob<string>(["/src/**/*.{ts,tsx,css}", "/index.html", "/e2e/**/*.{ts,mjs}", "/scripts/**/*.{mjs,js,sh}", "/vite.config.ts", "/playwright.config.ts", "/package.json", "/tsconfig*.json"], {
       query: "?raw",
       import: "default",
       eager: true,
     }),
-  ).filter(([path]) => path !== "/src/repo.test.ts");
-  const rust = Object.entries(import.meta.glob<string>(["/src-tauri/src/**/*.{rs,js,html}", "/src-tauri/build.rs", "/src-tauri/*.{toml,json}", "/src-tauri/capabilities/*.json"], { query: "?raw", import: "default", eager: true }));
+  )
+    .filter(([path]) => path !== "/src/repo.test.ts")
+    .concat([
+      ["/.oxlintrc.json", oxlintrc],
+      ["/.github/workflows/ci.yml", ciYml],
+    ]);
+  const rust = Object.entries(
+    import.meta.glob<string>(["/src-tauri/src/**/*.{rs,js,html}", "/src-tauri/build.rs", "/src-tauri/*.{toml,json}", "/src-tauri/capabilities/*.json", "/src-tauri/linux/*"], {
+      query: "?raw",
+      import: "default",
+      eager: true,
+    }),
+  );
 
-  /** An import, re-export, dynamic import, glob, worker or raw read whose path goes into deprecated/. */
-  const webImport = /(\bfrom\s*|\bimport\s*\(?\s*|\bimport\.meta\.glob(?:<[^>]*>)?\(\s*\[?\s*|\brequire\(\s*|new URL\(\s*|\bnew Worker\(\s*)["'`][^"'`]*\bdeprecated\//;
-  /** A Rust module path, an include or a manifest/config path into deprecated/ (comments aside). */
-  const rustPath = /^(?!\s*\/\/).*(#\[path\s*=|include_(str|bytes)!|\bpath\s*=|"[^"]*\.\.\/deprecated|"deprecated\/).*deprecated\//m;
+  /** A file's comment lines, by its kind: they may name deprecated/ (that's prose, not a path). */
+  const commentLine = (path: string): RegExp =>
+    /\.(sh|ya?ml|toml)$|\/linux\//.test(path) ? /^\s*#/ : /\.html$/.test(path) ? /^\s*(<!--|\/\/|\/\*|\*)/ : /\.rs$/.test(path) ? /^\s*\/\// : /^\s*(\/\/|\/\*|\*)/;
+  /** The string literals a file's language has: Rust, TOML and JSON quote only with ". */
+  const quotes = (path: string) => (/\.(rs|toml|json)$/.test(path) ? `"` : `"'\``);
+  /** The globs that exclude the whole folder, and the one file each may sit in. */
+  const EXCLUDES: Record<string, string[]> = { "/vite.config.ts": ["**/deprecated/**", "deprecated/**"], "/.oxlintrc.json": ["deprecated/**"] };
 
-  it("is reachable from nothing in src/, e2e/, scripts/ or the web config", () => {
+  /**
+   * Every path into deprecated/ a file holds outside its comments: an import, an include!, a
+   * #[path], a manifest's path or build, a config's path (testDir, an alias, a tsconfig path,
+   * frontendDist, resources), an HTML src or href, a CSS url(). Each is a string literal (or an
+   * unquoted url()) that names deprecated/; prose in a comment is not.
+   */
+  function pathsIntoDeprecated(path: string, text: string): string[] {
+    const comment = commentLine(path);
+    const q = quotes(path);
+    const literal = new RegExp(`([${q}])((?:\\\\.|(?!\\1)[^\\\\\\n])*)\\1`, "g");
+    const into = /(^|[^\w-])deprecated\//;
+    const allowed = EXCLUDES[path] ?? [];
+    const hits: string[] = [];
+    for (const line of text.split("\n")) {
+      if (comment.test(line)) continue;
+      for (const m of line.matchAll(literal)) {
+        const value = m[2] ?? "";
+        if (into.test(value) && !allowed.includes(value)) hits.push(`${path}: ${value}`);
+      }
+      const url = /url\(\s*([^"'\s)][^)]*)\)/.exec(line)?.[1];
+      if (url && into.test(url)) hits.push(`${path}: url(${url})`);
+    }
+    return hits;
+  }
+
+  it("is reachable from nothing in src/, e2e/, scripts/, CI or the web configs", () => {
     expect(web.length).toBeGreaterThan(80);
     expect(web.some(([path]) => path === "/src/core/fake/FakeCore.ts")).toBe(true);
-    expect(web.filter(([, text]) => webImport.test(text)).map(([path]) => path)).toEqual([]);
+    expect(web.some(([path]) => path === "/index.html")).toBe(true);
+    expect(web.flatMap(([path, text]) => pathsIntoDeprecated(path, text))).toEqual([]);
   });
 
-  it("is reachable from nothing in src-tauri/: no module path, include or manifest path", () => {
-    expect(rust.some(([path]) => path === "/src-tauri/src/lib.rs")).toBe(true);
-    expect(rust.some(([path]) => path === "/src-tauri/Cargo.toml")).toBe(true);
-    expect(rust.filter(([, text]) => rustPath.test(text)).map(([path]) => path)).toEqual([]);
+  it("is reachable from nothing in src-tauri/: no module path, include, manifest or config path", () => {
+    for (const file of ["/src-tauri/src/lib.rs", "/src-tauri/build.rs", "/src-tauri/Cargo.toml", "/src-tauri/tauri.conf.json", "/src-tauri/capabilities/default.json"]) {
+      expect({ file, found: rust.some(([path]) => path === file) }).toEqual({ file, found: true });
+    }
+    expect(rust.flatMap(([path, text]) => pathsIntoDeprecated(path, text))).toEqual([]);
     // The moved modules are gone from the crate: nothing declares them any more.
     const lib = rust.find(([path]) => path === "/src-tauri/src/lib.rs")?.[1] ?? "";
     expect(lib).not.toMatch(/\bmod (widget_host|e2e)\b/);
   });
 
-  it("the checks above catch an import into it (they test something)", () => {
-    for (const line of [
-      'import { route } from "../../deprecated/src/core/accounts.ts";',
-      "export * from '../deprecated/src/core/pending.ts';",
-      'const m = await import("../deprecated/src/screens/Pending.tsx");',
-      'import.meta.glob(["/deprecated/src/**/*.ts"]);',
-    ])
-      expect({ line, caught: webImport.test(line) }).toEqual({ line, caught: true });
-    expect(webImport.test("// the old Home is in deprecated/src/screens/Home.tsx")).toBe(false);
-    expect(rustPath.test('#[path = "../../deprecated/src-tauri/src/widget_host/mod.rs"]\nmod widget_host;')).toBe(true);
-    expect(rustPath.test('include_str!("../../deprecated/src-tauri/src/widget_host/host.html")')).toBe(true);
-    expect(rustPath.test("// moved to deprecated/src-tauri/src/widget_host/")).toBe(false);
+  it("the check above catches every kind of path into it, and not prose about it (it tests something)", () => {
+    const caught: [string, string][] = [
+      ["/src/x.ts", 'import { route } from "../../deprecated/src/core/accounts.ts";'],
+      ["/src/x.ts", "export * from '../deprecated/src/core/pending.ts';"],
+      ["/src/x.ts", 'const m = await import("../deprecated/src/screens/Pending.tsx");'],
+      ["/src/x.ts", 'import.meta.glob(["/deprecated/src/**/*.ts"]);'],
+      ["/src/x.ts", "const at = `${root}/deprecated/src/App.css`;"],
+      ["/src/App.css", '@import "../deprecated/src/App.css";'],
+      ["/src/App.css", ".x { background: url(../deprecated/docs/gallery/rlx-05-home.png); }"],
+      ["/index.html", '<script type="module" src="/deprecated/src/main.tsx"></script>'],
+      ["/index.html", '<link rel="stylesheet" href="/deprecated/src/App.css">'],
+      ["/playwright.config.ts", '  testDir: "deprecated/e2e/web",'],
+      ["/vite.config.ts", '    alias: { "@old": "/deprecated/src" },'],
+      ["/vite.config.ts", '    include: ["deprecated/src/**/*.test.{ts,tsx}"],'],
+      ["/tsconfig.app.json", '  "include": ["src", "deprecated/src"]'],
+      ["/scripts/x.sh", 'node "$ROOT/deprecated/e2e/native/probe.mjs"'],
+      ["/src-tauri/src/lib.rs", '#[path = "../../deprecated/src-tauri/src/widget_host/mod.rs"]'],
+      ["/src-tauri/src/lib.rs", 'const HOST: &str = include_str!("../../deprecated/src-tauri/src/widget_host/host.html");'],
+      ["/src-tauri/src/lib.rs", 'include!("../../deprecated/src-tauri/src/e2e/mod.rs");'],
+      ["/src-tauri/build.rs", '    println!("cargo:rerun-if-changed=../deprecated/src-tauri/build.rs");'],
+      ["/src-tauri/Cargo.toml", 'build = "../deprecated/src-tauri/build.rs"'],
+      ["/src-tauri/Cargo.toml", 'old = { path = "../deprecated/src-tauri" }'],
+      ["/src-tauri/tauri.conf.json", '    "frontendDist": "../deprecated/dist",'],
+      ["/src-tauri/tauri.conf.json", '    "resources": ["../deprecated/docs/gallery/*.png"]'],
+    ];
+    for (const [path, line] of caught) expect({ path, line, caught: pathsIntoDeprecated(path, line).length > 0 }).toEqual({ path, line, caught: true });
+    const prose: [string, string][] = [
+      ["/src/x.ts", "// the old Home is in deprecated/src/screens/Home.tsx"],
+      ["/src/x.ts", " * are in deprecated/src/engine/demo.ts."],
+      ["/src/x.ts", ' * connector widget, "Using account") are in deprecated/src/screens/Home.tsx.'],
+      ["/src/x.ts", 'toast("Moved"); // see deprecated/README.md'],
+      ["/src-tauri/src/lib.rs", "//! kept in deprecated/src-tauri/ (the developer pivot)"],
+      ["/src-tauri/Cargo.toml", "# app's widgets webview, kept in deprecated/src-tauri/src/widget_host/."],
+      ["/scripts/x.sh", "# The probe is kept in deprecated/e2e/native/."],
+      ["/vite.config.ts", '      ignored: ["**/src-tauri/**", "**/deprecated/**"],'],
+      ["/vite.config.ts", '    exclude: [...configDefaults.exclude, "deprecated/**"],'],
+      ["/.oxlintrc.json", '    "deprecated/**"'],
+      ["/src/x.ts", 'const notDeprecated = "undeprecated/thing";'],
+    ];
+    for (const [path, line] of prose) expect({ path, line, hits: pathsIntoDeprecated(path, line) }).toEqual({ path, line, hits: [] });
+    // An exclusion glob counts only in the config that excludes with it.
+    expect(pathsIntoDeprecated("/playwright.config.ts", '  testIgnore: ["deprecated/**"],')).not.toEqual([]);
   });
 
   it("is outside every build and check: tsc, vitest, oxlint, the calm lint, cargo, CI and the bundle", () => {

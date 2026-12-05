@@ -107,7 +107,7 @@ describe("App", () => {
 });
 
 describe("budget measurement", () => {
-  it("opens on Developer and saves nothing when launched under the startup probe", async () => {
+  it("opens on Developer and writes nothing to this device's storage when launched under the startup probe", async () => {
     const platform = { ...browserPlatform, appInfo: () => browserPlatform.appInfo().then((info) => ({ ...info, measuring: true })) };
     render(<App platform={platform} {...fakeServices({ stepMs: 50 })} />);
     expect(await screen.findByRole("heading", { level: 1, name: "Runs" })).toBeTruthy();

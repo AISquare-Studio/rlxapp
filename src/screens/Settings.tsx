@@ -153,7 +153,6 @@ export function Settings({ osDark }: { osDark: boolean }) {
           </button>
         </div>
       </section>
-
     </div>
   );
 }

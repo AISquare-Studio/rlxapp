@@ -43,8 +43,6 @@ flowchart TB
     subgraph CORE["Rust core"]
       BUS["Event bus to the UI"]
       SUP["Process supervisor"]
-      SCH["Scheduler"]
-      GATE["Send gate and approvals"]
       STO[("Storage: SQLite and files")]
       ENG["Engine interface"]
       FAKE["FakeEngine: scripted, replayed"]
@@ -52,7 +50,7 @@ flowchart TB
   end
   subgraph RLX["rlx 0.11.0"]
     RLXD["rlxd, Rust daemon: headless runs, PTY host, user scheduler, event push"]
-    PY["rlx Python: orchestration, fleet, board, TUI for Developer mode"]
+    PY["rlx Python: orchestration, fleet, board, TUI"]
   end
   CC["Claude Code headless: claude -p, stream-json"]
   CCI["Claude Code interactive, in rlxd PTYs"]
@@ -60,10 +58,8 @@ flowchart TB
 
   UI -->|"commands"| BUS
   BUS -->|"events"| UI
-  BUS --- SCH
-  BUS --- GATE
   BUS --- STO
-  SCH --> ENG
+  BUS --> ENG
   ENG -.->|"until rlx 0.11.0"| FAKE
   ENG -->|"client crate"| RLXD
   SUP -->|"start, watch, restart"| RLXD
@@ -72,12 +68,11 @@ flowchart TB
   RLXD --> CCI
   CC --> CLOUD
   CCI --> CLOUD
-  RLXD -->|"every tool call, ask F"| GATE
 ```
 
-- **Process supervisor.** Starts, watches and restarts rlxd, and stops the app's rlx processes around upgrades (§11). rlxd owns run process trees and outlives the app. (The general-user app was also the send gate, §8.1, with its own job scheduler, §6: both are in deprecated/docs/architecture-general-user.md, and the diagram's Scheduler and Send gate boxes with them.)
+- **Process supervisor.** Starts, watches and restarts rlxd, and stops the app's rlx processes around upgrades (§11). rlxd owns run process trees and outlives the app. (The general-user app was also the send gate, §8.1, with its own job scheduler, §6: both are in deprecated/docs/architecture-general-user.md, with the diagram's Scheduler and Send gate boxes and rlxd's tool-call edge to the gate.)
 - **Engine interface.** The only boundary to agentic work, all of which goes through rlx (§15); the core never spawns `claude`. `RlxEngine` reaches rlxd over a local socket through rlxd's client crate, compiled in while rlxd upgrades with rlx. So `hello()` compares protocol versions first, and a mismatch reports `Incompatible` and offers an update.
-- **The gate is fixed when the engine is built** and keyed by run ID, so runs re-attached or resumed after a restart stay gated.
+- **The tool gate** (`ToolGate` below) is fixed when the engine is built and keyed by run ID, so runs re-attached or resumed after a restart stay gated. Its decisions were the general-user app's send gate (§8); the trait stays in the contract.
 
 ```rust
 #[async_trait]
@@ -181,8 +176,8 @@ The general-user widget runtime (the manifest and data contract for HTML widgets
 
 Owner decision, 2026-11-25: rlx's own `r\x` mark, no new logo.
 - **The mark.** rlx's [docs/assets/rlx-logo.svg](https://github.com/AISquare-Studio/rlx/blob/c6b523c3/docs/assets/rlx-logo.svg): JetBrains Mono Medium glyphs as paths, fill #2F74F0, viewBox 1606×940, copied unchanged with its SIL OFL 1.1 attribution. Recolours change only the fill.
-- **Where.** App icon (the mark on a #08090B tile; all icons from one 1024 px master via `tauri icon`), monochrome tray template, header, splash, about box, installers, favicon, README, sign-off link.
-- **Themes.** Default "rlx" = the TUI's `RLX_THEME` ([theme.py:80](https://github.com/AISquare-Studio/rlx/blob/c6b523c3/src/aisquare/cli/ui/theme.py#L80)): primary #2F74F0 on #08090B, ground-coloured labels on blue. Plus a light variant, more themes and a user-picked accent, as CSS variables widgets get in `init` (§5.2).
+- **Where.** App icon (the mark on a #08090B tile; all icons from one 1024 px master via `tauri icon`), monochrome tray template, header, splash, about box, installers, favicon, README.
+- **Themes.** Default "rlx" = the TUI's `RLX_THEME` ([theme.py:80](https://github.com/AISquare-Studio/rlx/blob/c6b523c3/src/aisquare/cli/ui/theme.py#L80)): primary #2F74F0 on #08090B, ground-coloured labels on blue. Plus a light variant, more themes (Catppuccin, Solarized) and a user-picked accent, with the density, as CSS variables (`src/theme/tokens.css`) that every screen and widget tile reads.
 - **Tests.** Every theme passes WCAG 4.5:1 for text and 3:1 for UI parts; icon, tray and header path data equal the SVG's; "rlx" tokens equal `RLX_THEME`.
 
 ## 11. Install and update
@@ -202,7 +197,7 @@ rlx's installer also installs Claude Code from `CLAUDE_INSTALLER_URL` ([install.
 
 **Updates.** Claude Code updates itself. For rlx (ask E, answered from rlx's code), `rlx --json upgrade --yes` (`--yes` off a terminal, R5) refuses while an rlx UI, a Windows launcher or another program's `rlx` is present ([lifecycle.py:442-446](https://github.com/AISquare-Studio/rlx/blob/c6b523c3/src/aisquare/services/lifecycle.py#L442-L446)). Other rlx processes don't block it on macOS and Linux but run mixed old and new code until restarted ([:425-431](https://github.com/AISquare-Studio/rlx/blob/c6b523c3/src/aisquare/services/lifecycle.py#L425-L431)); on Windows they would likely fail the reinstall (inferred, unconfirmed).
 
-So the app checks `rlx --json upgrade --check` (fields at [install.py:96-105](https://github.com/AISquare-Studio/rlx/blob/c6b523c3/src/aisquare/cli/install.py#L96-L105)), then stops, upgrades and restarts its rlx processes, rlxd included (ask K). Restarting rlxd ends Developer-mode PTYs, so it waits until none is live, or asks.
+So the app checks `rlx --json upgrade --check` (fields at [install.py:96-105](https://github.com/AISquare-Studio/rlx/blob/c6b523c3/src/aisquare/cli/install.py#L96-L105)), then stops, upgrades and restarts its rlx processes, rlxd included (ask K). Restarting rlxd ends the PTYs it hosts (the app's terminals, once rlxd hosts them), so it waits until none is live, or asks.
 
 **Branches.** Feature PRs target the release train `rc/0.1.0`, which reaches `main` only on the owner's go; `main` otherwise holds only what GitHub reads there (guarded CI, CODEOWNERS, templates).
 

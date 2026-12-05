@@ -39,7 +39,7 @@ Every file keeps its relative path: `src/core/pairing.ts` is now `deprecated/src
 
 ## Out of every build
 
-Nothing here is compiled, tested, linted or shipped: tsc includes only `src/` (and the node configs), vitest and oxlint exclude `deprecated/**`, the calm lint walks `src/` only, cargo builds `src-tauri/` alone, CI runs no step from here, and the bundle is what `index.html` reaches. `src/repo.test.ts` fails if anything in `src/`, `e2e/`, `scripts/` or `src-tauri/` imports, includes or points a path into `deprecated/`.
+Nothing here is compiled, tested, linted or shipped: tsc includes only `src/` (and the node configs), vitest and oxlint exclude `deprecated/**`, the calm lint walks `src/` only, cargo builds `src-tauri/` alone, CI runs no step from here, and the bundle is what `index.html` reaches. `src/repo.test.ts` fails if anything in `src/`, `e2e/`, `scripts/`, CI, the web configs or `src-tauri/` (sources, `build.rs`, `Cargo.toml`, configs, capability) holds a path into `deprecated/` outside a comment: an import, an `include!`, a `#[path]`, a manifest or config path, an HTML `src` or `href`, a CSS `url()`. Only the exclusion globs in `vite.config.ts` and `.oxlintrc.json` may name it.
 
 ## The owner's stored data
 
@@ -50,6 +50,7 @@ The kept app reads and writes the same storage keys (`rlx.fake-host.v1` for the 
 1. Move it back to the same path: `git mv deprecated/src/screens/Pending.tsx src/screens/Pending.tsx`. Its relative imports resolve again.
 2. Bring back what it needs. If that is a file here, move it too. If it is part of a split file, copy the part you need from the pre-pivot version here (for example the Pending parts of `deprecated/src/core/types.ts` and `deprecated/src/core/fake/FakeCore.ts`) into the kept file.
 3. Bring back its tests the same way, and its CSS from `deprecated/src/App.css`.
+   - **For the Rust widget host** (`src-tauri/src/widget_host/`, and the probe in `src-tauri/src/e2e/`), also restore from the pre-pivot `deprecated/src-tauri/` files: the tauri features `unstable` and `macos-proxy`, the `objc2-foundation` dependency and the `e2e` feature in `Cargo.toml`; the Network.framework weak link and the `widgets_*` (and `e2e_canary`) entries in `build.rs`'s `COMMANDS`; the `allow-widgets-*` grants in `capabilities/default.json`, with the permission list in `lib.rs`'s capability test; the scheme, state and handlers in `lib.rs`; and the probe's CI steps in `.github/workflows/ci.yml`.
 4. Run `npm run typecheck`, `npm run lint`, `npm test` and `npm run e2e:web`; `src/repo.test.ts` tells you if anything still points here.
 5. When nothing else uses the pre-pivot copy of a split file, delete it from here.
 

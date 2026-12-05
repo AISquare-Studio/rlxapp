@@ -26,41 +26,41 @@
       "error",
       {
         "property": "innerHTML",
-        "message": "Render connector and agent text as text (textContent, or escaped React): markup parsed from it can reach the network, since CSP doesn't govern preconnect (measured by the widget isolation probe, now in deprecated/src-tauri/src/e2e)."
+        "message": "Render connector and agent text as text (textContent, or escaped React): markup parsed from it can reach the network, since CSP doesn't govern preconnect (the widget isolation probe measured it)."
       },
       {
         "property": "outerHTML",
-        "message": "Render connector and agent text as text (textContent, or escaped React): markup parsed from it can reach the network, since CSP doesn't govern preconnect (measured by the widget isolation probe, now in deprecated/src-tauri/src/e2e)."
+        "message": "Render connector and agent text as text (textContent, or escaped React): markup parsed from it can reach the network, since CSP doesn't govern preconnect (the widget isolation probe measured it)."
       },
       {
         "property": "insertAdjacentHTML",
-        "message": "Render connector and agent text as text (textContent, or escaped React): markup parsed from it can reach the network, since CSP doesn't govern preconnect (measured by the widget isolation probe, now in deprecated/src-tauri/src/e2e)."
+        "message": "Render connector and agent text as text (textContent, or escaped React): markup parsed from it can reach the network, since CSP doesn't govern preconnect (the widget isolation probe measured it)."
       },
       {
         "property": "setHTMLUnsafe",
-        "message": "Render connector and agent text as text (textContent, or escaped React): markup parsed from it can reach the network, since CSP doesn't govern preconnect (measured by the widget isolation probe, now in deprecated/src-tauri/src/e2e)."
+        "message": "Render connector and agent text as text (textContent, or escaped React): markup parsed from it can reach the network, since CSP doesn't govern preconnect (the widget isolation probe measured it)."
       },
       {
         "property": "parseHTMLUnsafe",
-        "message": "Render connector and agent text as text (textContent, or escaped React): markup parsed from it can reach the network, since CSP doesn't govern preconnect (measured by the widget isolation probe, now in deprecated/src-tauri/src/e2e)."
+        "message": "Render connector and agent text as text (textContent, or escaped React): markup parsed from it can reach the network, since CSP doesn't govern preconnect (the widget isolation probe measured it)."
       },
       {
         "property": "createContextualFragment",
-        "message": "Render connector and agent text as text (textContent, or escaped React): markup parsed from it can reach the network, since CSP doesn't govern preconnect (measured by the widget isolation probe, now in deprecated/src-tauri/src/e2e)."
+        "message": "Render connector and agent text as text (textContent, or escaped React): markup parsed from it can reach the network, since CSP doesn't govern preconnect (the widget isolation probe measured it)."
       },
       {
         "property": "srcdoc",
-        "message": "Render connector and agent text as text (textContent, or escaped React): markup parsed from it can reach the network, since CSP doesn't govern preconnect (measured by the widget isolation probe, now in deprecated/src-tauri/src/e2e)."
+        "message": "Render connector and agent text as text (textContent, or escaped React): markup parsed from it can reach the network, since CSP doesn't govern preconnect (the widget isolation probe measured it)."
       },
       {
         "object": "document",
         "property": "write",
-        "message": "Render connector and agent text as text (textContent, or escaped React): markup parsed from it can reach the network, since CSP doesn't govern preconnect (measured by the widget isolation probe, now in deprecated/src-tauri/src/e2e)."
+        "message": "Render connector and agent text as text (textContent, or escaped React): markup parsed from it can reach the network, since CSP doesn't govern preconnect (the widget isolation probe measured it)."
       },
       {
         "object": "document",
         "property": "writeln",
-        "message": "Render connector and agent text as text (textContent, or escaped React): markup parsed from it can reach the network, since CSP doesn't govern preconnect (measured by the widget isolation probe, now in deprecated/src-tauri/src/e2e)."
+        "message": "Render connector and agent text as text (textContent, or escaped React): markup parsed from it can reach the network, since CSP doesn't govern preconnect (the widget isolation probe measured it)."
       }
     ],
     "eslint/no-underscore-dangle": [

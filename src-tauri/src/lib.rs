@@ -26,8 +26,9 @@ pub struct AppInfo {
     pub version: &'static str,
     pub os: &'static str,
     pub arch: &'static str,
-    /// Launched under the startup probe (scripts/measure-budgets.sh), which measures the budgets
-    /// on the window every launch opens on (Developer), saving no settings.
+    /// Launched under the startup probe (scripts/measure-budgets.sh). The UI no longer reads it:
+    /// every launch opens on Developer, so the budgets are measured there. (The preview's fake
+    /// host still writes its settings blob at launch, as any launch does.)
     pub measuring: bool,
 }
 

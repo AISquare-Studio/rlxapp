@@ -5,7 +5,7 @@
 #   scripts/mac-window-shot.sh <rlx.app> <out.png>
 #
 # It launches the bundle the way Finder does, under the startup probe (the app opens on
-# Developer, as every launch does, and saves nothing), waits for first paint, finds the main window's id with
+# Developer, as every launch does), waits for first paint, finds the main window's id with
 # CGWindowList (scripts/lib/mac-windows.js), and captures ONLY that window with
 # `screencapture -l <id>`. It never takes a full-screen capture, and it quits the app after.
 #

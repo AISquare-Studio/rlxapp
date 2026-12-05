@@ -48,7 +48,7 @@
 #   After the timed runs, the app is launched N more times (default 3). Each launch
 #   is left idle with its default window open for S seconds past first paint. Under
 #   the probe, app_info reports `measuring`; the UI opens on Developer, as every
-#   launch does, with its default runs and widgets, and saves no settings. The
+#   launch does, with its default runs and widgets. The
 #   script then samples every process that belongs to the app:
 #     - the app process itself;
 #     - the WebKit XPC helpers that launchd started on its behalf:
