@@ -7,6 +7,7 @@ pub mod chrome;
 pub mod engine_home;
 mod probe;
 pub mod session;
+pub mod terminal;
 
 use probe::Probe;
 use serde::Serialize;
@@ -90,6 +91,7 @@ pub fn run() {
             show_main(app);
         }))
         .manage(Probe::from_env())
+        .manage(terminal::Terminals::default())
         // The main window, with this OS's chrome (src/chrome.rs).
         .setup(|app| {
             chrome::build_main(app)?;
@@ -103,7 +105,21 @@ pub fn run() {
                 hide_main(window);
             }
         })
-        .invoke_handler(tauri::generate_handler![app_info, report_first_paint]);
+        .invoke_handler(tauri::generate_handler![
+            app_info,
+            report_first_paint,
+            terminal::terminal_status,
+            terminal::terminal_agents,
+            terminal::terminal_open,
+            terminal::terminal_write,
+            terminal::terminal_resize,
+            terminal::terminal_ack,
+            terminal::terminal_close
+        ]);
+
+    // Test builds of Developer › Terminals: a scripted run (src/terminal/drive.rs).
+    #[cfg(feature = "terminal-drive")]
+    let builder = builder.on_page_load(terminal::drive::page_loaded);
 
     let app = builder
         .build(tauri::generate_context!())
@@ -177,7 +193,15 @@ mod tests {
                 "core:window:allow-close",
                 "core:window:allow-start-dragging",
                 "allow-app-info",
-                "allow-report-first-paint"
+                "allow-report-first-paint",
+                // Terminals (src/terminal/): a fleet agent's tmux pane.
+                "allow-terminal-status",
+                "allow-terminal-agents",
+                "allow-terminal-open",
+                "allow-terminal-write",
+                "allow-terminal-resize",
+                "allow-terminal-ack",
+                "allow-terminal-close"
             ])
         );
     }

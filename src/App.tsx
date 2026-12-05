@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { Splash } from "./brand/Splash.tsx";
 import type { HostServices, Sessions, SessionsSnapshot } from "./core/sessions.ts";
 import type { Platform } from "./platform/index.ts";
@@ -13,6 +13,9 @@ import { useApp } from "./state/context.ts";
 import { effectiveAccent, resolveTheme } from "./theme/themes.ts";
 import { useOsDark } from "./theme/useOsDark.ts";
 import "./App.css";
+
+/** Terminals load on first use: xterm.js stays out of the start-up bundle. */
+const Terminals = lazy(() => import("./terminal/TerminalsScreen.tsx"));
 
 /**
  * The UI's seams, all interfaces: the composition root (main.tsx) chooses what implements them.
@@ -82,6 +85,11 @@ function Root() {
       {screen.name === "fleet" ? <Fleet /> : null}
       {screen.name === "board" ? <Board /> : null}
       {screen.name === "panes" ? <Panes /> : null}
+      {screen.name === "terminals" ? (
+        <Suspense fallback={null}>
+          <Terminals />
+        </Suspense>
+      ) : null}
       {screen.name === "home" ? <Home /> : null}
       {screen.name === "settings" ? <Settings osDark={osDark} /> : null}
       </Shell>

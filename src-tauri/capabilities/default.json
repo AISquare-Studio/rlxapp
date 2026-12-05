@@ -10,6 +10,13 @@
     "core:window:allow-close",
     "core:window:allow-start-dragging",
     "allow-app-info",
-    "allow-report-first-paint"
+    "allow-report-first-paint",
+    "allow-terminal-status",
+    "allow-terminal-agents",
+    "allow-terminal-open",
+    "allow-terminal-write",
+    "allow-terminal-resize",
+    "allow-terminal-ack",
+    "allow-terminal-close"
   ]
 }

@@ -17,6 +17,11 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+[features]
+# Test builds only: a scripted run of Developer › Terminals on a private tmux server
+# (src/terminal/drive.rs, scripts/mac-terminal-check.sh). Releases never enable it.
+terminal-drive = []
+
 [dependencies]
 # No extra features: `unstable` (Window::add_child) and `macos-proxy` served the general-user
 # app's widgets webview, kept in deprecated/src-tauri/src/widget_host/.

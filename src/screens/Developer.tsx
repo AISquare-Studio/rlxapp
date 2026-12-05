@@ -45,9 +45,10 @@ const DEV_TABS = [
   { id: "fleet", label: "Fleet" },
   { id: "board", label: "Board" },
   { id: "panes", label: "Panes" },
+  { id: "terminals", label: "Terminals" },
 ] as const;
 
-/** Developer mode's navigation line: Runs, Fleet, Board and Panes as tabs, and the terminal hand-off. */
+/** Developer mode's navigation line: Runs, Fleet, Board, Panes and Terminals as tabs, and the terminal hand-off. */
 export function DevNav({ current, title, crumbs }: { current: (typeof DEV_TABS)[number]["id"]; title?: string; crumbs?: { label: string; onSelect: () => void }[] }) {
   const { navigate } = useApp();
   return (

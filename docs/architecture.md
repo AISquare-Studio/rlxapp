@@ -9,7 +9,7 @@ Conventions: **(E*n*)**, **(R*n*)** and **(T*n*)** cite the [evidence log](#18-e
 Owner decision, 2026-12-05: rlx.app becomes a developer app. It no longer targets people who don't use a terminal; it is rlx's terminal app as a GUI.
 
 - **A GUI clone of rlx's TUI.** The window shows what `rlx ui` shows: the fleet (agents, their state and their account), the board, the panes, and the runs, in a two-pane window whose left pane becomes a TUI-style fleet sidebar. It opens on Developer; the sidebar lists Developer, the Dashboard and Settings.
-- **Real terminals.** An agent's pane is a real terminal, not a read-only capture: tmux by default now (the app attaches to rlx's own tmux panes, and never starts or kills tmux), and rlxd's PTY host (§15) once it ships.
+- **Real terminals.** An agent's pane is a real terminal, not a read-only capture: tmux by default now (the app attaches to rlx's own tmux panes, and never starts or kills tmux: §19), and rlxd's PTY host (§15) once it ships.
 - **Dashboards that agents build.** The Dashboard holds built-in widgets (clock, timer, pomodoro) and declarative widgets that agents make: an agent describes a widget as a spec, and rlx draws it with its own components, with no code and no frame (§5).
 - **The rlx theme, with the picker.** rlx's own theme is the default, in dark and light, with Catppuccin and Solarized beside it and the mode, accent and density picker (§10). Settings keeps Appearance, Developer (the engine home) and About.
 - **Sessions and rlxd stay.** A window shows one host's rlx, local or over SSH (§12), and the engine is rlxd (§15).
@@ -281,7 +281,7 @@ This doc adds:
 2. rlxd's event transport, auth and `schema_version` (ask C).
 3. Where is the non-developer home? (User hooks stay out: `--setting-sources project`.)
 
-**Follow-ups:** the TUI-style fleet sidebar; real terminals (tmux, then rlxd); dashboards that agents build through rlxd.
+**Follow-ups:** the TUI-style fleet sidebar; real terminals over rlxd (tmux's are in §19); dashboards that agents build through rlxd.
 
 ## 18. Evidence log
 
@@ -309,3 +309,100 @@ All read-only: no sign-in or sign-out, no connector tool call, nothing sent.
 | R7 | `rlx remote --help`; `rlx remote serve --help` | Phone access, password, `regenerate-password`, devices; `--auto-off MINUTES`, ngrok |
 | R8 | `rlx watch --help` | `--detach` "in a window of the fleet's tmux server" |
 | T1 | wry 0.57.4, tauri-runtime-wry 2.12.5, tauri 2.12.7 sources (crates.io) | wry `src/lib.rs` :1029, :2642-2643 Windows injects init scripts into subframes; :1174 Linux iframe IPC reports the main frame's URL. `custom_protocol_workaround.rs:21-27` swaps `{scheme}://` for `http(s)://{scheme}.` (any host), only on the start URL (`webview2/mod.rs:628-633`); `webview2/mod.rs:1058-1060` serves only `http(s)://{scheme}.*`. `wkwebview/class/wry_web_view_delegate.rs:49-60`, `:98` and `webkitgtk/mod.rs:740-757` pass script messages from any frame to the IPC handler; `wkwebview/mod.rs:692-697` only `window.ipc` is main-frame-only. `wkwebview/navigation.rs:64-102`, `webkitgtk/mod.rs:563-590` handle every navigation; `webview2/mod.rs:790` only `NavigationStarting`; `:525-526`, `:1006` IPC on the top-level `WebMessageReceived`. `webkitgtk/mod.rs:342-344` no X11 data; `:698-702` GtkBox `pack_start` fills; `:978-997` `set_bounds` moves only X11 or GtkFixed children. tauri-runtime-wry `src/lib.rs` :379 `add_child` is a `WindowChild`; :5179-5182 built into the window's vbox; :5109 every webview gets an IPC handler. tauri `src/error.rs:166-167` bad invoke key rejected; `manager/webview.rs:164` main-frame-only flag; `scripts/ipc-protocol.js:61-66`, `:84` `postMessage` fallback; `webview/mod.rs:1978-1989` registered schemes are local; `:2080-2083` app commands ACL-checked only with a manifest or non-local origin; `:2082` channel-fetch exemption; `ipc/channel.rs:44-45`, `:496` per-webview queue; `ipc/authority.rs:477-478` webview or window label; `window/mod.rs:1224-1226` `add_child` needs `unstable`; `app.rs:2648` scheme handler sees the webview label |
+
+## 19. Terminals
+
+Developer › Terminals shows a fleet agent's real tmux pane and drives it: the pane's current screen in its colours, its live output, and every key typed. The web side is src/terminal/ (xterm.js 6 with WebGL and Unicode 11 widths); the core side is src-tauri/src/terminal/.
+
+**One interface, two hosts.** The UI talks to a `TerminalBackend`, with these operations:
+- list panes;
+- open (the current screen, then the live stream);
+- write (text, raw bytes, a named key, or a paste);
+- resize;
+- ack;
+- close.
+
+`TmuxBackend` is the only one today. `RlxdBackend` comes later: see the `// rlxd later` comment in backend.rs. It connects with hello `{role: "tui", client: "rlx.app"}` and the home's `rlxd/token`; that role may call every PTY method. It maps:
+- open → `pty.subscribe {read_only: false}` (its snapshot arrives as a Screen, its output as Output, `exited` as Ended);
+- write → `pty.write`;
+- resize → `pty.resize`;
+- close → drops the subscription.
+
+The backend is chosen per agent. `fleet ls` will add `host` (`tmux` | `rlxd`); a row without one is tmux's.
+
+**Transport: tmux control mode, one client per session.** The client runs:
+
+```
+tmux -u -N -S <socket> -C attach-session -E -t <session> -f ignore-size,no-output,pause-after=5
+```
+
+It reads `%output` (the pane's own bytes, exactly as the program wrote them) and writes xterm.js from them. The first screen comes from one chained command:
+1. `list-panes` with the pane's facts: size, cursor, alternate screen, scroll region, and the wrap, insert, keypad and mouse modes;
+2. `capture-pane -e -N -S -2000`: the history and the screen, with their colours;
+3. `capture-pane -a`: the saved main screen, when a program is on the alternate screen.
+
+These are turned into one escape sequence that rebuilds the screen, the scroll region, the modes and the cursor. Weighed:
+
+| Option | Fidelity | Latency | Idle CPU, ~15 panes | Effect on other clients |
+|---|---|---|---|---|
+| **Control mode (chosen)** | The pane's exact bytes, plus a capture for the first screen | Pushed as written | None while idle: a blocked read; panes no view shows are paused | None: `ignore-size` keeps it out of window sizing; it selects nothing |
+| Polling `capture-pane` | Snapshots only: fast output between polls is lost, the cursor and modes are guessed | The poll interval | Constant: a tmux call per pane per tick | None |
+| `pipe-pane` | Raw bytes but no first screen | Pushed | Low | Takes the pane's only pipe, which rlx or the user may hold |
+| A normal client in a PTY | tmux's own rendering, status bar included | Pushed | Low | Sizes windows to the app's view and changes the session's current window |
+| A grouped session (`new-session -t`) | As a normal client | Pushed | Low | Creates a session, which rlx.app never does |
+
+**Idle CPU and flow control.** Nothing polls.
+- Panes no view shows are paused for this client (`refresh-client -A '%N:pause'`), so tmux sends nothing for them. They are never set to `off`, which can stop a pane's output when every attached client is a control client.
+- The first view turns `no-output` off.
+- `pause-after=5` pauses a pane this client falls 5 s behind on; the app then catches up by redrawing it.
+- xterm.js acknowledges what it has written. A view more than 4 MiB behind stops receiving and is redrawn once caught up.
+- The reader thread never waits on the webview.
+- WebGL draws only the shown view. Hidden views keep their stream and buffer but draw nothing (WebKit caps live WebGL contexts).
+
+**Stability rules, and what holds each.**
+1. *rlx.app never starts a tmux server, and never ends a process.*
+   - Every tmux call carries `-N`, which never starts a server.
+   - Every command passes the allowlist in allowlist.rs, the one place tmux commands are named. Allowed: `attach-session`, `list-sessions`, `list-panes`, `capture-pane`, `send-keys`, `set-buffer`, `paste-buffer`, `delete-buffer`, `refresh-client` and `resize-window`, with per-command flag checks (for example, `refresh-client -A` takes only `pause` and `continue`, and buffers must be the app's own `rlxapp-paste-*`).
+   - Tests fail if the list changes without review, if a destructive command (`kill-*`, `respawn-*`, `run-shell`, `detach-client` and the rest) joins it, or if any product source outside the allowlist names one.
+   - With no server, the screen says "No rlx fleet is running" and does nothing else. Agent lifecycle is `rlx fleet …`'s, in a later task.
+2. *Quitting, crashing or force-quitting the app leaves every server and pane as it was.* The app's only presence on a server is its control clients. They are its child processes, reading its pipe: however the app ends, the pipe closes and tmux drops that client. `-E` keeps the client from touching the session's environment.
+   - Tests on a private server check that the server, every pane and every pane's process survive a closed view, a clean exit and SIGKILL of a process holding views, and that no client is left.
+   - scripts/mac-terminal-check.sh checks the same on the real app.
+3. *An agent's window is never sized for the app's view.* `ignore-size` clients don't count in window sizing. The view instead fits its font (7 to 13 px) to the pane's columns and rows.
+   - The only resize is the user's: the view's ⋯ menu → **Fit the agent's window to this view** sends `resize-window -x -y`. That sets the window's `window-size` to `manual`, as rlx's TUI does when it forwards its own size.
+   - The next resize from rlx's TUI or a terminal sizes the window again.
+4. *One allowlist, tested*, as in rule 1.
+5. *Tests never touch the fleet.* They use `tmux -L rlxapp-test-<random> -f /dev/null` with dummy programs, and kill only that server. No test reads `~/.rlx`. CI installs tmux on macOS and Linux and makes these tests required there (`RLXAPP_REQUIRE_TMUX=1`).
+
+**Finding agents.**
+- Projects come from `rlx --json project list` (the ones with a fleet codename). Then `rlx --json fleet ls --all --project <codename>` runs for each, in parallel, capped at 15 s.
+- Only when rlx can't list its projects are they read from the fleet server's `asq-<codename>` session names.
+- Each agent's pane is opened on the socket rlx recorded for it: `socket_at`, then `agent.socket_path`, then `-L agent.tmux_socket`. The pane is `agent.pane_id`. The `-L asq` path is never computed.
+- Ended and held rows have no pane to open. Panes no agent claims are listed by their window name.
+- `RLXAPP_TMUX_SOCKET=<name or path>` shows that server instead and doesn't ask rlx. It is for screenshots and checks on a private server.
+
+**Environment.** A Finder-launched app inherits launchd's environment, not the shell's.
+- On first use the app asks the login shell once, non-interactively, with a 5 s cap: `$SHELL -l -c '/usr/bin/env -0'`, with `RLXAPP_RESOLVING_ENVIRONMENT=1` set.
+- It keeps `PATH`, `RLX_HOME`, `AISQUARE_HOME`, `TMUX_TMPDIR`, `LANG` and `LC_*`.
+- The shell is non-interactive because `~/.zshrc` often starts or attaches tmux, prints, or prompts. The trade-off: a variable exported only in `~/.zshrc` (`RLX_HOME`, say) isn't seen. Set it in `~/.zprofile` or `~/.zshenv`.
+- Missing tools are then looked for in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin` and `/usr/bin`. If tmux or rlx is still missing, the screen says so ("tmux not found", "rlx not found") and does nothing else.
+- `TMUX` and `TMUX_PANE` are removed from every child, so an app started from inside tmux behaves the same.
+
+**Keys and input.** While a terminal has focus, every key goes to the agent except F12, which hands focus back to the app (Enter or a click returns it).
+- Named keys go by their tmux names (`send-keys -t %3 C-c`), so tmux encodes them for the pane's modes.
+- Text and raw bytes go as hex (`send-keys -H`), in 256-byte chunks.
+- A paste goes through the app's own buffer (`set-buffer -b rlxapp-paste-…`, then `paste-buffer -p -d`), so a program that asked for bracketed paste gets it.
+- ⌘ shortcuts stay the app's, as in any macOS terminal.
+- Queries a program sends to its terminal (device attributes, cursor reports, colours) are answered by tmux. xterm.js's own answers are dropped, or the agent would read them as typing.
+
+**Look.** Colours come from the theme tokens (xtermTheme.ts): background, foreground, cursor, selection, and the 16 ANSI colours from the status and accent tokens. The main window's CSP (`style-src 'self'`) blocks the `<style>` elements xterm.js adds, so cspStyles.ts mirrors them into constructed stylesheets. CSSOM isn't governed by CSP, so the CSP stays as it is.
+
+**Windows.** The tmux backend reports "Terminals need tmux, which is unavailable on Windows."; its tests are skipped there, and it compiles. On Windows, terminals come with rlxd's ConPTY host.
+
+**Measured.** scripts/mac-terminal-check.sh runs the real app on a private server with ten stand-in agents. It reports:
+- idle CPU and memory with 0, 1 and 10 views;
+- keystroke latency;
+- window-only screenshots in both themes;
+- the quit check.
+
+The test build has the cargo feature `terminal-drive` (src-tauri/src/terminal/drive.rs). It lets the script drive the UI; releases never enable it.
