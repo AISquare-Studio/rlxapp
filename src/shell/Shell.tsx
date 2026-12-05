@@ -2,22 +2,14 @@ import { useEffect, useState, type KeyboardEvent as ReactKeyboardEvent, type Poi
 import { APP_HOMEPAGE_URL } from "../brand/homepage.ts";
 import { protocolRangeLabel } from "../core/sessions.ts";
 import { RlxMark } from "../brand/RlxMark.tsx";
-import { useRunningAgents } from "../agents/useAgents.ts";
-import { isReadOnly } from "../core/pairing.ts";
-import { openItems, osBadge, pendingUnread } from "../core/pending.ts";
-import { useNow } from "../engine/hooks.ts";
-import type { EngineStatus } from "../engine/types.ts";
-import { MANAGER_ID, agentStatus, wakeLabel, type AgentStatus } from "../state/agents.ts";
 import { useApp } from "../state/context.ts";
 import { screenTitle, type Screen, type ScreenName } from "../state/model.ts";
-import { Avatar } from "../ui/Avatar.tsx";
 import { Icon, type IconName } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
 import { useModalOpen } from "../ui/overlays.ts";
 import { SessionControls } from "../sessions/NewSession.tsx";
 import { useChrome } from "./useChrome.ts";
 import { WindowButtons } from "./WindowChrome.tsx";
-import { MoreMenu, type MenuItem } from "../ui/MoreMenu.tsx";
 
 const DEV_SCREENS = new Set<ScreenName>(["runs", "fleet", "board", "panes"]);
 
@@ -25,19 +17,15 @@ const MIN_SIDEBAR = 200;
 const MAX_SIDEBAR = 380;
 
 /**
- * The window is a 2-way split (owner amendment 4): the left pane (navigation and the agents
- * list) and the centre (the selected item's screen, with its slim navigation line on top).
- * Exactly one vertical divider, between the two; no rail and no right-hand column.
+ * The window is a 2-way split (owner amendment 4): the left pane (navigation) and the centre
+ * (the selected item's screen, with its slim navigation line on top). Exactly one vertical
+ * divider, between the two; no rail and no right-hand column. For now the left pane lists
+ * Developer, the Dashboard and Settings; a TUI-style fleet sidebar replaces it later (the
+ * developer pivot, 2026-12-05).
  */
 export function Shell({ children }: { children: ReactNode }) {
-  const { state, screen, dispatch, platform } = useApp();
+  const { state, screen, dispatch } = useApp();
   const [sidebar, setSidebar] = useState(256);
-
-  // The OS badge (the macOS Dock) follows the unread dot: a dot, never a count.
-  const badge = osBadge(state.pending, state.pendingMarker)?.kind ?? null;
-  useEffect(() => {
-    platform.setOsBadge(badge ? { kind: badge } : null);
-  }, [platform, badge]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -72,7 +60,6 @@ export function Shell({ children }: { children: ReactNode }) {
           <nav className="sidebar" aria-label="Navigation">
             <LeftPane />
           </nav>
-          <AgentPanel />
         </div>
         <div
           className="resizer"
@@ -86,7 +73,7 @@ export function Shell({ children }: { children: ReactNode }) {
           onPointerDown={onResizeStart}
           onKeyDown={onResizeKey}
         />
-        <main className={`main${screen.name === "channel" ? " main--chat" : ""}`} id="main" aria-label={screenTitle(screen)} data-pane="centre">
+        <main className="main" id="main" aria-label={screenTitle(screen)} data-pane="centre">
           {children}
         </main>
       </div>
@@ -132,235 +119,39 @@ function TitleBar() {
   );
 }
 
-function SideLink({
-  active,
-  onClick,
-  children,
-  label,
-  describedBy,
-}: {
-  active: boolean;
-  onClick: () => void;
-  children: ReactNode;
-  label?: string;
-  describedBy?: string;
-}) {
+function SideLink({ active, onClick, children, label }: { active: boolean; onClick: () => void; children: ReactNode; label?: string }) {
   return (
     <li>
-      <button
-        type="button"
-        className={`side-link reveal-host${active ? " is-active" : ""}`}
-        aria-current={active ? "page" : undefined}
-        aria-label={label}
-        aria-describedby={describedBy}
-        onClick={onClick}
-      >
+      <button type="button" className={`side-link reveal-host${active ? " is-active" : ""}`} aria-current={active ? "page" : undefined} aria-label={label} onClick={onClick}>
         {children}
       </button>
     </li>
   );
 }
 
-/** The next wake, short enough to sit beside the name; revealed on hover and keyboard focus. */
-function shortStatus(status: AgentStatus, now: number): string {
-  if (status.kind === "running") return "running now";
-  if (status.next === undefined) return status.label.toLowerCase();
-  return `wakes ${wakeLabel(status.next, now)}`;
-}
-
-/** A dot, never a count (calm): something here is new or waiting. */
-function Dot({ label }: { label: string }) {
-  return <span className="dot-badge dot-badge--inline side-link__end" role="img" aria-label={label} />;
-}
-
-/** The left pane, the same on every screen: where to go, then the agents (Manager first). */
+/** The left pane, the same on every screen: where to go. */
 function LeftPane() {
-  const { screen, navigate, state } = useApp();
-  const running = useRunningAgents();
-  const now = useNow(30_000);
-  const { devMode } = state.settings;
-  const { agents } = state;
-  const here = (id: string) => screen.name === "channel" && screen.id === id;
-  const drafts = state.drafts.length;
-  const pendingOn = state.pendingMarker.enabled;
-  const items: { name: ScreenName; label: string; icon: IconName; screen: Screen; dot?: string; active: boolean }[] = [
+  const { screen, navigate } = useApp();
+  const items: { name: ScreenName; label: string; icon: IconName; screen: Screen; active: boolean }[] = [
+    { name: "runs", label: "Developer", icon: "terminal", screen: { name: "runs" }, active: DEV_SCREENS.has(screen.name) },
     { name: "home", label: "Dashboard", icon: "home", screen: { name: "home" }, active: screen.name === "home" },
-    { name: "agents", label: "Agents", icon: "fleet", screen: { name: "agents" }, active: screen.name === "agents" },
-    {
-      name: "approvals",
-      label: "Approvals",
-      icon: "inbox",
-      screen: { name: "approvals", tab: "drafts" },
-      // With Pending on, its badge counts the drafts too: one count per thing.
-      dot: drafts && !pendingOn ? `${drafts} waiting` : undefined,
-      active: screen.name === "approvals",
-    },
     { name: "settings", label: "Settings", icon: "settings", screen: { name: "settings" }, active: screen.name === "settings" },
-    ...(devMode
-      ? [{ name: "runs" as const, label: "Developer", icon: "terminal" as const, screen: { name: "runs" } as Screen, active: DEV_SCREENS.has(screen.name) }]
-      : []),
   ];
   return (
-    <>
-      <div className="space-header">
-        <strong>{state.settings.ownerName.split(" ")[0] ?? ""}'s space</strong>
-      </div>
-      <ul className="side-list">
-        {items.map((item) => (
-          <SideLinkFor key={item.name} item={item} navigate={navigate} after={item.name === "agents" && pendingOn ? <PendingLink /> : null} />
-        ))}
-      </ul>
-      <div className="sidebar__heading-row">
-        <h2 className="sidebar__title">Agents</h2>
-        <button type="button" className="icon-button icon-button--sm" aria-label="Create an agent with the manager" onClick={() => navigate({ name: "channel", id: MANAGER_ID })}>
-          <Icon name="plus" size={14} />
-        </button>
-      </div>
-      <ul className="side-list" aria-label="Agent channels">
-        <SideLink active={here(MANAGER_ID)} onClick={() => navigate({ name: "channel", id: MANAGER_ID })} label="Manager, setup assistant">
-          <Avatar letter="r" manager />
-          <span className="side-link__row">
-            <span className="side-link__text">Manager</span>
-          </span>
-          <Unread id={MANAGER_ID} />
+    <ul className="side-list">
+      {items.map((item) => (
+        <SideLink key={item.name} active={item.active} onClick={() => navigate(item.screen)} label={item.label}>
+          <Icon name={item.icon} size={16} /> {item.label}
         </SideLink>
-        {agents.map((agent) => {
-          const status = agentStatus(agent, running.has(agent.id), now);
-          return (
-            <SideLink
-              key={agent.id}
-              active={here(agent.id)}
-              onClick={() => navigate({ name: "channel", id: agent.id })}
-              label={`${agent.name}, ${status.label}`}
-              describedBy={`wake-${agent.id}`}
-            >
-              <Avatar letter={agent.avatar} status={status.kind} />
-              <span className="side-link__row">
-                <span className="side-link__text">{agent.name}</span>
-                <span className="muted side-link__sub reveal" id={`wake-${agent.id}`} data-testid={`status-${agent.id}`}>
-                  {shortStatus(status, now)}
-                </span>
-              </span>
-              <Unread id={agent.id} />
-            </SideLink>
-          );
-        })}
-      </ul>
-    </>
+      ))}
+    </ul>
   );
 }
 
-function SideLinkFor({
-  item,
-  navigate,
-  after,
-}: {
-  item: { label: string; icon: IconName; screen: Screen; dot?: string; active: boolean };
-  navigate: (screen: Screen) => void;
-  after: ReactNode;
-}) {
-  return (
-    <>
-      <SideLink active={item.active} onClick={() => navigate(item.screen)} label={item.dot ? `${item.label}, ${item.dot}` : item.label}>
-        <Icon name={item.icon} size={16} /> {item.label}
-        {item.dot ? <Dot label={item.dot} /> : null}
-      </SideLink>
-      {after}
-    </>
-  );
-}
-
-/**
- * "Pending on you" in the navigation: the open count, and a calm dot that means "not glanced at
- * yet" (not "not answered"). Right-click or ⋯ mutes the dot; the list still shows.
- */
-function PendingLink() {
-  const { state, screen, navigate, core, demo } = useApp();
-  const [menu, setMenu] = useState(false);
-  const count = openItems(state.pending).length;
-  const unread = pendingUnread(state.pending, state.pendingMarker);
-  const { muted } = state.pendingMarker;
-  const active = screen.name === "pending";
-  const label = ["Pending on you", count ? `${count} open` : "nothing open", unread ? "new since you looked" : null, muted ? "muted" : null].filter(Boolean).join(", ");
-  const items: MenuItem[] = [
-    { label: muted ? "Unmute" : "Mute", onSelect: () => void core.setPendingMuted(!muted) },
-    ...(demo
-      ? [
-          { label: "A new item arrives (demo)", onSelect: () => demo.addPendingItem() },
-          { label: "Opened on another device (demo)", onSelect: () => demo.openPendingElsewhere() },
-        ]
-      : []),
-  ];
-  return (
-    <li
-      className="side-row reveal-host"
-      data-testid="pending-link"
-      onContextMenu={(event) => {
-        event.preventDefault();
-        setMenu(true);
-      }}
-    >
-      <button type="button" className={`side-link${active ? " is-active" : ""}`} aria-current={active ? "page" : undefined} aria-label={label} onClick={() => navigate({ name: "pending" })}>
-        <Icon name="bell" size={16} /> <span className="side-link__text">Pending on you</span>
-        <span className="side-link__end side-count" data-testid="pending-count" aria-hidden="true">
-          {count || null}
-        </span>
-        {unread ? <span className="dot-badge dot-badge--inline" data-testid="pending-dot" aria-hidden="true" /> : null}
-      </button>
-      <MoreMenu label="More for Pending on you" items={items} open={menu} onOpenChange={setMenu} className={`side-row__menu${menu ? "" : " reveal"}`} />
-    </li>
-  );
-}
-
-function Unread({ id }: { id: string }) {
-  const { state } = useApp();
-  const count = state.unread[id] ?? 0;
-  return count ? <Dot label={`${count} unread`} /> : null;
-}
-
-function AgentPanel() {
-  const { state, engine, navigate } = useApp();
-  const [status, setStatus] = useState<EngineStatus | null>(null);
-  useEffect(() => {
-    let active = true;
-    void engine.status().then((next) => active && setStatus(next));
-    return () => {
-      active = false;
-    };
-  }, [engine]);
-  const ready = status?.kind === "ready";
-  // Until this device is paired, the window is read-only: one quiet line says so, and opens
-  // what's happening (never a banner).
-  const readOnly = isReadOnly(state.pairing);
-  return (
-    <div className="agent-panel" aria-label="Your agent">
-      <div className="agent-panel__avatar" aria-hidden="true">
-        {(state.settings.agentName[0] ?? "N").toUpperCase()}
-      </div>
-      <div className="agent-panel__text">
-        <strong>{state.settings.agentName}</strong>
-        {readOnly ? (
-          <button type="button" className="agent-panel__status muted" data-testid="read-only-status" onClick={() => navigate({ name: "pairing" })}>
-            <span className="dot dot--warn" aria-hidden="true" /> {state.pairing === null ? "Checking this device…" : "Read-only until paired"}
-          </button>
-        ) : (
-          <span className="muted">
-            <span className={`dot ${ready ? "dot--live" : "dot--warn"}`} aria-hidden="true" /> {ready ? `Working for ${state.settings.ownerName}` : "Claude Code not ready"}
-          </span>
-        )}
-      </div>
-      <button type="button" className="icon-button" aria-label="Agent settings" onClick={() => navigate({ name: "settings", section: "agent" })}>
-        <Icon name="gear" />
-      </button>
-    </div>
-  );
-}
-
-/** Mock system notifications, as a loud run fires them. */
+/** Mock system notifications, as a loud widget or a timer fires them. */
 function Notices() {
   const { state, core, navigate } = useApp();
-  // Notifications are this device's choice (Settings › This device).
-  if (!state.notices.length || !state.settings.notifications) return null;
+  if (!state.notices.length) return null;
   return (
     <div className="notices" aria-live="assertive">
       {state.notices.map((n) => (
@@ -376,7 +167,7 @@ function Notices() {
               className="button button--sm button--primary"
               onClick={() => {
                 void core.dismissNotice(n.id);
-                navigate(n.channel ? { name: "channel", id: n.channel } : { name: "home" });
+                navigate({ name: "home" });
               }}
             >
               Open
@@ -424,7 +215,7 @@ function AboutDialog() {
         <p className="muted" data-testid="about-protocols">
           Works with {protocolRangeLabel()}
         </p>
-        <p>Your AI agent, running in the background on rlx and Claude Code.</p>
+        <p>The rlx desktop app for developers: your rlx fleet, its board and runs, and dashboards your agents build.</p>
         <p>
           <a href={APP_HOMEPAGE_URL} target="_blank" rel="noreferrer">
             Homepage

@@ -2,7 +2,7 @@
 # macOS native checks of the built rlx app: window, second launch, app menu, no tray or
 # login item, close, reopen and quit.
 #
-#   scripts/mac-native-check.sh [--no-build] [--install] [--no-probe] [--dry-run] [--skip CHECK]...
+#   scripts/mac-native-check.sh [--no-build] [--install] [--dry-run] [--skip CHECK]...
 #
 # macOS has no WebDriver for WKWebView, so this drives the real app with osascript and
 # captures ONLY the app's own windows with `screencapture -l <windowid>`. It never takes a
@@ -25,11 +25,12 @@
 #      rlx service, not the app;
 #   6. closes the main window: the process stays up with no window on screen. Then reopens it
 #      with `open` (as a Dock click does): the window comes back;
-#   7. quits through the app menu (rlx → Quit rlx) and checks that the process exits;
-#   8. runs the widget isolation probe on a test build (`npm run e2e:build`, then
-#      e2e/native/probe.mjs). Skip it with --no-probe.
+#   7. quits through the app menu (rlx → Quit rlx) and checks that the process exits.
 #
-# Checks: window, second-launch, menu, no-tray, no-login-item, close, reopen, quit, probe.
+# (The widget isolation probe that ran last is kept in deprecated/e2e/native/ with the widget
+# host it measured.)
+#
+# Checks: window, second-launch, menu, no-tray, no-login-item, close, reopen, quit.
 # `--skip CHECK` turns one into a SKIP line, for a build that lacks a behaviour so far. Any
 # FAIL exits non-zero.
 #
@@ -51,14 +52,12 @@ JXA="$ROOT/scripts/lib/mac-windows.js"
 
 build=1
 install=0
-probe=1
 dry_run=0
 skips=" "
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --no-build) build=0 ;;
     --install) install=1 ;;
-    --no-probe) probe=0 ;;
     --dry-run) dry_run=1 ;;
     --skip) skips+="$2 "; shift ;;
     -h|--help) sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -147,7 +146,6 @@ if [[ ${#missing[@]} -gt 0 ]]; then
   echo "(${terminal_app:-pid $responsible_pid}, the app this shell runs under):" >&2
   for line in "${missing[@]}"; do echo "  - grant $line" >&2; done
   echo "Then quit and reopen $terminal_name, and run this again. Nothing was captured." >&2
-  echo "(The widget isolation probe needs none of these: npm run e2e:build && npm run e2e.)" >&2
   exit 3
 fi
 pass permissions "Screen Recording, Accessibility and System Events granted to $terminal_name"
@@ -337,16 +335,6 @@ if ! skipped quit; then
   fi
 fi
 cleanup
-
-# --- 8. The widget isolation probe ----------------------------------------------------
-if [[ $probe -eq 1 ]] && ! skipped probe; then
-  npm run e2e:build
-  if node e2e/native/probe.mjs; then
-    pass probe "e2e/results/isolation-probe-macos.md"
-  else
-    fail probe "see e2e/results/isolation-probe-macos.md"
-  fi
-fi
 
 if [[ $failures -gt 0 ]]; then
   echo "mac-native-check: FAIL ($failures)"

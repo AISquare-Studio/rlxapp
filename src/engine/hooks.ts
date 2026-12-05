@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { WidgetData } from "../core/types.ts";
 import { useApp } from "../state/context.ts";
 import type { WidgetInstance } from "../state/model.ts";
-import type { HostSettings, RunEvent, RunSummary, Seq } from "./types.ts";
+import type { RunEvent, RunSummary, Seq } from "./types.ts";
 
 export { newRunId } from "../core/ids.ts";
 
@@ -83,15 +83,4 @@ export function useWidgetData<T>(widget: WidgetInstance): WidgetDataView<T> {
     lastRefresh: entry?.lastRefresh,
     refresh,
   };
-}
-
-/**
- * The rlx service's settings (start at login, its tray icon), through the core, which reads and
- * writes them with the engine (rlxd's settings API) and follows changes from any client.
- * Nothing is stored in the app.
- */
-export function useHostSettings(): { settings: HostSettings | null; update: (patch: Partial<Omit<HostSettings, "customHtml">>) => Promise<void> } {
-  const { core, state } = useApp();
-  const update = useCallback((patch: Partial<Omit<HostSettings, "customHtml">>) => core.updateServiceSettings(patch), [core]);
-  return { settings: state.service, update };
 }
