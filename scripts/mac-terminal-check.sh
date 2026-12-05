@@ -80,7 +80,7 @@ if ((build)); then
 fi
 [[ -x "$app" ]] || die "no test build at $app (run with --build)"
 
-name="rlxapp-test-$RANDOM$RANDOM"
+readonly SERVER="rlxapp-test-$RANDOM$RANDOM"
 work=$(mktemp -d -t rlxapp-terminal-check)
 notes="$work/notes.txt"
 : >"$notes"
@@ -88,11 +88,16 @@ socket_path=""
 app_pid=""
 
 # The private server only: -L names it, and the throwaway config keeps the user's out.
-T() { env -u TMUX -u TMUX_PANE "$TMUX_BIN" -L "$name" -f /dev/null "$@"; }
+T() { env -u TMUX -u TMUX_PANE "$TMUX_BIN" -L "$SERVER" -f /dev/null "$@"; }
 
+server_pid=""
 cleanup() {
   [[ -n "$app_pid" ]] && kill "$app_pid" 2>/dev/null || true
   T kill-server 2>/dev/null || true
+  # Only ever this run's own server: its command line names its private socket.
+  if [[ -n "$server_pid" ]] && ps -o command= -p "$server_pid" 2>/dev/null | grep -qF -- "-L $SERVER "; then
+    kill "$server_pid" 2>/dev/null || true
+  fi
   [[ -n "$socket_path" && "$(basename "$socket_path")" == rlxapp-test-* ]] && rm -f "$socket_path"
   rm -rf "$work"
 }
@@ -105,7 +110,7 @@ done
 socket_path=$(T display-message -p '#{socket_path}')
 server_pid=$(T display-message -p '#{pid}')
 panes_before=$(T list-panes -a -F '#{pane_id} #{pane_pid} #{pane_dead}' | sort)
-say "private server $name (pid $server_pid): $(wc -l <<<"$panes_before" | tr -d ' ') panes"
+say "private server $SERVER (pid $server_pid): $(wc -l <<<"$panes_before" | tr -d ' ') panes"
 
 env -u TMUX -u TMUX_PANE \
   RLXAPP_STARTUP_PROBE="$work/probe.txt" \
@@ -218,12 +223,11 @@ go go-unfocused
 wait_note views-10-unfocused
 ((measure)) && sample "10, focus out (F12)" views-10-unfocused
 go go-latency
-wait_note shot-dark
-shoot dark
-go go-light
-wait_note shot-light
-shoot light
-go go-end
+for shot in dark dark-dom light light-dom; do
+  wait_note "shot-$shot"
+  shoot "$shot"
+  go "go-after-$shot"
+done
 for _ in $(seq 1 40); do grep -qx done "$notes" && break; sleep 0.25; done
 
 # Quit: the app goes (as Cmd+Q or a crash would end it), the server and every pane stay.
@@ -258,6 +262,7 @@ report() {
   ' "$latency"
   echo
   echo "Quit: the server and its panes untouched, no client left attached."
+  sed -n 's/^diagnose \([a-z-]*\) /The shown view before the \1 shot (sizes, readPixels after an echo, CSP): /p' "$notes"
 }
 echo
 report

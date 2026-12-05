@@ -46,6 +46,31 @@
 
   for (const method of ["setItem", "removeItem", "clear"]) Storage.prototype[method] = () => undefined;
 
+  // What the shown view draws with, for the notes: a blank view in a shot says why here.
+  const violations = [];
+  document.addEventListener("securitypolicyviolation", (e) => violations.push(`${e.violatedDirective} ${e.blockedURI || e.sample || ""}`.trim()));
+  const diagnose = () => {
+    const view = document.querySelector('[data-testid="terminal-view"]:not([hidden])');
+    const box = (el) => (el ? `${Math.round(el.getBoundingClientRect().width)}x${Math.round(el.getBoundingClientRect().height)}` : "none");
+    const screen = view?.querySelector(".xterm-screen");
+    const probe = document.createElement("canvas");
+    return {
+      view: box(view),
+      screen: box(screen),
+      canvases: [...(screen?.querySelectorAll("canvas") ?? [])].map((c) => `${c.className || "canvas"} ${c.width}x${c.height} ${box(c)}`),
+      rows: view?.querySelector(".xterm-rows")?.textContent?.length ?? null,
+      // Inline styles the DOM renderer set: how many took effect (the CSP blocks the attribute).
+      styled: (() => {
+        const els = [...(view?.querySelectorAll(".xterm-rows [style]") ?? [])];
+        return `${els.filter((el) => el.style.length > 0).length}/${els.length}`;
+      })(),
+      webgl2: !!probe.getContext("webgl2"),
+      inked: drive.inked ?? null,
+      adopted: document.adoptedStyleSheets.length,
+      violations: [...new Set(violations)].map((v) => `${v} ×${violations.filter((w) => w === v).length}`),
+    };
+  };
+
   const settings = async (mode) => {
     (await until("Settings", () => byLabel("Settings"))).click();
     (await until(`the ${mode} theme`, () => document.querySelector(`input[name="theme-mode"][value="${mode}"]`))).click();
@@ -134,6 +159,26 @@
       samples.push([t1 - t0, t2 === null ? null : t2 - t0]);
       await sleep(40 + (i % 5) * 10);
     }
+    // Whether WebGL draws: right after a key's echo, read the drawing buffer in the frames that
+    // follow (a frame callback runs after xterm.js drew, before the buffer is shown and cleared).
+    const drawn = [...shownView().querySelectorAll(".xterm-screen canvas")].find((c) => !c.classList.contains("xterm-link-layer"));
+    const gl = drawn?.getContext("webgl2");
+    if (gl) {
+      const px = new Uint8Array(drawn.width * drawn.height * 4);
+      const inked = () => {
+        gl.readPixels(0, 0, drawn.width, drawn.height, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        let n = 0;
+        for (let i = 0; i < px.length; i += 16) if (Math.abs(px[i] - px[0]) + Math.abs(px[i + 1] - px[1]) + Math.abs(px[i + 2] - px[2]) > 48) n += 1;
+        return n;
+      };
+      const echo = new Promise((resolve) => (arrived = resolve));
+      textarea.dispatchEvent(new InputEvent("input", { data: "x", inputType: "insertText", bubbles: true }));
+      await Promise.race([echo, sleep(3000)]);
+      arrived = null;
+      const counts = [];
+      for (let f = 0; f < 8; f += 1) counts.push(await Promise.race([new Promise((resolve) => requestAnimationFrame(() => resolve(inked()))), sleep(250).then(() => "no frame")]));
+      drive.inked = counts;
+    }
     // Ctrl+U erases the typed line, through the app's key handler.
     textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "u", code: "KeyU", ctrlKey: true, bubbles: true, cancelable: true }));
     await invoke("terminal_close", { view: probe });
@@ -145,18 +190,32 @@
     const frames = samples.map((s) => s[1]).filter((t) => t !== null);
     await note(`result latency ${JSON.stringify({ keys: samples.length, echo: stats(samples.map((s) => s[0])), frames: frames.length, frame: frames.length ? stats(frames) : null })}`);
 
-    textarea.blur();
-    await sleep(300);
-    await ready("shot-dark");
-    await goAhead("go-light");
+    // The shots: each theme drawn with WebGL, then again with xterm.js's DOM renderer, its
+    // fallback when WebGL is lost (forced here), so both paths are seen in the app.
+    const shot = async (name) => {
+      shownView().querySelector("textarea")?.blur();
+      await sleep(300);
+      await note(`diagnose ${name} ${JSON.stringify(diagnose())}`);
+      await ready(`shot-${name}`);
+      await goAhead(`go-after-${name}`);
+    };
+    const loseWebgl = async () => {
+      const canvas = [...shownView().querySelectorAll(".xterm-screen canvas")].find((c) => !c.classList.contains("xterm-link-layer"));
+      canvas?.getContext("webgl2")?.getExtension("WEBGL_lose_context")?.loseContext();
+      // xterm.js waits 3 s for the context to come back, then the app drops WebGL.
+      await until("the DOM renderer", () => shownView().querySelector(".xterm-rows"), 10000);
+      await sleep(300);
+    };
+    await shot("dark");
+    await loseWebgl();
+    await shot("dark-dom");
 
     await settings("light");
     rows = await terminals();
     await show(rows[0]);
-    shownView().querySelector("textarea")?.blur();
-    await sleep(300);
-    await ready("shot-light");
-    await goAhead("go-end");
+    await shot("light");
+    await loseWebgl();
+    await shot("light-dom");
     await note("done");
   } catch (error) {
     await note(`error ${error && error.message ? error.message : String(error)}`);

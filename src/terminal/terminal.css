@@ -164,12 +164,6 @@
   background-color: var(--rlx-background);
 }
 
-/* The input xterm.js types through is invisible; its caret would still blink, and the window
-   redraw for it, while the terminal has focus. */
-.term-view .xterm .xterm-helper-textarea {
-  caret-color: transparent;
-}
-
 .term-view__note {
   position: absolute;
   inset: auto var(--rlx-space-3) var(--rlx-space-3) var(--rlx-space-3);

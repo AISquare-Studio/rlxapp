@@ -36,6 +36,8 @@ const ESC = "\x1b";
 const dim = (s: string) => `${ESC}[2m${s}${ESC}[22m`;
 const bold = (s: string) => `${ESC}[1m${s}${ESC}[22m`;
 const fg = (n: number, s: string) => `${ESC}[38;5;${n}m${s}${ESC}[39m`;
+/** 24-bit colours, as agents draw their diffs. */
+const rgb = (fore: string, back: string, s: string) => `${ESC}[38;2;${fore}m${ESC}[48;2;${back}m${s}${ESC}[0m`;
 
 /** A made-up agent screen for the preview: colours, box drawing, wide characters, a prompt. */
 function previewScreen(label: string, cols: number): string {
@@ -55,8 +57,8 @@ function previewScreen(label: string, cols: number): string {
     `${fg(114, "●")} The retry races the session cookie. ${fg(81, "漢字")} and emoji 🙂 keep their width.`,
     "",
     `${fg(214, "●")} Update(${bold("src/login.ts")})`,
-    `  ${dim("⎿")}  ${fg(114, "+ await session.ready();")}`,
-    `     ${fg(203, "- setTimeout(retry, 10);")}`,
+    `  ${dim("⎿")}  ${rgb("190;255;200", "20;60;34", "+ await session.ready();")}`,
+    `     ${rgb("255;190;190", "80;24;30", "- setTimeout(retry, 10);")}`,
     "",
     `${dim(`╭${line}╮`)}`,
     `${dim("│")} > ${" ".repeat(cols - 5)}${dim("│")}`,

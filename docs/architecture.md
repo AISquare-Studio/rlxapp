@@ -395,7 +395,7 @@ These are turned into one escape sequence that rebuilds the screen, the scroll r
 - ⌘ shortcuts stay the app's, as in any macOS terminal.
 - Queries a program sends to its terminal (device attributes, cursor reports, colours) are answered by tmux. xterm.js's own answers are dropped, or the agent would read them as typing.
 
-**Look.** Colours come from the theme tokens (xtermTheme.ts): background, foreground, cursor, selection, and the 16 ANSI colours from the status and accent tokens. The main window's CSP (`style-src 'self'`) blocks the `<style>` elements xterm.js adds, so cspStyles.ts mirrors them into constructed stylesheets. CSSOM isn't governed by CSP, so the CSP stays as it is.
+**Look.** Colours come from the theme tokens (xtermTheme.ts): background, foreground, cursor, selection, and the 16 ANSI colours from the status and accent tokens. The main window's CSP (`style-src 'self'`) blocks the `<style>` elements xterm.js adds and the `style` attributes its DOM renderer sets (24-bit colours), so cspStyles.ts applies both through CSSOM: `<style>`s become constructed stylesheets, and a blocked attribute becomes the element's `style.cssText`. CSSOM isn't governed by CSP, so the CSP stays as it is. WebGL draws the shown view; xterm.js's DOM renderer draws when WebGL is unavailable or lost, and scripts/mac-terminal-check.sh shoots both.
 
 **Windows.** The tmux backend reports "Terminals need tmux, which is unavailable on Windows."; its tests are skipped there, and it compiles. On Windows, terminals come with rlxd's ConPTY host.
 
