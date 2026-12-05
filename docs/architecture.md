@@ -748,6 +748,7 @@ These are turned into one escape sequence that rebuilds the screen, the scroll r
    - Tests on a private server check that the server, every pane and every pane's process survive a closed view, a clean exit and SIGKILL of a process holding views, and that no client is left.
    - scripts/mac-terminal-check.sh checks the same on the real app.
 3. *An agent's window is never sized for the app's view.* `ignore-size` clients don't count in window sizing. The view instead fits its font (7 to 13 px) to the pane's columns and rows.
+   - A pane too big for the box even at 7 px scrolls inside the box. It is never cut, and the page never overflows.
    - The only resize is the user's: the view's ⋯ menu → **Fit the agent's window to this view** sends `resize-window -x -y`. That sets the window's `window-size` to `manual`, as rlx's TUI does when it forwards its own size.
    - The next resize from rlx's TUI or a terminal sizes the window again.
 4. *One allowlist, tested*, as in rule 1.
