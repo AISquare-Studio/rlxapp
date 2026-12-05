@@ -30,7 +30,7 @@ env:
 # THE LAYOUT
 #   app     one job per OS (macOS, Windows, Linux). Each job runs:
 #             - web lint, typecheck and tests;
-#             - Rust fmt, clippy and tests, for the product and for the e2e test build;
+#             - Rust fmt, clippy and tests;
 #             - an unsigned `tauri build` of that OS's installers;
 #             - a smoke test of the built binary (under xvfb on Linux): it must paint
 #               its first frame and stay up for 5 s after it;
@@ -38,9 +38,8 @@ env:
 #               working set and PSS); on macOS, scripts/measure-budgets.sh
 #               (phys_footprint, plus installer size and cold start);
 #             - an upload of the installers as run artifacts;
-#             - native e2e on the e2e test build: the widget isolation probe on every OS,
-#               and tauri-driver screen checks on Windows and Linux. Screenshots and probe
-#               results upload as e2e-screenshots-<os>;
+#             - native e2e on the test build: tauri-driver screen checks on Windows and
+#               Linux. Screenshots upload as e2e-screenshots-<os>;
 #             - last, the installer size gate: it fails the job if a .dmg, .msi,
 #               setup .exe, .deb or .rpm is over 25,000,000 bytes (the AppImage is
 #               report-only). It runs after the upload and the budget measurement,
@@ -146,28 +145,9 @@ jobs:
         working-directory: src-tauri
         run: cargo test --locked
 
-      # The test build (cargo feature e2e: the widget isolation probe and its canary) is
-      # linted and tested too. Releases never enable it.
-      - name: Clippy and test (Rust, e2e test build)
-        if: hashFiles('src-tauri/Cargo.toml') != ''
-        working-directory: src-tauri
-        run: |
-          cargo clippy --locked --all-targets --features e2e -- -D warnings
-          cargo test --locked --features e2e
-
       - name: Build installers (unsigned)
         if: hashFiles('src-tauri/Cargo.toml') != ''
         run: npm run tauri build -- --bundles ${{ matrix.bundles }}
-
-      # Network.framework's per-webview proxy symbols are macOS 14+, so build.rs weak-links it
-      # (src-tauri/src/widget_host/proxy.rs). A strong link would stop the app launching on
-      # macOS 11-13, so fail if anything makes it one.
-      - name: Network.framework stays weak-linked
-        if: runner.os == 'macOS' && hashFiles('src-tauri/Cargo.toml') != ''
-        run: |
-          kinds=$(otool -l "${{ matrix.binary }}" | awk '/^ *cmd LC_/ { cmd = $2 } / name .*\/Network\.framework\// { print cmd }' | sort -u)
-          echo "Network.framework load commands: ${kinds:-none}"
-          test "$kinds" = "LC_LOAD_WEAK_DYLIB"
 
       - name: Smoke test (xvfb)
         if: runner.os == 'Linux' && hashFiles('src-tauri/Cargo.toml') != ''
@@ -211,12 +191,12 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      # Native end-to-end tests (e2e/native/, `npm run e2e`) on the test build (cargo feature
-      # e2e): the widget isolation probe on every OS, then the tauri-driver screen checks on
-      # Windows and Linux. macOS has no WebDriver for WKWebView; its window, menu, close,
-      # reopen and quit checks run locally (scripts/mac-native-check.sh).
+      # Native end-to-end tests (e2e/native/, `npm run e2e`) on the test build (debug, with the
+      # e2e config overlay): the tauri-driver screen checks on Windows and Linux. macOS has no
+      # WebDriver for WKWebView; its window, menu, close, reopen and quit checks run locally
+      # (scripts/mac-native-check.sh).
       - name: Build the e2e test build
-        if: hashFiles('src-tauri/Cargo.toml') != ''
+        if: runner.os != 'macOS' && hashFiles('src-tauri/Cargo.toml') != ''
         run: npm run e2e:build
 
       - name: Install tauri-driver
@@ -244,44 +224,12 @@ jobs:
           "TAURI_NATIVE_DRIVER=$driver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "### WebView2 $version, msedgedriver $((& $driver --version) -join ' ')" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
-      # The probe measures DNS (src-tauri/src/e2e/dns.rs): its own zone resolves through its
-      # DNS listener, so a widget's hostname looked up outside the deny-all proxy is seen, and
-      # main's names are the positive control. Windows' NRPT can only name port 53.
-      - name: Route the probe's DNS zone to its listener (macOS)
-        if: runner.os == 'macOS' && hashFiles('src-tauri/Cargo.toml') != ''
-        run: |
-          sudo mkdir -p /etc/resolver
-          printf 'nameserver 127.0.0.1\nport 53535\n' | sudo tee /etc/resolver/rlx-probe-dns.test
-          sudo killall -HUP mDNSResponder || true
-          scutil --dns | grep -B1 -A4 'rlx-probe-dns.test' || true
-          echo "RLXAPP_E2E_DNS_PORT=53535" >> "$GITHUB_ENV"
-
-      - name: Route the probe's DNS zone to its listener (Windows)
-        if: runner.os == 'Windows' && hashFiles('src-tauri/Cargo.toml') != ''
-        shell: pwsh
-        run: |
-          Add-DnsClientNrptRule -Namespace ".rlx-probe-dns.test" -NameServers "127.0.0.1"
-          Get-DnsClientNrptRule | Format-Table -AutoSize Namespace, NameServers
-          Clear-DnsClientCache
-          "RLXAPP_E2E_DNS_PORT=53" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-
-      # RLX_PROBE_STRICT=1 makes every gate check fail the run, whatever the agent-made widgets
-      # switch says, so the widgets webview's network isolation (its deny-all proxy,
-      # src-tauri/src/widget_host/proxy.rs) must hold on every OS: each side's preconnect to
-      # every target must reach only the proxy (or, on Windows, nothing at all, by a netstat
-      # witness), and no widget name may be looked up. On macOS the local-network residual
-      # (this Mac, and link-local IPv4) is recorded as info, and the dns-prefetch lookups are
-      # the known reason macOS isn't eligible: a gate that doesn't fail the run on its own.
       - name: Native e2e (xvfb)
         if: runner.os == 'Linux' && hashFiles('src-tauri/Cargo.toml') != ''
-        env:
-          RLX_PROBE_STRICT: "1"
         run: xvfb-run --auto-servernum npm run e2e
 
       - name: Native e2e
-        if: runner.os != 'Linux' && hashFiles('src-tauri/Cargo.toml') != ''
-        env:
-          RLX_PROBE_STRICT: "1"
+        if: runner.os == 'Windows' && hashFiles('src-tauri/Cargo.toml') != ''
         run: npm run e2e
 
       # The window chrome on macOS: one window-only capture of the release app (traffic lights
@@ -299,23 +247,13 @@ jobs:
             echo "### macOS window-only capture: not taken (exit $code; 3 = the runner refused screencapture -l)" >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      # With frames.js's WebRTC removal skipped: records what WebView2's network setup alone
-      # does with WebRTC (its UDP gets past the proxy, so frames.js is the barrier), and still
-      # gates every other channel strictly (src-tauri/src/widget_host/proxy.rs).
-      - name: Native e2e, WebRTC kept (Windows)
-        if: runner.os == 'Windows' && hashFiles('src-tauri/Cargo.toml') != ''
-        env:
-          RLX_PROBE_STRICT: "1"
-        run: node e2e/native/probe.mjs --rtc-kept
-
-      - name: Upload e2e screenshots and probe results
+      - name: Upload e2e screenshots
         if: always() && hashFiles('src-tauri/Cargo.toml') != ''
         uses: actions/upload-artifact@v7
         with:
           name: e2e-screenshots-${{ matrix.slug }}
           path: |
             e2e/screenshots/
-            e2e/results/
           if-no-files-found: warn
           retention-days: 14
 

@@ -1,22 +1,16 @@
 //! rlxapp core: the Tauri process that hosts the web UI.
+//!
+//! The general-user app's widget host (agent-made HTML widgets in a child webview) and its
+//! isolation probe are kept in deprecated/src-tauri/ (the developer pivot, 2026-12-05).
 
-#[cfg(feature = "e2e")]
-mod e2e;
-
-// The e2e feature carries the canary command and a registry bypass for the probe's fixtures.
-// Test builds are debug builds (`npm run e2e:build`); a release never carries it.
-#[cfg(all(feature = "e2e", not(debug_assertions)))]
-compile_error!("the e2e feature is for debug test builds only (npm run e2e:build)");
 pub mod chrome;
 pub mod engine_home;
 mod probe;
 pub mod session;
-pub mod widget_host;
 
 use probe::Probe;
 use serde::Serialize;
-use tauri::http::{Request, Response};
-use tauri::{AppHandle, Emitter, Manager, Runtime, UriSchemeContext, WindowEvent};
+use tauri::{AppHandle, Manager, Runtime, WindowEvent};
 
 /// The user-facing app name. Must equal `productName` in tauri.conf.json (checked by a test);
 /// the crate and repository keep the name `rlxapp`.
@@ -32,8 +26,9 @@ pub struct AppInfo {
     pub version: &'static str,
     pub os: &'static str,
     pub arch: &'static str,
-    /// Launched under the startup probe (scripts/measure-budgets.sh): the UI then opens on Home
-    /// without saving settings, so the budgets are measured on Home, not onboarding.
+    /// Launched under the startup probe (scripts/measure-budgets.sh). The UI no longer reads it:
+    /// every launch opens on Developer, so the budgets are measured there. (The preview's fake
+    /// host still writes its settings blob at launch, as any launch does.)
     pub measuring: bool,
 }
 
@@ -66,35 +61,6 @@ fn report_first_paint(
         .map_err(|error| error.to_string())
 }
 
-/// Serves the widget scheme (src/widget_host/). Test builds add the isolation probe's routes.
-fn widget_scheme<R: Runtime>(
-    ctx: UriSchemeContext<'_, R>,
-    request: Request<Vec<u8>>,
-) -> Response<Vec<u8>> {
-    let app = ctx.app_handle();
-    let registry = app.state::<widget_host::Registry>();
-    #[cfg(feature = "e2e")]
-    let probe = app.try_state::<e2e::Probe>();
-    #[cfg(feature = "e2e")]
-    let extras = probe
-        .as_ref()
-        .map(|probe| probe.inner() as &dyn widget_host::HostExtras);
-    #[cfg(not(feature = "e2e"))]
-    let extras = None;
-    let (response, action) = widget_host::respond(&registry, extras, ctx.webview_label(), &request);
-    if let Some(action) = action {
-        #[cfg(feature = "e2e")]
-        if let Some(probe) = &probe {
-            probe.record_action(&action);
-        }
-        let main = tauri::EventTarget::webview("main");
-        if let Err(error) = app.emit_to(main, widget_host::ACTION_EVENT, &action) {
-            eprintln!("widget action not delivered: {error}");
-        }
-    }
-    response
-}
-
 /// Brings the main window back: from a second launch (single instance), the Dock, or the rlx
 /// service tray's "Open rlx app" (which launches the app, so it arrives as a second launch).
 fn show_main<R: Runtime>(app: &AppHandle<R>) {
@@ -124,15 +90,9 @@ pub fn run() {
             show_main(app);
         }))
         .manage(Probe::from_env())
-        .manage(widget_host::Registry::default())
-        .manage(widget_host::state::HostState::default())
-        .register_uri_scheme_protocol(widget_host::SCHEME, widget_scheme)
-        // The main window, with this OS's chrome (src/chrome.rs); test builds then start the
-        // isolation probe (src/e2e/).
+        // The main window, with this OS's chrome (src/chrome.rs).
         .setup(|app| {
             chrome::build_main(app)?;
-            #[cfg(feature = "e2e")]
-            e2e::setup(app)?;
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -142,36 +102,8 @@ pub fn run() {
                 api.prevent_close();
                 hide_main(window);
             }
-        });
-
-    #[cfg(not(feature = "e2e"))]
-    let builder = builder.invoke_handler(tauri::generate_handler![
-        app_info,
-        report_first_paint,
-        widget_host::commands::widgets_policy,
-        widget_host::commands::widgets_show,
-        widget_host::commands::widgets_hide,
-        widget_host::commands::widgets_mount,
-        widget_host::commands::widgets_push,
-        widget_host::commands::widgets_register
-    ]);
-
-    // Test builds: the isolation probe's state, canary command and page-load hook (src/e2e/).
-    #[cfg(feature = "e2e")]
-    let builder = builder
-        .manage(e2e::Probe::from_env())
-        .invoke_handler(tauri::generate_handler![
-            app_info,
-            report_first_paint,
-            widget_host::commands::widgets_policy,
-            widget_host::commands::widgets_show,
-            widget_host::commands::widgets_hide,
-            widget_host::commands::widgets_mount,
-            widget_host::commands::widgets_push,
-            widget_host::commands::widgets_register,
-            e2e::e2e_canary
-        ])
-        .on_page_load(e2e::page_loaded);
+        })
+        .invoke_handler(tauri::generate_handler![app_info, report_first_paint]);
 
     let app = builder
         .build(tauri::generate_context!())
@@ -228,9 +160,9 @@ mod tests {
     }
 
     #[test]
-    fn capability_grants_the_main_webview_only_core_the_dock_dot_and_the_app_commands() {
+    fn capability_grants_the_main_webview_only_core_the_window_controls_and_the_app_commands() {
         let capability = json(include_str!("../capabilities/default.json"));
-        // A webview, never a window: a window grant would leak to child webviews (widgets).
+        // A webview, never a window: a window grant would leak to any child webview.
         assert_eq!(capability["webviews"], serde_json::json!(["main"]));
         assert!(
             capability.get("windows").is_none(),
@@ -244,16 +176,8 @@ mod tests {
                 "core:window:allow-toggle-maximize",
                 "core:window:allow-close",
                 "core:window:allow-start-dragging",
-                // "Pending on you": the Dock badge, a dot label only (never setBadgeCount).
-                "core:window:allow-set-badge-label",
                 "allow-app-info",
-                "allow-report-first-paint",
-                "allow-widgets-policy",
-                "allow-widgets-show",
-                "allow-widgets-hide",
-                "allow-widgets-mount",
-                "allow-widgets-push",
-                "allow-widgets-register"
+                "allow-report-first-paint"
             ])
         );
     }
@@ -310,7 +234,7 @@ mod tests {
         );
     }
 
-    /// Every Rust source of the product build (src/, minus the test-only e2e module).
+    /// Every Rust source of the product build (src/).
     fn product_sources() -> Vec<(String, String)> {
         let mut out = Vec::new();
         let mut dirs = vec![std::path::PathBuf::from(concat!(
@@ -321,9 +245,7 @@ mod tests {
             for entry in std::fs::read_dir(&dir).expect("src dir").flatten() {
                 let path = entry.path();
                 if path.is_dir() {
-                    if path.file_name().is_some_and(|n| n != "e2e") {
-                        dirs.push(path);
-                    }
+                    dirs.push(path);
                 } else if path.extension().is_some_and(|e| e == "rs") {
                     let text = std::fs::read_to_string(&path).expect("readable");
                     out.push((path.display().to_string(), text));

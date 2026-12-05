@@ -1,19 +1,13 @@
 /**
- * "Ask <Agent> to make a widget": the agent describes a widget (a spec), the core validates it
+ * "Ask an agent to make a widget": the agent describes a widget (a spec), the core validates it
  * and dry-runs one refresh, and the owner sees a calm preview, then Add, Edit or Discard. Edit
- * has the simple fields (title, layout, how often, source, quiet or notify); Developer mode adds
- * the spec's JSON. A Custom HTML alternative shows only while Custom HTML widgets are on and
- * available on this device, labelled as such.
+ * has the simple fields (title, layout, how often, source, quiet or notify), and the spec's JSON
+ * behind a fold. (The general-user flow's "Using account" notice and Custom HTML offer are in
+ * deprecated/src/widgets/AskWidgetFlow.tsx.)
  */
-import { useEffect, useMemo, useRef, useState } from "react";
-import { AccountNotice } from "../accounts/AccountNotice.tsx";
-import { useRoute } from "../accounts/useRoute.ts";
-import { canRun } from "../core/accounts.ts";
+import { useEffect, useMemo, useState } from "react";
 import { connectorLabel } from "../core/connectors.ts";
-import { sandboxReach } from "../core/customHtml.ts";
-import { jobConnectors, specJob } from "../core/widgets.ts";
-import type { WidgetProposal, WidgetSource } from "../core/types.ts";
-import { AUTO_ACCOUNT, type AccountChoice } from "../engine/types.ts";
+import type { WidgetSource } from "../core/types.ts";
 import {
   LAYOUT_KINDS,
   LAYOUT_LABELS,
@@ -28,18 +22,10 @@ import {
 import { useApp } from "../state/context.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
-import { CustomHtmlPreview } from "./AgentWidget.tsx";
 import { DeclarativeBody } from "./declarative/DeclarativeWidget.tsx";
 import { inferLayout } from "./declarative/infer.ts";
 
 let addCounter = 0;
-let previewCounter = 0;
-
-/** A fresh id for a Custom HTML preview: the widget host registers each id and version once. */
-function newPreviewId(): string {
-  previewCounter += 1;
-  return `preview-${Date.now().toString(36)}-${previewCounter}`;
-}
 
 function everyLabel(min: number): string {
   if (min === 1440) return "Once a day";
@@ -68,39 +54,22 @@ function ErrorList({ errors }: { errors: SpecError[] }) {
   );
 }
 
-/** The preview card: the widget as it will look on Home, with a one-line description. */
-/** Whether a spec's refreshes can run now, on the account it will use: its "Using account" route. */
-function useSpecRoute(spec: WidgetSpec | null) {
-  const job = spec ? specJob(spec) : null;
-  const r = useRoute(jobConnectors(job), job?.account ?? AUTO_ACCOUNT);
-  return { r, held: !!job && !job.fromAgent && !canRun(r) };
-}
-
-function PreviewCard({ spec, sample, html, previewId, agentName }: { spec: WidgetSpec; sample: unknown; html?: string; previewId?: string; agentName: string }) {
-  const { state } = useApp();
-  const { r, held } = useSpecRoute(spec);
-  const source = spec.source.kind === "connector" ? connectorLabel(spec.source.connector) : `${agentName}'s agent output`;
+/** The preview card: the widget as it will look on the Dashboard, with a one-line description. */
+function PreviewCard({ spec, sample }: { spec: WidgetSpec; sample: unknown }) {
+  const source = spec.source.kind === "connector" ? connectorLabel(spec.source.connector) : "an agent's output";
   return (
     <section className="decl-preview" aria-label={`Preview: ${spec.title}`} data-testid="widget-preview">
       <header className="decl-preview__head">
         <h3 className="widget__title">{spec.title}</h3>
-        {html ? <span className="mode-chip">Custom HTML</span> : null}
       </header>
       <div className="decl-preview__body">
-        {held ? (
-          <AccountNotice r={r} subject={spec.title} />
-        ) : html && previewId ? (
-          <CustomHtmlPreview id={previewId} title={spec.title} html={html} sample={sample} />
-        ) : (
-          <DeclarativeBody spec={spec} data={sample} />
-        )}
+        <DeclarativeBody spec={spec} data={sample} />
       </div>
       <p className="muted decl-preview__line reveal-host" tabIndex={0}>
-        {html ? `Agent-written HTML, in a sandbox: ${sandboxReach(state.widgetPolicy?.residual).short}` : `Drawn by rlx from ${source}`}
+        {`Drawn by rlx from ${source}`}
         <span className="reveal">
           {" · "}
-          {everyLabel(spec.refresh.everyMin).toLowerCase()} · {spec.mode === "loud" ? "notifies you when something changes" : "quiet"}
-          {html ? "" : " · no Claude usage per refresh"}
+          {everyLabel(spec.refresh.everyMin).toLowerCase()} · {spec.mode === "loud" ? "notifies you when something changes" : "quiet"} · no Claude usage per refresh
         </span>
       </p>
     </section>
@@ -118,9 +87,7 @@ function EditForm({
   sources: WidgetSource[];
   onChange: (next: WidgetSpec) => void;
 }) {
-  const { state } = useApp();
   const [note, setNote] = useState<string | null>(null);
-  const agentName = state.agents.find((a) => spec.source.kind === "agent" && a.id === spec.source.agentId)?.name;
   const source = spec.source;
   const tools = source.kind === "connector" ? (sources.find((s) => s.connector === source.connector)?.tools ?? []) : [];
 
@@ -197,7 +164,7 @@ function EditForm({
       ) : (
         <p className="field decl-edit__wide">
           <span>Source</span>
-          <span className="muted">The output of {agentName ?? "an agent"}'s latest run</span>
+          <span className="muted">The output of an agent's latest run</span>
         </p>
       )}
       <fieldset className="field-group decl-edit__wide">
@@ -221,13 +188,11 @@ function EditForm({
           {note}
         </p>
       ) : null}
-      {state.settings.devMode ? (
-        <details className="fold decl-edit__wide" data-testid="spec-json">
-          <summary>JSON (Developer mode)</summary>
-          {/* Keyed on the spec, so a change from the fields above starts it afresh. */}
-          <JsonEditor key={JSON.stringify(spec)} spec={spec} onApply={onChange} />
-        </details>
-      ) : null}
+      <details className="fold decl-edit__wide" data-testid="spec-json">
+        <summary>JSON</summary>
+        {/* Keyed on the spec, so a change from the fields above starts it afresh. */}
+        <JsonEditor key={JSON.stringify(spec)} spec={spec} onApply={onChange} />
+      </details>
     </div>
   );
 }
@@ -261,46 +226,17 @@ function JsonEditor({ spec, onApply }: { spec: WidgetSpec; onApply: (next: Widge
 
 type Phase = "ask" | "building" | "preview" | "edit" | "failed";
 
-/**
- * "Ask <Agent> to make a widget", on the account it was asked from (the Ask widget's "Using
- * account"): describe, preview, then Add, Edit or Discard.
- */
-export function AskWidgetFlow({ account, onClose, onAdded }: { account: AccountChoice; onClose: () => void; onAdded: (title: string) => void }) {
-  const { core, state } = useApp();
-  const agent = state.settings.agentName;
-  // Describing a widget mounts no connectors: only the account it was asked from matters.
-  const r = useRoute([], account);
-  const held = !canRun(r);
+/** "Ask an agent to make a widget": describe, preview, then Add, Edit or Discard. */
+export function AskWidgetFlow({ onClose, onAdded }: { onClose: () => void; onAdded: (title: string) => void }) {
+  const { core } = useApp();
   const [request, setRequest] = useState("A widget with my open pull requests");
   const [phase, setPhase] = useState<Phase>("ask");
-  const [proposal, setProposal] = useState<WidgetProposal | null>(null);
   const [spec, setSpec] = useState<WidgetSpec | null>(null);
   const [draft, setDraft] = useState<WidgetSpec | null>(null);
   const [sample, setSample] = useState<unknown>(null);
-  const [useHtml, setUseHtml] = useState(false);
-  const [previewId, setPreviewId] = useState<string | undefined>(undefined);
   const [errors, setErrors] = useState<SpecError[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [sources, setSources] = useState<WidgetSource[]>([]);
-
-  // A preview whose account wasn't ready ran nothing; once it is (Connect in its notice), it runs.
-  const { held: specHeld } = useSpecRoute(phase === "preview" ? spec : null);
-  const wasHeld = useRef(false);
-  useEffect(() => {
-    const was = wasHeld.current;
-    wasHeld.current = specHeld;
-    if (!was || specHeld || !spec) return;
-    let active = true;
-    core
-      .previewWidget(spec)
-      .then((data) => {
-        if (active) setSample(data);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [core, spec, specHeld]);
 
   useEffect(() => {
     let active = true;
@@ -317,13 +253,10 @@ export function AskWidgetFlow({ account, onClose, onAdded }: { account: AccountC
     setPhase("building");
     setErrors(null);
     core
-      .proposeWidget(request, account)
+      .proposeWidget(request)
       .then((next) => {
-        setProposal(next);
         setSpec(next.spec);
         setSample(next.sample);
-        setUseHtml(false);
-        setPreviewId(next.html ? newPreviewId() : undefined);
         setPhase("preview");
       })
       .catch((error: unknown) => {
@@ -360,12 +293,10 @@ export function AskWidgetFlow({ account, onClose, onAdded }: { account: AccountC
   const add = () => {
     if (!spec) return;
     addCounter += 1;
-    const id = `w-${useHtml ? "html" : "decl"}-${Date.now().toString(36)}-${addCounter}`;
-    // A Custom HTML widget keeps its spec: its data, interval, mode and account come from it.
-    const widget = useHtml && proposal?.html ? { id, type: "agent" as const, title: spec.title, html: proposal.html, spec } : { id, type: "declarative" as const, spec };
+    const id = `w-decl-${Date.now().toString(36)}-${addCounter}`;
     setBusy(true);
     core
-      .addWidget(widget)
+      .addWidget({ id, type: "declarative", spec })
       .then(() => onAdded(spec.title))
       .catch((error: unknown) => {
         setErrors(errorsOf(error));
@@ -374,7 +305,6 @@ export function AskWidgetFlow({ account, onClose, onAdded }: { account: AccountC
   };
 
   const discard = () => {
-    setProposal(null);
     setSpec(null);
     setDraft(null);
     setErrors(null);
@@ -388,22 +318,19 @@ export function AskWidgetFlow({ account, onClose, onAdded }: { account: AccountC
         <button type="button" className="button" onClick={discard}>
           Discard
         </button>
-        {useHtml ? null : (
-          <button
-            type="button"
-            className="button"
-            onClick={() => {
-              setDraft(spec);
-              setErrors(null);
-              setPhase("edit");
-            }}
-          >
-            Edit
-          </button>
-        )}
-        {/* One primary action: while the preview waits on its account, that's the notice's. */}
-        <button type="button" className={`button${specHeld ? "" : " button--primary"}`} disabled={busy} onClick={add}>
-          Add to Home
+        <button
+          type="button"
+          className="button"
+          onClick={() => {
+            setDraft(spec);
+            setErrors(null);
+            setPhase("edit");
+          }}
+        >
+          Edit
+        </button>
+        <button type="button" className="button button--primary" disabled={busy} onClick={add}>
+          Add to Dashboard
         </button>
       </>
     );
@@ -428,32 +355,17 @@ export function AskWidgetFlow({ account, onClose, onAdded }: { account: AccountC
     );
   } else {
     footer = (
-      <button type="button" className="button button--primary" disabled={phase === "building" || !request.trim() || held} onClick={build}>
-        {phase === "building" ? `${agent} is describing it…` : phase === "failed" ? "Try again" : "Make it"}
+      <button type="button" className="button button--primary" disabled={phase === "building" || !request.trim()} onClick={build}>
+        {phase === "building" ? "The agent is describing it…" : phase === "failed" ? "Try again" : "Make it"}
       </button>
     );
   }
 
   return (
-    <Modal title={`Ask ${agent} to make a widget`} onClose={onClose} footer={footer}>
+    <Modal title="Ask an agent to make a widget" onClose={onClose} footer={footer}>
       {phase === "preview" && spec ? (
         <div className="decl-flow">
-          {proposal?.html ? (
-            <fieldset className="field-group">
-              <legend className="visually-hidden">Widget kind</legend>
-              <div className="segmented">
-                <label className={`segmented__option${useHtml ? "" : " is-active"}`}>
-                  <input type="radio" name="widget-kind" checked={!useHtml} onChange={() => setUseHtml(false)} />
-                  Drawn by rlx
-                </label>
-                <label className={`segmented__option${useHtml ? " is-active" : ""}`}>
-                  <input type="radio" name="widget-kind" checked={useHtml} onChange={() => setUseHtml(true)} />
-                  Custom HTML
-                </label>
-              </div>
-            </fieldset>
-          ) : null}
-          <PreviewCard spec={spec} sample={sample} html={useHtml ? proposal?.html : undefined} previewId={previewId} agentName={agent} />
+          <PreviewCard spec={spec} sample={sample} />
           {errors ? <ErrorList errors={errors} /> : null}
         </div>
       ) : phase === "edit" && draft ? (
@@ -461,22 +373,21 @@ export function AskWidgetFlow({ account, onClose, onAdded }: { account: AccountC
           <EditForm spec={draft} sample={sample} sources={sources} onChange={setDraft} />
           {draftCheck && !draftCheck.ok ? <ErrorList errors={draftCheck.errors} /> : null}
           {errors ? <ErrorList errors={errors} /> : null}
-          <PreviewCard spec={draftCheck?.ok ? draftCheck.spec : (spec ?? draft)} sample={sample} agentName={agent} />
+          <PreviewCard spec={draftCheck?.ok ? draftCheck.spec : (spec ?? draft)} sample={sample} />
         </div>
       ) : (
         <div className="decl-flow">
-          {held ? <AccountNotice r={r} subject="the new widget" /> : null}
           <label className="field">
             <span>What should it show?</span>
             <textarea rows={3} value={request} onChange={(e) => setRequest(e.target.value)} disabled={phase === "building"} />
           </label>
           <p className="muted decl-flow__hint">
-            <Icon name="sparkle" size={14} /> {agent} describes it; rlx draws it. No code runs.
+            <Icon name="sparkle" size={14} /> An agent describes it; rlx draws it. No code runs.
           </p>
           {phase === "failed" ? (
             <div role="alert" className="decl-failed">
-              <p>{agent} couldn't make that widget. Try asking another way.</p>
-              {state.settings.devMode && errors ? <ErrorList errors={errors} /> : null}
+              <p>The agent couldn't make that widget. Try asking another way.</p>
+              {errors ? <ErrorList errors={errors} /> : null}
             </div>
           ) : null}
           {phase === "building" ? (

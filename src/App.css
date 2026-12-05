@@ -54,10 +54,6 @@ a {
   color: var(--rlx-error);
 }
 
-.warning-text {
-  color: var(--rlx-warning);
-}
-
 .visually-hidden {
   position: absolute;
   width: 1px;
@@ -152,42 +148,6 @@ a {
   gap: var(--rlx-space-1);
 }
 
-.titlebar__inbox {
-  position: relative;
-}
-
-.badge-count {
-  position: absolute;
-  top: 2px;
-  right: 0;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 var(--rlx-space-1);
-  border-radius: var(--rlx-radius-pill);
-  background: var(--rlx-primary);
-  color: var(--rlx-on-primary);
-  font-size: var(--rlx-text-sm);
-  font-weight: 700;
-  line-height: 18px;
-  text-align: center;
-}
-
-/* A dot says "something new" without another number to read; one count per thing. */
-.dot-badge {
-  position: absolute;
-  top: var(--rlx-space-1);
-  right: var(--rlx-space-1);
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--rlx-primary);
-}
-
-.dot-badge--inline {
-  position: static;
-  flex: none;
-}
-
 /* Selection is a faint accent tint and border, never a saturated fill. */
 
 .sidebar,
@@ -212,20 +172,6 @@ a {
   padding: var(--rlx-space-2) var(--rlx-space-2) var(--rlx-space-3);
 }
 
-.sidebar__title {
-  margin: var(--rlx-space-3) var(--rlx-space-2) var(--rlx-space-1);
-  font-size: var(--rlx-text-sm);
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--rlx-muted);
-}
-
-.sidebar__note {
-  padding: 0 var(--rlx-space-2);
-  font-size: var(--rlx-text-sm);
-}
-
 .side-list {
   list-style: none;
   margin: 0;
@@ -233,14 +179,6 @@ a {
   display: flex;
   flex-direction: column;
   gap: var(--rlx-space-1);
-}
-
-.side-item {
-  display: flex;
-  align-items: center;
-  gap: var(--rlx-space-2);
-  min-height: var(--rlx-row);
-  padding: 0 var(--rlx-space-2);
 }
 
 .side-link {
@@ -266,13 +204,6 @@ a {
   font-weight: 600;
 }
 
-.side-link__text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .resizer {
   width: 6px;
   margin: 0 calc(-1 * var(--rlx-space-2));
@@ -296,43 +227,6 @@ a {
   -webkit-user-select: text;
 }
 
-.agent-panel {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: var(--rlx-space-2);
-  padding: var(--rlx-space-2);
-  background: var(--rlx-panel);
-  border: var(--rlx-border-width) solid var(--rlx-border-color);
-  border-radius: var(--rlx-radius-md);
-}
-
-.agent-panel__avatar {
-  width: 36px;
-  height: 36px;
-  flex: none;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
-  background: var(--rlx-primary);
-  color: var(--rlx-on-primary);
-  font-weight: 700;
-}
-
-.agent-panel__text {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  font-size: var(--rlx-text-sm);
-}
-
-.agent-panel__text .muted {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .dot {
   display: inline-block;
   width: 8px;
@@ -340,29 +234,6 @@ a {
   flex: none;
   border-radius: 50%;
   background: var(--rlx-muted);
-}
-
-.dot--live,
-.dot--running {
-  background: var(--rlx-success);
-}
-
-.dot--warn,
-.dot--needs-you {
-  background: var(--rlx-warning);
-}
-
-.dot--failed {
-  background: var(--rlx-error);
-}
-
-.dot--queued {
-  background: transparent;
-  border: var(--rlx-border-width) solid var(--rlx-border-strong);
-}
-
-.dot--done {
-  background: var(--rlx-primary);
 }
 
 /* ---- controls -------------------------------------------------------------------------- */
@@ -436,10 +307,6 @@ a {
   color: var(--rlx-on-primary);
 }
 
-.button--quiet {
-  background: transparent;
-}
-
 .button--sm {
   min-height: 26px;
   padding: 0 var(--rlx-space-2);
@@ -509,21 +376,18 @@ input[type="color"] {
   padding: 0;
 }
 
-.field-group > legend,
-.send-mode > legend {
+.field-group > legend {
   font-weight: 600;
   margin-bottom: var(--rlx-space-2);
   padding: 0;
 }
 
-.inline-form,
 .composer {
   display: flex;
   gap: var(--rlx-space-2);
   margin: var(--rlx-space-3) 0;
 }
 
-.inline-form input,
 .composer input {
   flex: 1;
   min-width: 0;
@@ -577,16 +441,6 @@ input[type="color"] {
   font-weight: 600;
 }
 
-/* Auto stays visibly different: a warning dot, not a loud fill. */
-.segmented__option--risk.is-active::after {
-  content: "";
-  width: 6px;
-  height: 6px;
-  margin-left: var(--rlx-space-1);
-  border-radius: 50%;
-  background: var(--rlx-warning);
-}
-
 /* An accent swatch shows the colour itself, passed in as --swatch. */
 .swatch {
   width: 12px;
@@ -628,43 +482,6 @@ input[type="color"] {
   cursor: default;
 }
 
-.switch__track {
-  width: 40px;
-  height: 22px;
-  flex: none;
-  border-radius: var(--rlx-radius-pill);
-  background: var(--rlx-panel);
-  border: var(--rlx-border-width) solid var(--rlx-border-color);
-  position: relative;
-  transition: background var(--rlx-motion);
-}
-
-.switch__track::after {
-  content: "";
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: var(--rlx-muted);
-  transition: transform var(--rlx-motion);
-}
-
-.switch input:checked + .switch__track {
-  background: var(--rlx-primary);
-}
-
-.switch input:checked + .switch__track::after {
-  transform: translateX(18px);
-  background: var(--rlx-on-primary);
-}
-
-.switch input:focus-visible + .switch__track {
-  outline: var(--rlx-focus-width) solid var(--rlx-focus-color);
-  outline-offset: 2px;
-}
-
 .badge {
   display: inline-block;
   padding: 0 var(--rlx-space-2);
@@ -673,10 +490,6 @@ input[type="color"] {
   color: var(--rlx-muted);
   font-size: var(--rlx-text-sm);
   font-weight: 600;
-}
-
-.badge--sent {
-  color: var(--rlx-accent);
 }
 
 .empty {
@@ -770,161 +583,6 @@ input[type="color"] {
   min-height: 0;
 }
 
-.feed__summary {
-  margin: 0 0 var(--rlx-space-2);
-}
-
-.feed__list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--rlx-space-1);
-}
-
-/* Items sit on the widget itself, grouped by spacing: no card inside the card. */
-.feed__item {
-  padding: var(--rlx-space-2);
-  margin: 0 calc(-1 * var(--rlx-space-2));
-  border-radius: var(--rlx-radius-sm);
-}
-
-.feed__item:hover,
-.feed__item:focus-within {
-  background: var(--rlx-hover-bg);
-}
-
-.feed__item--needs-you .feed__title::before {
-  content: "";
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-right: var(--rlx-space-2);
-  border-radius: 50%;
-  background: var(--rlx-warning);
-  vertical-align: middle;
-}
-
-.feed__title {
-  font-weight: 600;
-}
-
-/* One line per item, its title; the rest shows on hover or keyboard focus (as Gmail's mail),
-   and the line unwraps then. */
-.feed__line {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.reveal-host:hover > .feed__line,
-.reveal-host:focus-within > .feed__line {
-  white-space: normal;
-}
-
-.feed__more p {
-  margin: var(--rlx-space-1) 0 0;
-  font-size: var(--rlx-text-sm);
-}
-
-.feed__more .button {
-  margin-top: var(--rlx-space-2);
-}
-
-.feed__why {
-  color: var(--rlx-foreground);
-}
-
-.feed__why strong {
-  color: inherit;
-}
-
-/* Gmail, calm: five one-line sections (header, count, a line), each folding open in place. */
-.gmail {
-  display: flex;
-  flex-direction: column;
-  gap: var(--rlx-space-1);
-}
-
-.gmail__fold > summary {
-  display: flex;
-  align-items: baseline;
-  gap: var(--rlx-space-2);
-  min-width: 0;
-  padding: var(--rlx-space-1) 0;
-  cursor: pointer;
-}
-
-.gmail__fold > summary h4 {
-  flex: none;
-  margin: 0;
-  font-size: var(--rlx-text-sm);
-}
-
-.gmail__count {
-  flex: none;
-  font-size: var(--rlx-text-sm);
-  color: var(--rlx-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.gmail__line {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--rlx-text-sm);
-}
-
-.gmail__items {
-  display: flex;
-  flex-direction: column;
-  gap: var(--rlx-space-1);
-  padding: var(--rlx-space-1) 0 var(--rlx-space-2) var(--rlx-space-4);
-}
-
-.mail__line {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.mail__more p {
-  margin: var(--rlx-space-1) 0 var(--rlx-space-2);
-  font-size: var(--rlx-text-sm);
-}
-
-/* Shown on hover or keyboard focus of its item, taking space only then. */
-.reveal-block {
-  display: none;
-}
-
-.reveal-host:hover > .reveal-block,
-.reveal-host:focus-within > .reveal-block {
-  display: block;
-}
-
-@media (hover: none) {
-  .reveal-block {
-    display: block;
-  }
-}
-
-/* Mail sits on the widget itself, like feed items: no card inside the card. */
-.mail {
-  padding: var(--rlx-space-2);
-  margin: 0 calc(-1 * var(--rlx-space-2)) var(--rlx-space-1);
-  border-radius: var(--rlx-radius-sm);
-}
-
-.mail:hover,
-.mail:focus-within {
-  background: var(--rlx-hover-bg);
-}
-
 .chips {
   list-style: none;
   margin: 0;
@@ -932,42 +590,6 @@ input[type="color"] {
   display: flex;
   flex-direction: column;
   gap: var(--rlx-space-1);
-}
-
-.chip {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--rlx-space-2);
-  padding: var(--rlx-space-1) 0;
-  border-radius: var(--rlx-radius-sm);
-  font-size: var(--rlx-text-sm);
-}
-
-.chip__remove {
-  border: 0;
-  background: transparent;
-  color: var(--rlx-muted);
-  cursor: pointer;
-  display: grid;
-  place-items: center;
-}
-
-.meetings {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--rlx-space-2);
-}
-
-.meetings__time {
-  display: inline-block;
-  min-width: 44px;
-  font-variant-numeric: tabular-nums;
-  font-weight: 600;
-  color: var(--rlx-accent);
 }
 
 .clock {
@@ -1030,33 +652,6 @@ input[type="color"] {
   color: var(--rlx-muted);
 }
 
-/* Focus inside a sandboxed frame matches neither :focus nor :focus-within, so the wrapper
-   shows the ring from the iframe's own focus and blur events. */
-.agent-frame-wrap {
-  border-radius: var(--rlx-radius-sm);
-}
-
-.agent-frame-wrap.is-focused {
-  outline: var(--rlx-focus-width) solid var(--rlx-focus-color);
-  outline-offset: 2px;
-}
-
-.agent-frame {
-  width: 100%;
-  height: 170px;
-  border: 0;
-  background: transparent;
-}
-
-/* The frame's scheme matches its document's (see withColorScheme), so its canvas stays clear. */
-.agent-frame[data-scheme="dark"] {
-  color-scheme: dark;
-}
-
-.agent-frame[data-scheme="light"] {
-  color-scheme: light;
-}
-
 .ask-card {
   display: flex;
   flex-direction: column;
@@ -1093,13 +688,6 @@ input[type="color"] {
 
 .catalog__item:hover {
   border-color: var(--rlx-border-strong);
-}
-
-.preview__frame {
-  padding: var(--rlx-space-3);
-  border: var(--rlx-border-width) solid var(--rlx-border-color);
-  border-radius: var(--rlx-radius-md);
-  background: var(--rlx-panel);
 }
 
 .progress {
@@ -1270,57 +858,11 @@ input[type="color"] {
   background: var(--rlx-selection-bg);
 }
 
-.tab__count {
-  margin-left: var(--rlx-space-1);
-  padding: 0 var(--rlx-space-2);
-  border-radius: var(--rlx-radius-pill);
-  background: var(--rlx-panel);
-  font-size: var(--rlx-text-sm);
-}
-
-.card-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--rlx-space-3);
-}
-
 .card {
   padding: var(--rlx-space-4);
   background: var(--rlx-surface);
   border: var(--rlx-border-width) solid var(--rlx-border-color);
   border-radius: var(--rlx-radius-md);
-}
-
-.card--inactive {
-  opacity: 0.7;
-}
-
-.card__head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--rlx-space-2);
-}
-
-.draft__subject {
-  margin-top: var(--rlx-space-2);
-  font-weight: 600;
-}
-
-.draft__context {
-  margin: var(--rlx-space-1) 0;
-  font-size: var(--rlx-text-sm);
-}
-
-.draft__body {
-  margin-top: var(--rlx-space-2);
-}
-
-.draft__body p {
-  margin: 0 0 var(--rlx-space-2);
 }
 
 .sign-off {
@@ -1329,25 +871,6 @@ input[type="color"] {
 
 .sign-off a {
   color: var(--rlx-accent);
-}
-
-.facts {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: var(--rlx-space-1) var(--rlx-space-3);
-  margin: var(--rlx-space-3) 0 0;
-}
-
-.facts > div {
-  display: contents;
-}
-
-.facts dt {
-  color: var(--rlx-muted);
-}
-
-.facts dd {
-  margin: 0;
 }
 
 .table {
@@ -1424,60 +947,8 @@ input[type="color"] {
   font-weight: 600;
 }
 
-.steps .is-current {
-  color: var(--rlx-foreground);
-}
-
 .steps .is-done {
   color: var(--rlx-accent);
-}
-
-.onboarding__card {
-  width: min(560px, 100%);
-  padding: var(--rlx-space-6);
-  background: var(--rlx-surface);
-  border: var(--rlx-border-width) solid var(--rlx-border-color);
-  border-radius: var(--rlx-radius-lg);
-}
-
-.onboarding__card h1 {
-  margin-top: 0;
-}
-
-.onboarding__mark {
-  display: block;
-  width: 84px;
-  height: auto;
-  color: var(--rlx-mark);
-}
-
-.sign-off-preview {
-  display: flex;
-  flex-direction: column;
-  gap: var(--rlx-space-1);
-  padding: var(--rlx-space-3);
-  border-radius: var(--rlx-radius-sm);
-  background: var(--rlx-panel);
-}
-
-.status-card {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--rlx-space-1);
-  margin-top: var(--rlx-space-3);
-  padding: var(--rlx-space-3);
-  border: var(--rlx-border-width) solid var(--rlx-border-color);
-  border-radius: var(--rlx-radius-md);
-  background: var(--rlx-panel);
-}
-
-.status-card p {
-  margin: 0 0 var(--rlx-space-2);
-}
-
-.status-card--signed-in {
-  border-color: var(--rlx-border-strong);
 }
 
 /* ---- settings -------------------------------------------------------------------------- */
@@ -1488,29 +959,6 @@ input[type="color"] {
 .settings__section h2 {
   margin: 0 0 var(--rlx-space-1);
   font-size: var(--rlx-text-lg);
-}
-
-/* A section heading with its (preview-only) ⋯ beside it; the menu button has no bottom margin. */
-.settings__section-head {
-  display: flex;
-  align-items: center;
-  gap: var(--rlx-space-2);
-}
-
-/* The ⋯ sits just after a short heading near the left, so its menu opens left-aligned, not off-screen. */
-.settings__demo-menu .more-menu__list {
-  right: auto;
-  left: 0;
-}
-
-.send-mode {
-  border: 0;
-  margin: var(--rlx-space-3) 0;
-  padding: 0;
-}
-
-.send-mode p {
-  margin: var(--rlx-space-2) 0 0;
 }
 
 .theme-grid {
@@ -1571,18 +1019,6 @@ input[type="color"] {
 
 .swatch-accent {
   background: var(--rlx-accent);
-}
-
-.risk {
-  padding: var(--rlx-space-3) var(--rlx-space-4);
-  border: var(--rlx-border-width) solid var(--rlx-border-strong);
-  background: var(--rlx-panel);
-  border-radius: var(--rlx-radius-sm);
-}
-
-.risk ul {
-  margin: var(--rlx-space-2) 0 0;
-  padding-left: var(--rlx-space-4);
 }
 
 /* ---- overlays -------------------------------------------------------------------------- */
@@ -1708,64 +1144,6 @@ input[type="color"] {
 }
 
 /* ---- chat layout: channel list, conversation, member/detail panel ------------------------ */
-.space-header {
-  display: flex;
-  align-items: center;
-  min-height: 40px;
-  margin: 0 calc(-1 * var(--rlx-space-2)) var(--rlx-space-2);
-  padding: 0 var(--rlx-space-3) var(--rlx-space-2);
-  border-bottom: var(--rlx-border-width) solid var(--rlx-border-color);
-}
-
-.sidebar__heading-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding-right: var(--rlx-space-1);
-}
-
-.side-list--nested {
-  margin: var(--rlx-space-1) 0 var(--rlx-space-1) var(--rlx-space-6);
-}
-
-.side-link__stack {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  line-height: 1.25;
-  padding: var(--rlx-space-1) 0;
-}
-
-/* A name, and beside it (on hover or keyboard focus) when the agent wakes next. */
-.side-link__row {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: baseline;
-  gap: var(--rlx-space-2);
-}
-
-.side-link__row .side-link__text {
-  flex: 1;
-}
-
-.side-link__row .side-link__sub {
-  flex: none;
-}
-
-.side-link__sub {
-  font-size: var(--rlx-text-sm);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 400;
-}
-
-.side-link__end {
-  position: static;
-  margin-left: auto;
-}
 
 .avatar {
   position: relative;
@@ -1850,7 +1228,6 @@ input[type="color"] {
 .agent-state--paused,
 .agent-state--exited,
 .state--queued,
-.mode-chip--silent,
 .turn-chip {
   color: var(--rlx-muted);
 }
@@ -1876,32 +1253,8 @@ input[type="color"] {
   background: var(--rlx-error);
 }
 
-.mode-chip--loud,
-.turn-chip--model {
-  color: var(--rlx-foreground);
-}
-
 .turn-chip {
   font-weight: 600;
-}
-
-.demo-tag {
-  margin-left: var(--rlx-space-1);
-  padding: 0 var(--rlx-space-1);
-  background: var(--rlx-chip-bg);
-  border-radius: var(--rlx-radius-xs);
-  font-size: var(--rlx-text-sm);
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  opacity: 0.85;
-}
-
-.main--chat {
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
 }
 
 .channel {
@@ -1922,14 +1275,6 @@ input[type="color"] {
   flex-direction: column;
 }
 
-.messages__empty {
-  margin: auto 0 var(--rlx-space-4);
-}
-
-.messages__end {
-  height: 1px;
-}
-
 .message {
   display: flex;
   gap: var(--rlx-space-3);
@@ -1942,130 +1287,7 @@ input[type="color"] {
   background: var(--rlx-hover-bg);
 }
 
-.message--grouped {
-  margin-top: 0;
-}
-
-.message__gutter {
-  width: 32px;
-  flex: none;
-}
-
-.message__body {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--rlx-space-2);
-}
-
-.message__meta {
-  display: flex;
-  align-items: baseline;
-  gap: var(--rlx-space-2);
-}
-
-.message__meta time {
-  font-size: var(--rlx-text-sm);
-}
-
-.message__text {
-  margin: 0;
-  white-space: pre-wrap;
-}
-
-.bot-tag {
-  padding: 0 var(--rlx-space-1);
-  border-radius: var(--rlx-radius-xs);
-  background: var(--rlx-chip-bg);
-  color: var(--rlx-muted);
-  font-size: var(--rlx-text-sm);
-  font-weight: 600;
-  align-self: center;
-}
-
-.message--system {
-  align-items: center;
-  gap: var(--rlx-space-2);
-  margin-top: var(--rlx-space-2);
-  color: var(--rlx-muted);
-  font-size: var(--rlx-text-sm);
-}
-
-.channel > .quick-replies {
-  padding: 0 var(--rlx-space-4);
-}
-
-.channel__composer {
-  flex: none;
-  margin: var(--rlx-space-2) var(--rlx-space-4) var(--rlx-space-4);
-}
-
-.quick-replies {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--rlx-space-2);
-}
-
 /* ---- rich message cards ------------------------------------------------------------------ */
-.card-msg {
-  max-width: 640px;
-  display: flex;
-  flex-direction: column;
-  gap: var(--rlx-space-3);
-  padding: var(--rlx-space-4);
-  background: var(--rlx-surface);
-  border: var(--rlx-border-width) solid var(--rlx-border-color);
-  border-radius: var(--rlx-radius-md);
-}
-
-.card-msg p {
-  margin: 0;
-}
-
-.card-msg__head {
-  display: flex;
-  align-items: center;
-  gap: var(--rlx-space-2);
-  flex-wrap: wrap;
-}
-
-.card-msg__hint {
-  font-size: var(--rlx-text-sm);
-}
-
-/* Why a draft's rule can't send it any more: one quiet line under its buttons. */
-.draft__held-over {
-  margin: var(--rlx-space-2) 0 0;
-}
-
-.card-msg.is-sent,
-.card-msg.is-done {
-  background: transparent;
-}
-
-.badge--warning::before {
-  content: "";
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-right: var(--rlx-space-1);
-  border-radius: 50%;
-  background: var(--rlx-warning);
-  vertical-align: middle;
-}
-
-.draft__subject {
-  font-weight: 600;
-}
-
-.draft__body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--rlx-space-1);
-  user-select: text;
-  -webkit-user-select: text;
-}
 
 .sources {
   display: flex;
@@ -2088,74 +1310,6 @@ input[type="color"] {
   color: var(--rlx-foreground);
 }
 
-.source__connector {
-  padding: 0 var(--rlx-space-1);
-  border: var(--rlx-border-width) solid var(--rlx-border-color);
-  border-radius: var(--rlx-radius-xs);
-  color: var(--rlx-muted);
-  font-size: var(--rlx-text-sm);
-}
-
-.priority {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: var(--rlx-space-3);
-  max-width: none;
-}
-
-.priority__section h4 {
-  margin: 0 0 var(--rlx-space-2);
-  font-size: var(--rlx-text-sm);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.priority__list {
-  margin: 0;
-  padding-left: var(--rlx-space-4);
-  display: flex;
-  flex-direction: column;
-  gap: var(--rlx-space-2);
-}
-
-.priority__text {
-  font-weight: 600;
-}
-
-/*
- * A hover-and-focus tip: secondary text that takes no space until asked for, so lists stay
- * tight. Its host is focusable, so keyboard users get it too.
- */
-.priority__list > li {
-  position: relative;
-}
-
-.priority__why.tip {
-  position: absolute;
-  left: 0;
-  top: 100%;
-  z-index: 5;
-  max-width: 280px;
-  padding: var(--rlx-space-2) var(--rlx-space-3);
-  background: var(--rlx-surface);
-  border: var(--rlx-border-width) solid var(--rlx-border-color);
-  border-radius: var(--rlx-radius-sm);
-  box-shadow: var(--rlx-shadow-overlay);
-  color: var(--rlx-foreground);
-  font-size: var(--rlx-text-sm);
-  visibility: hidden;
-}
-
-/* Shown on hover and keyboard focus (also of a link inside); Escape hides it until you leave. */
-.reveal-host:hover > .priority__meta > .tip,
-.reveal-host:focus-within > .priority__meta > .tip {
-  visibility: visible;
-}
-
-.reveal-host[data-dismissed] > .priority__meta > .tip {
-  visibility: hidden;
-}
-
 .checklist ul {
   list-style: none;
   margin: 0;
@@ -2165,177 +1319,7 @@ input[type="color"] {
   gap: var(--rlx-space-1);
 }
 
-.connector-chips {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--rlx-space-2);
-}
-
-.connector-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--rlx-space-1);
-  padding: var(--rlx-space-1) var(--rlx-space-1) var(--rlx-space-1) var(--rlx-space-2);
-  border: var(--rlx-border-width) solid var(--rlx-border-color);
-  border-radius: var(--rlx-radius-pill);
-  background: var(--rlx-surface);
-  font-size: var(--rlx-text-sm);
-}
-
-.connector-chips--static .connector-chip {
-  padding-right: var(--rlx-space-2);
-}
-
-.chip__remove {
-  width: 20px;
-  height: 20px;
-  display: grid;
-  place-items: center;
-  border: 0;
-  border-radius: 50%;
-  background: transparent;
-  color: var(--rlx-muted);
-  cursor: pointer;
-}
-
-.chip__remove:hover {
-  background: var(--rlx-panel);
-  color: var(--rlx-foreground);
-}
-
-.agent-editor {
-  display: flex;
-  flex-direction: column;
-  gap: var(--rlx-space-3);
-}
-
-.inline-fields {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--rlx-space-2);
-}
-
-.composer--compact input {
-  min-width: 0;
-}
-
-.needs-context--compact {
-  margin: 0 var(--rlx-space-1) var(--rlx-space-2);
-  padding: var(--rlx-space-2);
-  font-size: var(--rlx-text-sm);
-}
-
 /* ---- Agents section ---------------------------------------------------------------------- */
-.agent-rows {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--rlx-space-2);
-}
-
-.agent-row {
-  display: grid;
-  grid-template-columns: 1fr auto auto;
-  gap: var(--rlx-space-2) var(--rlx-space-4);
-  align-items: center;
-  padding: var(--rlx-space-4);
-  background: var(--rlx-surface);
-  border: var(--rlx-border-width) solid var(--rlx-border-color);
-  border-radius: var(--rlx-radius-md);
-}
-
-.agent-row:hover {
-  border-color: var(--rlx-border-strong);
-}
-
-.agent-row__details {
-  grid-column: 1 / -1;
-}
-
-.agent-row__next {
-  font-size: var(--rlx-text-sm);
-}
-
-.agent-row__who {
-  display: flex;
-  align-items: center;
-  gap: var(--rlx-space-3);
-  border: 0;
-  background: transparent;
-  text-align: left;
-  cursor: pointer;
-  padding: 0;
-}
-
-.agent-row__who > span:last-child {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.agent-row__purpose {
-  font-size: var(--rlx-text-sm);
-}
-
-.agent-row__facts {
-  display: flex;
-  flex-direction: column;
-  gap: var(--rlx-space-1);
-  font-size: var(--rlx-text-sm);
-  min-width: 0;
-}
-
-.agent-actions {
-  flex-wrap: nowrap;
-}
-
-.empty-hint {
-  margin-top: var(--rlx-space-4);
-  padding: var(--rlx-space-3);
-  border: var(--rlx-border-width) solid var(--rlx-border-color);
-  border-radius: var(--rlx-radius-md);
-}
-
-.agent-details {
-  display: flex;
-  flex-direction: column;
-  gap: var(--rlx-space-3);
-  padding: var(--rlx-space-2);
-}
-
-.agent-details__head {
-  display: flex;
-  align-items: center;
-  gap: var(--rlx-space-3);
-}
-
-.agent-details__head > div {
-  display: flex;
-  flex-direction: column;
-  gap: var(--rlx-space-1);
-}
-
-.agent-details .facts {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: var(--rlx-space-2) var(--rlx-space-3);
-  margin: 0;
-  font-size: var(--rlx-text-sm);
-}
-
-.agent-details .agent-actions {
-  flex-wrap: wrap;
-}
-
-.last-run .turn-chip {
-  margin-left: var(--rlx-space-1);
-}
 
 /* ---- Home: the Start of day section ------------------------------------------------------- */
 .briefing {
@@ -2345,15 +1329,6 @@ input[type="color"] {
   margin-bottom: var(--rlx-space-6);
 }
 
-.briefing--empty {
-  flex-direction: row;
-  align-items: center;
-  justify-content: space-between;
-  padding: var(--rlx-space-4);
-  border: var(--rlx-border-width) solid var(--rlx-border-color);
-  border-radius: var(--rlx-radius-md);
-}
-
 .briefing h2 {
   margin: 0;
   font-size: var(--rlx-text-lg);
@@ -2361,14 +1336,6 @@ input[type="color"] {
 
 .briefing p {
   margin: var(--rlx-space-1) 0 0;
-}
-
-.briefing__head {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: var(--rlx-space-3);
-  flex-wrap: wrap;
 }
 
 /* ---- mock system notifications ------------------------------------------------------------ */
@@ -2418,10 +1385,6 @@ input[type="color"] {
   font-size: var(--rlx-text-sm);
 }
 
-.agent-editor .check {
-  margin-right: var(--rlx-space-4);
-}
-
 /* ---- calm: hidden secondary text, folds, the ⋯ menu --------------------------------------- */
 /* Secondary text appears on hover AND keyboard focus, so it stays reachable. */
 .reveal {
@@ -2451,14 +1414,6 @@ input[type="color"] {
 
 .fold[open] > summary {
   margin-bottom: var(--rlx-space-2);
-}
-
-.agent-row .fold .facts {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: var(--rlx-space-2) var(--rlx-space-4);
-  margin: 0;
-  font-size: var(--rlx-text-sm);
 }
 
 .more-menu {
@@ -2501,19 +1456,6 @@ input[type="color"] {
   cursor: default;
 }
 
-.priority__meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--rlx-space-1) var(--rlx-space-3);
-  margin-top: var(--rlx-space-1);
-  font-size: var(--rlx-text-sm);
-}
-
-.priority__list > li {
-  border-radius: var(--rlx-radius-xs);
-}
-
 .widget__meta-row {
   display: flex;
   align-items: center;
@@ -2522,22 +1464,6 @@ input[type="color"] {
 }
 
 .empty-quiet {
-  margin: 0;
-}
-
-/* The widgets webview is laid over this slot (native, when agent-made widgets are on). */
-.agent-host-slot {
-  min-height: 160px;
-  border-radius: var(--rlx-radius-sm);
-}
-
-.agent-widget-off {
-  display: flex;
-  flex-direction: column;
-  gap: var(--rlx-space-2);
-}
-
-.agent-widget-off p {
   margin: 0;
 }
 
@@ -2569,17 +1495,6 @@ input[type="color"] {
     opacity: 1;
     transform: none;
   }
-}
-
-/* Beside the name only while asked for (hover or keyboard focus), so names keep their width. */
-.side-link__row .side-link__sub.reveal {
-  display: none;
-}
-
-.side-link:hover .side-link__row .side-link__sub.reveal,
-.side-link:focus-visible .side-link__row .side-link__sub.reveal {
-  display: inline;
-  opacity: 1;
 }
 
 /* ---- 2-way split: the centre's slim navigation line ------------------------------------- */
@@ -2660,34 +1575,6 @@ input[type="color"] {
   align-items: center;
   gap: var(--rlx-space-2);
   margin-left: auto;
-}
-
-.channel__top {
-  flex: none;
-  padding: var(--rlx-space-6) var(--rlx-space-8) 0;
-}
-
-.channel__top .center-nav {
-  margin-bottom: var(--rlx-space-2);
-}
-
-.channel__about {
-  margin-bottom: var(--rlx-space-2);
-}
-
-.channel__about[open] {
-  padding-bottom: var(--rlx-space-2);
-}
-
-.needs-you-fold {
-  margin-bottom: var(--rlx-space-6);
-}
-
-.needs-you-fold__body {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--rlx-space-3);
 }
 
 .run-meta {
@@ -2993,347 +1880,8 @@ input[type="color"] {
 }
 
 /* ---- Pending on you ------------------------------------------------------------------------ */
-/* The navigation entry: the open count (muted), the unread dot, and ⋯ (revealed). */
-.side-row {
-  display: flex;
-  align-items: center;
-  gap: var(--rlx-space-1);
-}
-
-.side-row > .side-link {
-  flex: 1;
-  min-width: 0;
-}
-
-.side-row__menu {
-  flex: none;
-}
-
-/* The entry's menu stays inside the left pane, clear of its edge: narrower, and its items wrap. */
-.side-row__menu .more-menu__list {
-  min-width: 0;
-  width: max-content;
-  max-width: 200px;
-}
-
-.side-row__menu .more-menu__item {
-  white-space: normal;
-}
-
-.side-count {
-  color: var(--rlx-muted);
-  font-size: var(--rlx-text-sm);
-  font-variant-numeric: tabular-nums;
-}
-
-.needs-you-line {
-  margin: 0 0 var(--rlx-space-4);
-}
-
-.pending__section {
-  margin-bottom: var(--rlx-space-6);
-}
-
-.pending__lead {
-  margin: 0 0 var(--rlx-space-3);
-  font-size: var(--rlx-text-sm);
-}
-
-.pending-card {
-  display: flex;
-  flex-direction: column;
-  gap: var(--rlx-space-2);
-  max-width: 720px;
-}
-
-.pending-card__head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--rlx-space-2);
-}
-
-.pending-card__end {
-  margin-left: auto;
-  display: flex;
-  align-items: center;
-  gap: var(--rlx-space-2);
-}
-
-.pending-card__meta {
-  font-size: var(--rlx-text-sm);
-}
-
-.pending-card__text,
-.pending-card__assumed,
-.pending-card__note {
-  margin: 0;
-}
-
-.pending-card__note {
-  font-size: var(--rlx-text-sm);
-}
-
-/* rlxd won't take this device's answer (the same code on one host): the way, said once. */
-.pending-card__self-confirm {
-  margin: 0;
-  max-width: 60ch;
-  font-size: var(--rlx-text-sm);
-  overflow-wrap: anywhere;
-}
-
-/* What an approval would send: a quiet inset, no border of its own. */
-.pending-card__draft {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--rlx-space-1);
-  padding: var(--rlx-space-3);
-  border-radius: var(--rlx-radius-sm);
-  background: var(--rlx-background);
-}
-
-.pending-card__body {
-  margin: 0;
-  white-space: pre-wrap;
-}
-
-/* Folded to three lines until "Show all". */
-.pending-card__body--folded {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  overflow: hidden;
-}
-
-.pending-card__cancel {
-  margin-top: 0;
-}
-
-.pending-card__args {
-  margin: 0;
-  font-family: var(--rlx-font-mono);
-  font-size: var(--rlx-text-sm);
-  white-space: pre-wrap;
-}
-
-.pending-answers {
-  display: flex;
-  flex-direction: column;
-  gap: var(--rlx-space-1);
-}
-
-.pending-answers__choices {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--rlx-space-2);
-}
-
-/* A suggested answer's description, shown beside the answers on hover and focus. */
-.pending-answers__hint {
-  align-self: center;
-  font-size: var(--rlx-text-sm);
-}
-
-.pending-answers .composer {
-  margin: 0;
-}
-
-.pending__answered {
-  margin-bottom: var(--rlx-space-6);
-}
-
-.answered-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--rlx-space-3);
-  max-width: 720px;
-}
-
-.answered-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 0 var(--rlx-space-3);
-  font-size: var(--rlx-text-sm);
-}
-
-.answered-row__title {
-  font-weight: 600;
-}
-
-.answered-row__answer {
-  grid-column: 1;
-}
-
-.answered-row__delivery {
-  grid-column: 1;
-}
-
-.answered-row__when {
-  grid-column: 2;
-  grid-row: 1;
-}
 
 /* ---- "Using account" (task #23): the picker, and why a run waits ------------------------- */
-.account-picker {
-  display: flex;
-  flex-direction: column;
-  gap: var(--rlx-space-1);
-  margin: 0 0 var(--rlx-space-4);
-  padding: 0;
-  border: 0;
-}
-
-.account-picker > legend {
-  margin-bottom: var(--rlx-space-2);
-  padding: 0;
-  font-weight: 600;
-}
-
-.account-option {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  min-height: var(--rlx-row);
-  padding: var(--rlx-space-1) var(--rlx-space-2);
-  border: var(--rlx-border-width) solid transparent;
-  border-radius: var(--rlx-radius-sm);
-  font-size: var(--rlx-text-sm);
-}
-
-.account-option__line {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--rlx-space-2);
-}
-
-label.account-option,
-.account-option__line > label {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  justify-content: flex-start;
-  gap: var(--rlx-space-2);
-  cursor: pointer;
-}
-
-/* Connect: a quiet text action in the brand blue, so a status line keeps its width. */
-.account-option__connect {
-  flex: none;
-  padding: var(--rlx-space-1);
-  border: 0;
-  border-radius: var(--rlx-radius-xs);
-  background: transparent;
-  color: var(--rlx-primary);
-  font-size: var(--rlx-text-sm);
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.account-option__connect:hover:not(:disabled) {
-  background: var(--rlx-hover-bg);
-}
-
-.account-option__connect:disabled {
-  color: var(--rlx-muted);
-  cursor: default;
-}
-
-.account-option__more {
-  margin: 0;
-  padding-left: calc(var(--rlx-space-6) - var(--rlx-space-1));
-}
-
-.account-option__more p {
-  margin: 0;
-}
-
-/* A status segment ("Slack needs sign-in") never breaks inside itself. */
-.account-option__segment {
-  white-space: nowrap;
-}
-
-.account-option:hover {
-  background: var(--rlx-hover-bg);
-}
-
-.account-option.is-active {
-  background: var(--rlx-selection-bg);
-  border-color: var(--rlx-selection-border);
-}
-
-.account-option:has(input:disabled) label {
-  color: var(--rlx-muted);
-  cursor: default;
-}
-
-.account-picker__saved,
-.account-picker__changed {
-  margin: var(--rlx-space-2) 0 0;
-  font-size: var(--rlx-text-sm);
-}
-
-.account-picker__foot {
-  display: flex;
-  align-items: center;
-  gap: var(--rlx-space-2);
-  margin-top: var(--rlx-space-2);
-  font-size: var(--rlx-text-sm);
-}
-
-.account-notice {
-  display: flex;
-  flex-direction: column;
-  gap: var(--rlx-space-2);
-  padding: var(--rlx-space-3) var(--rlx-space-4);
-  border-radius: var(--rlx-radius-sm);
-  background: var(--rlx-chip-bg);
-}
-
-.account-notice p {
-  margin: 0;
-}
-
-.account-notice__head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--rlx-space-2);
-}
-
-/* The same cause's full notice is elsewhere on the screen: one quiet line here. */
-.account-hold {
-  margin: 0;
-  font-size: var(--rlx-text-sm);
-}
-
-.briefing .account-hold {
-  margin-bottom: var(--rlx-space-4);
-}
-
-.account-notice .button-row {
-  margin-top: 0;
-}
-
-.account-fold {
-  margin: 0 0 var(--rlx-space-4);
-}
-
-.briefing .account-notice {
-  margin-bottom: var(--rlx-space-4);
-}
-
-.agent-row__hold {
-  grid-column: 1 / -1;
-}
-
-.agent-row__hold:empty {
-  display: none;
-}
 
 /* A narrow window (the app's minimum is 480 px): "+ New session" shows its + alone, and the bar
    tightens, so the window's own buttons always fit. The session label ellipsizes as needed. */
@@ -3824,208 +2372,13 @@ label.account-option,
   margin: 0;
 }
 
-.settings__note {
-  max-width: 60ch;
-  margin: var(--rlx-space-2) 0 0;
-}
-
 .decl-edit__note {
   margin: 0;
   font-size: var(--rlx-text-sm);
 }
 
-.confirm-check {
-  display: flex;
-  align-items: center;
-  gap: var(--rlx-space-2);
-  margin-top: var(--rlx-space-4);
-}
-
 /* ---- pairing this device (unsigned builds: the weaker pin) --------------------------------- */
-/* What's happening, and the three ways to confirm outside the app. Text only: no control here
-   confirms this device's own pairing. */
-.pairing__body {
-  max-width: 560px;
-  display: flex;
-  flex-direction: column;
-  gap: var(--rlx-space-3);
-}
-
-.pairing__device,
-.pairing__line,
-.pairing__lead {
-  margin: 0;
-}
-
-.pairing__device {
-  font-weight: 600;
-}
-
-.pairing__ways ul {
-  margin: var(--rlx-space-2) 0 0;
-  padding-left: var(--rlx-space-6);
-  display: flex;
-  flex-direction: column;
-  gap: var(--rlx-space-2);
-}
-
-.pairing__ways code,
-.pending-card__self-confirm code {
-  padding: 0 var(--rlx-space-1);
-  border-radius: var(--rlx-radius-xs);
-  background: var(--rlx-chip-bg);
-  font-family: var(--rlx-font-mono);
-  font-size: var(--rlx-text-sm);
-}
-
-/* Copies the command, never the code: the user types the code. */
-.pairing__copy {
-  padding: 0 var(--rlx-space-1);
-  border: 0;
-  background: transparent;
-  color: var(--rlx-muted);
-  font: inherit;
-  font-size: var(--rlx-text-sm);
-  cursor: pointer;
-}
-
-.pairing__copy:hover {
-  color: var(--rlx-foreground);
-}
-
-.pairing__code {
-  font-weight: 600;
-  letter-spacing: 0.08em;
-}
-
-.pairing__why p {
-  margin: 0;
-  max-width: 60ch;
-}
-
-/* The sidebar's one quiet line while read-only: it opens the pairing view. */
-.agent-panel__status {
-  display: flex;
-  align-items: center;
-  gap: var(--rlx-space-1);
-  min-width: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  font: inherit;
-  text-align: left;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  cursor: pointer;
-}
 
 /* ---- Settings › Devices --------------------------------------------------------------------- */
-.settings__heading-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--rlx-space-2);
-  max-width: 720px;
-}
-
-.device-list {
-  list-style: none;
-  margin: var(--rlx-space-3) 0 0;
-  padding: 0;
-  max-width: 720px;
-  display: flex;
-  flex-direction: column;
-  gap: var(--rlx-space-2);
-}
-
-/* Narrow windows: the tag and the actions wrap under the line, never past its edge. */
-.device-row__line {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--rlx-space-1) var(--rlx-space-3);
-  min-height: 32px;
-}
-
-.device-row__name {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.device-row__tag {
-  font-size: var(--rlx-text-sm);
-}
-
-.device-row__end {
-  margin-left: auto;
-  display: flex;
-  align-items: center;
-  gap: var(--rlx-space-1);
-}
-
-/* Why and Details: quiet text toggles, like a fold's summary. */
-.device-row__toggle {
-  padding: var(--rlx-space-1);
-  border: 0;
-  background: transparent;
-  color: var(--rlx-muted);
-  font: inherit;
-  font-size: var(--rlx-text-sm);
-  cursor: pointer;
-}
-
-.device-row__toggle:hover,
-.device-row__toggle[aria-expanded="true"] {
-  color: var(--rlx-foreground);
-}
-
-.device-row__why {
-  margin: 0 0 var(--rlx-space-2);
-  max-width: 60ch;
-  font-size: var(--rlx-text-sm);
-}
 
 /* ---- routing preferences: who changed them, and the account a send goes out on --------------- */
-/* "Routing history": who and when, then each from → to, one quiet line apiece. Grouped by space. */
-.routing-history {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--rlx-space-4);
-}
-
-.routing-history__head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--rlx-space-2);
-}
-
-.routing-history__line {
-  margin: var(--rlx-space-1) 0 0;
-  font-size: var(--rlx-text-sm);
-  overflow-wrap: anywhere;
-}
-
-/* An older entry changed again since: it asks before putting itself back over that. */
-.routing-history__ask {
-  display: flex;
-  flex-direction: column;
-  gap: var(--rlx-space-2);
-  margin-top: var(--rlx-space-2);
-}
-
-.routing-history__ask .button-row {
-  margin: 0;
-}
-
-/* A send card's account: "From slot 2 · Slack (Team workspace)". */
-.send-account {
-  margin: 0;
-  font-size: var(--rlx-text-sm);
-  overflow-wrap: anywhere;
-}

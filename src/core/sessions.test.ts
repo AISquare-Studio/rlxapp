@@ -1,7 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import srcTauriSession from "../../src-tauri/src/session.rs?raw";
-import { PREVIEW_POLICIES } from "../platform/previewPolicy.ts";
-import type { WidgetPolicy } from "../platform/widgetHost.ts";
 import { DEVICE_SESSIONS_KEY, DEVICE_STORAGE_KEY, DeviceStore, cleanSessions } from "./device.ts";
 import { FAKE_SSH_HOSTS, FakeSsh } from "./fake/FakeSsh.ts";
 import { fakeHosts } from "./fake/hosts.ts";
@@ -176,23 +174,23 @@ describe("sessions: SSH auth", () => {
 
 describe("sessions: host settings follow the session, device settings don't", () => {
   it("switches the theme with the host, and keeps this device's own settings", async () => {
-    const devbox = new MemoryHostStore({ settings: { family: "catppuccin", mode: "light", agentName: "Ada" }, agents: [] });
-    const local = new MemoryHostStore({ settings: { family: "rlx", mode: "dark", agentName: "Nova" }, agents: [] });
+    const devbox = new MemoryHostStore({ settings: { family: "catppuccin", mode: "light" } });
+    const local = new MemoryHostStore({ settings: { family: "rlx", mode: "dark" } });
     const { sessions, device } = setup({ local, "ssh:sam@devbox:22": devbox });
-    device.update({ devMode: true, notifications: false });
+    device.update({ engineHome: "~/.rlx-sandbox-2" });
     const settings = () => sessions.snapshot().current.services.core.snapshot().settings;
 
-    expect(settings()).toMatchObject({ family: "rlx", mode: "dark", agentName: "Nova", devMode: true, notifications: false });
+    expect(settings()).toMatchObject({ family: "rlx", mode: "dark", engineHome: "~/.rlx-sandbox-2" });
     await sessions.connect(target("devbox"));
-    expect(settings()).toMatchObject({ family: "catppuccin", mode: "light", agentName: "Ada", devMode: true, notifications: false });
+    expect(settings()).toMatchObject({ family: "catppuccin", mode: "light", engineHome: "~/.rlx-sandbox-2" });
 
     // A change on devbox stays with devbox; a device change follows the window everywhere.
-    await sessions.snapshot().current.services.core.updateSettings({ density: "compact", notifications: true });
+    await sessions.snapshot().current.services.core.updateSettings({ density: "compact", engineHome: "~/.rlx-sandbox-3" });
     expect(devbox.load()?.settings.density).toBe("compact");
     await sessions.openLocal();
-    expect(settings()).toMatchObject({ family: "rlx", mode: "dark", density: "default", notifications: true });
+    expect(settings()).toMatchObject({ family: "rlx", mode: "dark", density: "default", engineHome: "~/.rlx-sandbox-3" });
     expect(local.load()?.settings.density).not.toBe("compact");
-    expect(JSON.parse(localStorage.getItem(DEVICE_STORAGE_KEY) ?? "{}")).toMatchObject({ devMode: true, notifications: true });
+    expect(JSON.parse(localStorage.getItem(DEVICE_STORAGE_KEY) ?? "{}")).toEqual({ engineHome: "~/.rlx-sandbox-3" });
     expect(localStorage.getItem(DEVICE_STORAGE_KEY)).not.toMatch(/catppuccin|density|family/);
   });
 
@@ -205,20 +203,6 @@ describe("sessions: host settings follow the session, device settings don't", ()
     await sessions.openLocal();
     expect(sessions.snapshot().current.services.engine).toBe(localServices.engine);
     expect(sessions.snapshot().current.services.core).not.toBe(localServices.core);
-  });
-
-  it("gives every host's core this device's widget policy: Custom HTML eligibility is the window's", async () => {
-    const device = new DeviceStore(localStorage);
-    const ssh = new FakeSsh({ stepMs: 0 });
-    const widgetPolicy = vi.fn<() => Promise<WidgetPolicy>>(() => Promise.resolve(PREVIEW_POLICIES.windows));
-    const sessions = new SessionController({ device, transport: ssh, open: fakeHosts({ storage: localStorage, device, ssh, store: () => new MemoryHostStore(), widgetPolicy }) });
-    const policyHere = () => vi.waitFor(() => expect(sessions.snapshot().current.services.core.snapshot().widgetPolicy).toEqual(PREVIEW_POLICIES.windows));
-
-    await policyHere();
-    await sessions.connect(target("devbox"));
-    expect(sessions.snapshot().current.key).toBe("ssh:sam@devbox:22");
-    await policyHere();
-    expect(widgetPolicy).toHaveBeenCalledTimes(2);
   });
 });
 

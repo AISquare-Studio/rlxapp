@@ -1,10 +1,14 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
+import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App.tsx";
+import { OPEN_PRS_SPEC } from "../core/widgetExamples.ts";
 import { browserPlatform } from "../platform/index.ts";
 import { DEFAULT_SETTINGS } from "../state/model.ts";
 import { fakeServices } from "../test/fakeServices.ts";
+import { Modal } from "./Modal.tsx";
 import { MoreMenu } from "./MoreMenu.tsx";
+import { openDashboard } from "../test/dashboard.ts";
 
 beforeEach(() => localStorage.clear());
 
@@ -61,19 +65,45 @@ describe("the ⋯ menu's keyboard (F9)", () => {
     expect(document.activeElement).toBe(second.trigger);
   });
 
-  it("keeps focus on an agent's ⋯ button after Pause, and gives it back when Edit's dialog closes", async () => {
-    render(<App platform={browserPlatform} {...fakeServices({ settings: { ...DEFAULT_SETTINGS, onboarded: true }, stepMs: 20 })} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Agents" }));
-    const row = await screen.findByTestId("agent-row-meetings-agent");
-    const trigger = within(row).getByRole("button", { name: "More actions for Meetings agent" });
+  it("keeps focus on a widget's ⋯ button after Refresh now", async () => {
+    const widgets = [{ id: "w-prs", type: "declarative" as const, spec: OPEN_PRS_SPEC }];
+    render(<App platform={browserPlatform} {...fakeServices({ settings: { ...DEFAULT_SETTINGS, widgets }, stepMs: 20 })} />);
+    await openDashboard();
+    const tile = await screen.findByRole("region", { name: "Open pull requests" });
+    await within(tile).findByTestId("decl-turn");
+    const trigger = within(tile).getByRole("button", { name: "More actions for Open pull requests" });
     fireEvent.click(trigger);
-    fireEvent.click(within(row).getByRole("menuitem", { name: "Pause" }));
-    expect(within(row).getByText("Paused")).toBeTruthy();
+    fireEvent.click(within(tile).getByRole("menuitem", { name: "Refresh now" }));
+    expect(within(tile).queryByRole("menu")).toBeNull();
     expect(document.activeElement).toBe(trigger);
+  });
 
-    fireEvent.click(trigger);
-    fireEvent.click(within(row).getByRole("menuitem", { name: "Edit" }));
-    const dialog = screen.getByRole("dialog", { name: "Edit Meetings agent" });
+  it("gives focus back to the ⋯ button when a dialog one of its items opened closes", () => {
+    function Harness() {
+      const [editing, setEditing] = useState(false);
+      return (
+        <>
+          <MoreMenu label="More actions" items={[{ label: "Edit", onSelect: () => setEditing(true) }]} />
+          {editing ? (
+            <Modal
+              title="Edit"
+              onClose={() => setEditing(false)}
+              footer={
+                <button type="button" className="button" onClick={() => setEditing(false)}>
+                  Cancel
+                </button>
+              }
+            >
+              <p>Edit it here.</p>
+            </Modal>
+          ) : null}
+        </>
+      );
+    }
+    render(<Harness />);
+    const { trigger } = open();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Edit" }));
+    const dialog = screen.getByRole("dialog", { name: "Edit" });
     expect(dialog.contains(document.activeElement)).toBe(true);
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog")).toBeNull();

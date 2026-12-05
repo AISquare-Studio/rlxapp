@@ -21,7 +21,7 @@ export function Runs() {
 }
 
 function RunOverview() {
-  const { engine, navigate, state, toast } = useApp();
+  const { engine, navigate, toast } = useApp();
   const runs = taskRuns(useRuns());
   const [prompt, setPrompt] = useState("");
   const start = async () => {
@@ -36,7 +36,7 @@ function RunOverview() {
       persist: true,
     });
     setPrompt("");
-    toast(`${state.settings.agentName} queued “${title}”`, "success");
+    toast(`Queued “${title}”`, "success");
     navigate({ name: "runs", runId: id });
   };
   return (

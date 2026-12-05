@@ -1,14 +1,13 @@
 // Native end-to-end tests of the built app (`npm run e2e`).
 //
-//   npm run e2e:build          # the test build: cargo feature e2e, debug, no bundle
-//   npm run e2e [-- --app <binary>] [--only probe|screens]
+//   npm run e2e:build          # the test build: debug, no bundle, with the e2e config overlay
+//   npm run e2e [-- --app <binary>]
 //
-// 1. The widget isolation probe (probe.mjs), on every OS: the app probes itself and writes a
-//    report, so it needs no WebDriver.
-// 2. The screen checks in checks/ (one file per screen), on Windows and Linux: the app runs
-//    under tauri-driver, and every check saves screenshots to e2e/screenshots/ as
-//    <os>-<check>--<shot>.png. macOS has no WebDriver for WKWebView, so there
-//    scripts/mac-native-check.sh covers the window, menus, close, reopen and quit instead.
+// The screen checks in checks/ (one file per screen), on Windows and Linux: the app runs under
+// tauri-driver, and every check saves screenshots to e2e/screenshots/ as
+// <os>-<check>--<shot>.png. macOS has no WebDriver for WKWebView, so there
+// scripts/mac-native-check.sh covers the window, menus, close, reopen and quit instead. (The
+// widget isolation probe that also ran here is kept in deprecated/e2e/native/.)
 //
 // Set TAURI_NATIVE_DRIVER to the native driver's path (msedgedriver.exe on Windows) if it
 // isn't on PATH. On Linux, run it under xvfb-run.
@@ -18,7 +17,6 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { runProbe } from "./probe.mjs";
 import { defaultBinary, osName, repoRoot, screenshotsDir } from "./paths.mjs";
 import { stopTree, waitForWebviewsToExit, webviewProcesses } from "./processes.mjs";
 import { Session, startTauriDriver } from "./webdriver.mjs";
@@ -29,7 +27,6 @@ const DEVTOOLS_PORT = 9222;
 const { values } = parseArgs({
   options: {
     app: { type: "string" },
-    only: { type: "string" },
     port: { type: "string", default: "4444" },
   },
 });
@@ -37,23 +34,14 @@ const binary = resolve(values.app ?? defaultBinary());
 const os = osName();
 let failed = false;
 
-if (!values.only || values.only === "probe") {
-  const { ok } = await runProbe({ binary });
-  failed ||= !ok;
-}
-
-if (!values.only || values.only === "screens") {
-  if (os === "macos") {
-    console.log("screens: macOS has no WebDriver for WKWebView; run scripts/mac-native-check.sh for the native checks.");
-  } else {
-    try {
-      // Always run the screens, even after a probe failure (`||=` would skip them).
-      const screensOk = await runScreens();
-      failed = failed || !screensOk;
-    } catch (error) {
-      console.error(`FAIL  screens: ${error.message ?? error}`);
-      failed = true;
-    }
+if (os === "macos") {
+  console.log("screens: macOS has no WebDriver for WKWebView; run scripts/mac-native-check.sh for the native checks.");
+} else {
+  try {
+    failed = !(await runScreens());
+  } catch (error) {
+    console.error(`FAIL  screens: ${error.message ?? error}`);
+    failed = true;
   }
 }
 process.exit(failed ? 1 : 0);
@@ -113,9 +101,7 @@ async function runScreens() {
   mkdirSync(screenshotsDir, { recursive: true });
   const checksDir = join(repoRoot, "e2e", "native", "checks");
   const files = readdirSync(checksDir).filter((f) => f.endsWith(".mjs")).sort();
-  // The app runs without the probe here: the screens are the product's.
   const env = { ...process.env };
-  delete env.RLXAPP_E2E_REPORT;
   // A WebView2 process left from an earlier launch would swallow the driver's launch.
   const lingering = await waitForWebviewsToExit();
   if (lingering.length > 0) console.log(`screens: ${lingering.length} WebView2 process(es) still running before tauri-driver:\n${lingering.join("\n")}`);
