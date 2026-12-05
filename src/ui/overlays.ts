@@ -1,6 +1,7 @@
 /**
- * How many main-window overlays (modals, menus) are open. Home hides the widget host's tiles
- * while any is open, so a native child webview never paints over them (follow-up 7).
+ * How many main-window overlays (modals, menus) are open. The general-user Home hid its widget
+ * host's tiles while any was open (deprecated/src/screens/Home.tsx); `useModalOpen` makes the
+ * title bar's app controls wait while a dialog is open.
  */
 import { useSyncExternalStore } from "react";
 

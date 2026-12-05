@@ -26,8 +26,8 @@ pub struct AppInfo {
     pub version: &'static str,
     pub os: &'static str,
     pub arch: &'static str,
-    /// Launched under the startup probe (scripts/measure-budgets.sh): the UI then opens on Home
-    /// without saving settings, so the budgets are measured on Home, not onboarding.
+    /// Launched under the startup probe (scripts/measure-budgets.sh), which measures the budgets
+    /// on the window every launch opens on (Developer), saving no settings.
     pub measuring: bool,
 }
 

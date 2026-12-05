@@ -78,7 +78,7 @@ test("the developer pivot keeps the theme chosen before it: the old app's keys g
   await page.getByRole("radio", { name: "Dark", exact: true }).check();
   const after = await stored(page);
   expect(after.host?.settings).toMatchObject({ agentName: "Kai", ownerName: "Ana Li", family: "solarized", mode: "dark", sendModes: { "claude.ai Slack": "preapproved" } });
-  expect((after.host?.settings.widgets as { id: string }[]).map((w) => w.id)).toEqual(["w-clock", "w-slack"]);
+  expect(((after.host?.settings.widgets ?? []) as { id: string }[]).map((w) => w.id)).toEqual(["w-clock", "w-slack"]);
   expect(after.host?.agents?.map((a) => a.id)).toEqual(["start-of-day"]);
   expect(after.device).toEqual({ onboarded: true, devMode: false, engineHome: "~/.rlx-sandbox-2", notifications: true });
 

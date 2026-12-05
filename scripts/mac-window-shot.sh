@@ -4,8 +4,8 @@
 #
 #   scripts/mac-window-shot.sh <rlx.app> <out.png>
 #
-# It launches the bundle the way Finder does, under the startup probe (the app then opens on
-# Home, past setup, and saves nothing), waits for first paint, finds the main window's id with
+# It launches the bundle the way Finder does, under the startup probe (the app opens on
+# Developer, as every launch does, and saves nothing), waits for first paint, finds the main window's id with
 # CGWindowList (scripts/lib/mac-windows.js), and captures ONLY that window with
 # `screencapture -l <id>`. It never takes a full-screen capture, and it quits the app after.
 #
@@ -56,7 +56,7 @@ for _ in $(seq 1 120); do
   sleep 0.25
 done
 grep -q '^first_paint ' "$probe" || { echo "mac-window-shot: no first paint within 30 s" >&2; exit 1; }
-sleep 2 # Home's widgets settle
+sleep 2 # the first screen settles
 
 # The largest on-screen window at the normal layer: the main window.
 id=$(osascript -l JavaScript "$JXA" windows "$pid" | node -e '
