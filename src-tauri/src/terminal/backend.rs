@@ -31,7 +31,8 @@ impl Socket {
             && value
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
-        let path = std::path::Path::new(value).is_absolute() && !value.contains('\0');
+        // tmux sockets are Unix sockets: a path is a Unix absolute path on every OS.
+        let path = value.starts_with('/') && !value.contains('\0');
         if named || path {
             Ok(Self(value.to_owned()))
         } else {
@@ -43,7 +44,7 @@ impl Socket {
 
     /// The flag and value that point tmux at this server.
     pub fn flags(&self) -> [&str; 2] {
-        if std::path::Path::new(&self.0).is_absolute() {
+        if self.0.starts_with('/') {
             ["-S", &self.0]
         } else {
             ["-L", &self.0]
@@ -182,19 +183,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_socket_is_a_name_or_an_absolute_path() {
+    fn a_socket_is_a_name_or_a_unix_absolute_path_on_every_os() {
         assert_eq!(Socket::parse("asq").unwrap().flags(), ["-L", "asq"]);
         assert_eq!(
             Socket::parse("rlxapp-test-1a2b").unwrap().flags(),
             ["-L", "rlxapp-test-1a2b"]
         );
-        let path = if cfg!(windows) {
-            "C:\\tmp\\asq"
-        } else {
-            "/tmp/tmux-501/asq"
-        };
+        // rlx records Unix socket paths; they read the same on Windows.
+        let path = "/tmp/tmux-501/asq";
         assert_eq!(Socket::parse(path).unwrap().flags(), ["-S", path]);
-        for bad in ["", "a b", "../x", "x;y", "-L"] {
+        for bad in ["", "a b", "../x", "x;y", "-L", "tmp/asq", "C:\\tmp\\asq"] {
             assert!(Socket::parse(bad).is_err(), "{bad:?}");
         }
     }
