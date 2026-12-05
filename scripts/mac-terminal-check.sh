@@ -4,7 +4,8 @@
 # window-only shots in the dark and light themes, and the server and its panes surviving the
 # app's quit.
 #
-#   scripts/mac-terminal-check.sh [--build] [--app <binary>] [--idle-seconds 30] [--no-measure] [--shots <dir>]
+#   scripts/mac-terminal-check.sh [--build] [--app <binary>] [--idle-seconds 30] [--no-measure]
+#                                 [--shots <dir>] [--report <file>]
 #
 #   --build          build the test build first, release profile:
 #                    `npm run tauri build -- --no-bundle --features terminal-drive`
@@ -13,6 +14,7 @@
 #   --idle-seconds S how long each idle CPU sample lasts (default 30)
 #   --no-measure     shots and the quit check only (CI)
 #   --shots <dir>    where the PNGs go (default e2e/screenshots)
+#   --report <file>  also write the report (tables, latency, quit check) there
 #
 # It never touches rlx's fleet server (asq) or ~/.rlx. It starts its own server,
 # `tmux -L rlxapp-test-<random> -f /dev/null`, with ten stand-in agents
@@ -48,6 +50,7 @@ app="$ROOT/src-tauri/target/release/rlxapp"
 idle=30
 measure=1
 shots="$ROOT/e2e/screenshots"
+report_file=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --build) build=1 ;;
@@ -55,7 +58,8 @@ while [[ $# -gt 0 ]]; do
     --idle-seconds) idle=$2; shift ;;
     --no-measure) measure=0 ;;
     --shots) shots=$2; shift ;;
-    -h|--help) sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --report) report_file=$2; shift ;;
+    -h|--help) sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
@@ -236,18 +240,29 @@ else
   die "FAIL quit: panes before/after differ or $left clients remain"
 fi
 
+report() {
+  if ((measure)); then
+    echo "Idle CPU over ${idle} s (% of one core) and memory, $(sysctl -n machdep.cpu.brand_string), macOS $(sw_vers -productVersion):"
+    echo
+    cat "$table"
+    echo
+  fi
+  local latency
+  latency=$(sed -n 's/^result latency //p' "$notes")
+  [[ -n "$latency" ]] && node -e '
+    const r = JSON.parse(process.argv[1]);
+    const frame = r.frame
+      ? `next frame (${r.frames} of ${r.keys}) median ${r.frame.median}, p95 ${r.frame.p95}, max ${r.frame.max}`
+      : "no frames drawn (the window was covered)";
+    console.log(`Keystroke latency, ${r.keys} keys (ms): echo in the page median ${r.echo.median}, p95 ${r.echo.p95}, max ${r.echo.max}; ${frame}`);
+  ' "$latency"
+  echo
+  echo "Quit: the server and its panes untouched, no client left attached."
+}
 echo
-if ((measure)); then
-  echo "Idle CPU over ${idle} s (% of one core) and memory, $(sysctl -n machdep.cpu.brand_string), macOS $(sw_vers -productVersion):"
-  echo
-  cat "$table"
-  echo
+report
+if [[ -n "$report_file" ]]; then
+  mkdir -p "$(dirname "$report_file")"
+  report >"$report_file"
+  say "report: $report_file"
 fi
-latency=$(sed -n 's/^result latency //p' "$notes")
-[[ -n "$latency" ]] && node -e '
-  const r = JSON.parse(process.argv[1]);
-  const frame = r.frame
-    ? `next frame (${r.frames} of ${r.keys}) median ${r.frame.median}, p95 ${r.frame.p95}, max ${r.frame.max}`
-    : "no frames drawn (the window was covered)";
-  console.log(`Keystroke latency, ${r.keys} keys (ms): echo in the page median ${r.echo.median}, p95 ${r.echo.p95}, max ${r.echo.max}; ${frame}`);
-' "$latency"
