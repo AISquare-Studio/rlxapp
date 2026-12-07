@@ -1,7 +1,7 @@
 /**
  * Device-local state: the only app state kept in this device's storage (localStorage). That is
- * this device's settings, and its SSH profiles and recent sessions (owner brief §4). Everything
- * else lives with the host and comes through the core.
+ * this device's settings (the engine home), and its SSH profiles and recent sessions (owner
+ * brief §4). Everything else lives with the host and comes through the core.
  *
  * `DeviceStore` is the single writer of those storage keys. The composition root makes one per
  * window and hands it to the sessions and to every host's core, so the device's settings exist
@@ -9,10 +9,9 @@
  */
 import type { Unsubscribe } from "../engine/types.ts";
 import { connectorId } from "./connectors.ts";
-import { pickHost, type HostData, type HostStore } from "./host.ts";
+import type { HostData, HostStore } from "./host.ts";
 import { DEFAULT_SSH_PORT, RECENT_LIMIT, type DeviceSessions, type RecentSession, type SshProfile } from "./sessions.ts";
-import { jobIdFor, type Agent } from "../state/agents.ts";
-import { DEVICE_SETTING_KEYS, type AppSettings, type DeviceSettings, type WidgetInstance } from "../state/model.ts";
+import { DEVICE_SETTING_KEYS, type DeviceSettings } from "../state/model.ts";
 
 export const DEVICE_STORAGE_KEY = "rlx.device.v1";
 
@@ -22,7 +21,14 @@ export const DEVICE_SESSIONS_KEY = "rlx.device.sessions.v1";
 /** Before the core seam, the app kept every setting here, agents included. Migrated once, then removed. */
 export const LEGACY_SETTINGS_KEY = "rlx.settings.v1";
 
-export const DEFAULT_DEVICE_SETTINGS: DeviceSettings = { onboarded: false, devMode: false, engineHome: "", notifications: true };
+export const DEFAULT_DEVICE_SETTINGS: DeviceSettings = { engineHome: "" };
+
+/**
+ * The device keys rc and the general-user app kept. Onboarding, notifications and Developer mode
+ * are gone, but a migration from rc's old key still moves them, and the store writes them back
+ * as it found them.
+ */
+const LEGACY_DEVICE_KEYS = ["onboarded", "devMode", "engineHome", "notifications"] as const;
 
 export type DeviceStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
@@ -74,6 +80,8 @@ function read(storage: DeviceStorage | null, key: string): Record<string, unknow
 
 export class DeviceStore {
   private settings: DeviceSettings;
+  /** What was stored, kept keys or not: the general-user app's device keys go back as they were. */
+  private raw: Record<string, unknown>;
   private stored: boolean;
   private readonly storage: DeviceStorage | null;
   private readonly listeners = new Set<(settings: DeviceSettings) => void>();
@@ -85,6 +93,7 @@ export class DeviceStore {
     this.storage = storage;
     const saved = read(storage, DEVICE_STORAGE_KEY);
     this.stored = saved !== null;
+    this.raw = saved ?? {};
     this.settings = { ...DEFAULT_DEVICE_SETTINGS, ...pickDevice(saved ?? {}), ...pickDevice(seed) };
   }
 
@@ -97,12 +106,16 @@ export class DeviceStore {
     return this.stored;
   }
 
-  /** Changes some settings; returns whether they reached this device's storage. */
-  update(patch: Partial<DeviceSettings>): boolean {
+  /**
+   * Changes some settings; returns whether they reached this device's storage. `legacy` carries
+   * rc's deprecated device keys on its migration (onboarding, notifications): written as given.
+   */
+  update(patch: Partial<DeviceSettings>, legacy: Record<string, unknown> = {}): boolean {
     this.settings = { ...this.settings, ...pickDevice(patch) };
+    this.raw = { ...this.raw, ...legacy, ...this.settings };
     let saved = false;
     try {
-      this.storage?.setItem(DEVICE_STORAGE_KEY, JSON.stringify(this.settings));
+      this.storage?.setItem(DEVICE_STORAGE_KEY, JSON.stringify(this.raw));
       saved = this.storage !== null;
       this.stored ||= saved;
     } catch {
@@ -135,26 +148,36 @@ export class DeviceStore {
   }
 }
 
-/** A pre-seam agent: no job id yet, and its connectors named as people say them ("Slack"). */
-function migrateAgent(agent: Agent): Agent {
-  return { ...agent, jobId: agent.jobId || jobIdFor(agent.id), connectors: (agent.connectors ?? []).map(connectorId) };
+/** A pre-seam agent: no job id yet, and its connectors named as people say them ("Slack"). Kept as data. */
+function migrateAgent(agent: Record<string, unknown>): Record<string, unknown> {
+  const id = typeof agent.id === "string" ? agent.id : "";
+  const connectors = Array.isArray(agent.connectors) ? (agent.connectors as unknown[]).filter((c): c is string => typeof c === "string").map(connectorId) : [];
+  return { ...agent, jobId: agent.jobId || `job-${id}`, connectors };
 }
 
-/** Pre-seam host settings, with every connector spelled as an id. */
-function migrateHostSettings(legacy: Record<string, unknown>): Partial<AppSettings> {
-  const settings = pickHost(legacy);
-  if (settings.sendModes) settings.sendModes = Object.fromEntries(Object.entries(settings.sendModes).map(([connector, mode]) => [connectorId(connector), mode]));
-  if (Array.isArray(settings.widgets)) {
-    settings.widgets = settings.widgets.map((w: WidgetInstance) => (w.connector ? { ...w, connector: connectorId(w.connector) } : w));
+/**
+ * Pre-seam host settings, with every connector spelled as an id: every key of rc's blob but its
+ * device keys and agents. The kept ones are the theme and the widgets; the rest is the
+ * general-user app's (names, send modes, …), moved as it was.
+ */
+function migrateHostSettings(legacy: Record<string, unknown>): HostData["settings"] {
+  const settings: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(legacy)) {
+    if (key !== "agents" && !(LEGACY_DEVICE_KEYS as readonly string[]).includes(key)) settings[key] = value;
   }
-  return settings;
+  const sendModes = settings.sendModes;
+  if (sendModes && typeof sendModes === "object") settings.sendModes = Object.fromEntries(Object.entries(sendModes).map(([connector, mode]) => [connectorId(connector), mode]));
+  if (Array.isArray(settings.widgets)) {
+    settings.widgets = (settings.widgets as Record<string, unknown>[]).map((w) => (typeof w?.connector === "string" ? { ...w, connector: connectorId(w.connector) } : w));
+  }
+  return settings as HostData["settings"];
 }
 
 /** rc's host data, as the host keeps it: connectors spelled as ids, marked as migrated. Null without the old key. */
 export function legacyHostData(storage: DeviceStorage | null): HostData | null {
   const legacy = read(storage, LEGACY_SETTINGS_KEY);
   if (!legacy) return null;
-  const agents = Array.isArray(legacy.agents) ? (legacy.agents as Agent[]).map(migrateAgent) : [];
+  const agents = Array.isArray(legacy.agents) ? (legacy.agents as Record<string, unknown>[]).filter((a) => a && typeof a === "object").map(migrateAgent) : [];
   return { settings: migrateHostSettings(legacy), agents, migratedFrom: LEGACY_SETTINGS_KEY };
 }
 
@@ -164,9 +187,10 @@ export function legacyPending(storage: DeviceStorage | null): boolean {
 }
 
 /**
- * Moves the pre-seam settings (rc's `rlx.settings.v1`) once: the host keys (names, theme, send
- * modes, widgets, agents) into the host's store, with connectors spelled as ids and the
- * `migratedFrom` marker, then the device keys into this device's store.
+ * Moves the pre-seam settings (rc's `rlx.settings.v1`) once: the host keys (the theme and the
+ * widgets, with the general-user app's names, send modes and agents) into the host's store, with
+ * connectors spelled as ids and the `migratedFrom` marker, then the device keys into this
+ * device's store.
  *
  * - Host first: until the host's write reads back with its marker, nothing else changes, so a
  *   failed attempt leaves everything for the next launch to retry.
@@ -184,7 +208,8 @@ export function migrateLegacySettings(storage: DeviceStorage | null, device: Dev
     if (host.load()?.migratedFrom !== LEGACY_SETTINGS_KEY) return false;
   }
   const legacy = read(storage, LEGACY_SETTINGS_KEY) ?? {};
-  if (!device.hasStored() && !(device.update(pickDevice(legacy)) && read(storage, DEVICE_STORAGE_KEY) !== null)) return false;
+  const legacyDevice = Object.fromEntries(LEGACY_DEVICE_KEYS.filter((key) => key in legacy).map((key) => [key, legacy[key]]));
+  if (!device.hasStored() && !(device.update(pickDevice(legacy), legacyDevice) && read(storage, DEVICE_STORAGE_KEY) !== null)) return false;
   try {
     storage.removeItem(LEGACY_SETTINGS_KEY);
   } catch {

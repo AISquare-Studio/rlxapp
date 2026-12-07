@@ -56,7 +56,7 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: a running r
   });
 
   it("refuses a plain run too: it would launch next to the running app", () => {
-    const result = run(["--no-build", "--no-probe"], true);
+    const result = run(["--no-build"], true);
     expect(result.status).toBe(2);
     expect(existsSync(marker)).toBe(true);
   });

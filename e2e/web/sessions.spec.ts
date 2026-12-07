@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openShell } from "./helpers.ts";
+import { openDashboard, openShell } from "./helpers.ts";
 
 // Task #21 in the browser preview: "+ New session", the SSH form, Saved and Recent, the auth
 // prompts and the four outcomes of connecting, on the fake SSH transport (no network), and
@@ -174,15 +174,19 @@ test.describe("sessions", () => {
   });
 
   test("host settings follow the session; this device's don't", async ({ page }) => {
-    await openShell(page, { devMode: true });
+    await openShell(page);
     await expect(page.locator("html")).toHaveAttribute("data-theme", "rlx");
+    const nav = page.getByRole("navigation", { name: "Navigation" });
+    await nav.getByRole("button", { name: "Settings" }).click();
+    await page.getByLabel(/Engine home/).fill("~/.rlx-sandbox-2");
+    await page.getByRole("button", { name: "Save" }).click();
     await connectNew(page, "devbox", { save: false });
     await expect(sessionLabel(page)).toHaveText("sam@devbox");
-    // devbox keeps its own theme; Developer mode is this device's, so it stays on.
+    // devbox keeps its own theme; the engine home is this device's, so it stays.
     await expect(page.locator("html")).toHaveAttribute("data-theme", "catppuccin-mocha");
-    await expect(page.getByRole("navigation", { name: "Navigation" }).getByRole("button", { name: "Developer" })).toBeVisible();
-    await page.getByRole("navigation", { name: "Navigation" }).getByRole("button", { name: "Settings" }).click();
+    await nav.getByRole("button", { name: "Settings" }).click();
     await expect(page.getByTestId("settings-host")).toContainText("sam@devbox");
+    await expect(page.getByLabel(/Engine home/)).toHaveValue("~/.rlx-sandbox-2");
     await page.getByRole("group", { name: "New session" }).getByRole("button", { name: "New session" }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "rlx");
   });
@@ -280,18 +284,20 @@ test.describe("dialogs at the minimum window, 480x360", () => {
     await expect(page.getByRole("dialog").getByRole("button", { name: "Connect", exact: true })).toBeInViewport({ ratio: 1 });
   });
 
-  test("any dialog: the Auto warning's actions stay on screen and its text scrolls", async ({ page }) => {
+  test("any dialog: the Ask flow's Edit keeps its actions on screen and its body scrolls", async ({ page }) => {
     await openShell(page, { chrome: "windows" });
-    await page.getByRole("navigation", { name: "Navigation" }).getByRole("button", { name: "Settings" }).click();
-    await page.getByRole("group", { name: "Slack" }).getByText("Auto", { exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "Turn on Auto for Slack?" });
+    await openDashboard(page);
+    await page.getByRole("button", { name: /Ask an agent to make a widget/ }).first().click();
+    const dialog = page.getByRole("dialog", { name: "Ask an agent to make a widget" });
+    await dialog.getByRole("button", { name: "Make it" }).click();
+    await dialog.getByRole("button", { name: "Edit" }).click();
     await belowTheBar(page, dialog);
-    await expect(dialog.getByRole("button", { name: "Keep drafts" })).toBeInViewport({ ratio: 1 });
-    await expect(dialog.getByRole("button", { name: "Turn on Auto" })).toBeInViewport({ ratio: 1 });
+    await expect(dialog.getByRole("button", { name: "Cancel" })).toBeInViewport({ ratio: 1 });
+    await expect(dialog.getByRole("button", { name: "Save changes" })).toBeInViewport({ ratio: 1 });
     await bodyScrolls(dialog);
-    const field = dialog.getByRole("textbox");
-    await field.scrollIntoViewIfNeeded();
-    await expect(field).toBeInViewport({ ratio: 1 });
+    const json = dialog.getByTestId("spec-json").locator("summary");
+    await json.scrollIntoViewIfNeeded();
+    await expect(json).toBeInViewport({ ratio: 1 });
   });
 });
 
@@ -436,10 +442,5 @@ test.describe("window chrome", () => {
     await page.keyboard.press("Enter");
     await expect(sessionLabel(page)).toHaveText("sam@newbox");
     await expect(page.locator("header.titlebar .titlebar__tools")).not.toHaveAttribute("inert");
-  });
-
-  test("setup has the window's controls too", async ({ page }) => {
-    await openShell(page, { chrome: "windows", onboarded: false });
-    await expect(page.getByRole("group", { name: "Window" }).getByRole("button", { name: "Close" })).toBeVisible();
   });
 });

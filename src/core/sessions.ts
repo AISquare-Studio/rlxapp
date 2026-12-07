@@ -3,7 +3,7 @@
  * Local is this device's rlx; an SSH session is a host's, reached by the app's own SSH client.
  *
  * Each host is one `HostServices` (its engine and a core over the host's store), so the host's
- * settings (theme, layout, sign-off, send safety) follow the session. This device's settings,
+ * settings (the theme and the Dashboard) follow the session. This device's settings,
  * SSH profiles and recent sessions stay in the window's `DeviceStore` and survive every switch.
  *
  * `SessionController` is the core's session part: state in a snapshot, Promise mutators. The

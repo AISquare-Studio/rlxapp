@@ -294,22 +294,20 @@ export function DeclarativeWidget({ widget }: { widget: WidgetInstance }) {
     return (
       <div className="decl" data-testid="declarative-invalid">
         <p className="muted empty-quiet">This widget's description doesn't pass rlx's checks, so rlx won't run it.</p>
-        {state.settings.devMode ? (
-          <details className="fold">
-            <summary>Why</summary>
-            <ul className="muted decl-errors">
-              {checked.ok ? (
-                <li>{problem}</li>
-              ) : (
-                checked.errors.map((e) => (
-                  <li key={`${e.path}:${e.message}`}>
-                    <code>{e.path}</code> {e.message}
-                  </li>
-                ))
-              )}
-            </ul>
-          </details>
-        ) : null}
+        <details className="fold">
+          <summary>Why</summary>
+          <ul className="muted decl-errors">
+            {checked.ok ? (
+              <li>{problem}</li>
+            ) : (
+              checked.errors.map((e) => (
+                <li key={`${e.path}:${e.message}`}>
+                  <code>{e.path}</code> {e.message}
+                </li>
+              ))
+            )}
+          </ul>
+        </details>
       </div>
     );
   }

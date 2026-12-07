@@ -1,8 +1,8 @@
 /**
  * Declarative widgets (owner decision, 2026-11-26): by default an agent doesn't write code for a
  * widget. It describes one as a spec, and rlx draws it with its own calm components (escaped
- * React in main: no iframe, no widgets webview, no network). Custom HTML widgets are a separate,
- * advanced opt-in (./customHtml.ts).
+ * React in main: no iframe, no widgets webview, no network). (Custom HTML widgets, a separate
+ * opt-in, are deprecated: deprecated/src/core/customHtml.ts.)
  *
  * A spec is core data (it rides on its `WidgetInstance`), versioned by `specVersion`. The core
  * accepts one only through `validateSpec`, a strict validator: unknown keys anywhere are
@@ -61,7 +61,7 @@ export interface WidgetSpec {
   refresh: { everyMin: number };
   /** Loud: a refresh that finds new data fires a notification. Silent: it never does. */
   mode: "silent" | "loud";
-  /** Which Claude account its refreshes use; Auto when absent (task #23). */
+  /** Which Claude account its refreshes use; Auto when absent. */
   account?: AccountChoice;
   /** The widget's own source link ("Open in GitHub"): https only, opened by the core. */
   link?: string;

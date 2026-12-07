@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BRIEFING_SCHEMA, isAgentRun, isChatTurn, taskRuns } from "../runs.ts";
+import { isAgentRun, isChatTurn, taskRuns } from "../runs.ts";
 import type { RunEvent, RunRequest } from "../types.ts";
 import { FakeEngine } from "./FakeEngine.ts";
 
@@ -20,7 +20,7 @@ const base = { kind: "task" as const, mount, needsConnectors: [] as string[], pe
 /** An agent's job run, a chat turn with that agent, and an owner's task. */
 function requests(): Record<"job" | "chat" | "task", RunRequest> {
   return {
-    job: { ...base, id: "brief", prompt: "Start of day\nGathers outcomes.", jobId: "job-start-of-day", agentId: "start-of-day", loud: true, outputSchema: BRIEFING_SCHEMA },
+    job: { ...base, id: "brief", prompt: "Start of day\nGathers outcomes.", jobId: "job-start-of-day", agentId: "start-of-day", loud: true },
     chat: { ...base, id: "chat", prompt: "hello", agentId: "start-of-day" },
     task: { ...base, id: "task", prompt: "Draft the launch email" },
   };
@@ -36,8 +36,9 @@ describe("FakeEngine scheduling", () => {
     await engine.run(task);
     const [b, c] = await Promise.all([finished(engine, briefing), finished(engine, turn)]);
     expect(b.status).toBe("done");
-    expect(b.output).toMatchObject({ doNow: expect.any(Array), today: expect.any(Array) });
-    expect(c.output).toMatchObject({ reply: expect.any(String) });
+    // Finished by their own timers, never with a scripted task's output (`summary`).
+    expect(b.output).toEqual({ status: "done" });
+    expect(c.output).toEqual({ status: "done" });
   });
 });
 
@@ -82,8 +83,7 @@ describe("run identity (F4)", () => {
 
 describe("Engine.install (F1)", () => {
   it("installs Claude Code with progress, from not installed to signed out", async () => {
-    const engine = new FakeEngine({ stepMs: 4, seed: false });
-    engine.setClaudeState("not-installed");
+    const engine = new FakeEngine({ stepMs: 4, seed: false, claude: "not-installed" });
     expect((await engine.status()).kind).toBe("not-installed");
     const progress: number[] = [];
     await engine.install((pct) => progress.push(pct));

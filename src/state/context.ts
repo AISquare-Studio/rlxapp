@@ -20,10 +20,9 @@ export interface AppContextValue {
   developer: DeveloperEngine;
   platform: Platform;
   navigate: (screen: Screen) => void;
-  /** Through the core; send modes change only through `core.setSendMode`. */
+  /** Through the core. */
   updateSettings: (patch: SettingsPatch) => void;
   toast: (text: string, tone?: Toast["tone"]) => void;
-  signOff: string;
   now: () => number;
   /** A fake engine's preview controls; absent with a real engine. */
   demo?: DemoControls;

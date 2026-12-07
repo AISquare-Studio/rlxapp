@@ -34,5 +34,6 @@ export function reducer(state: UiState, action: Action): UiState {
 }
 
 export function initialUiState(): UiState {
-  return { history: [{ name: "home" }], index: 0, toasts: [], aboutOpen: false };
+  // A developer app: it opens on Developer.
+  return { history: [{ name: "runs" }], index: 0, toasts: [], aboutOpen: false };
 }
