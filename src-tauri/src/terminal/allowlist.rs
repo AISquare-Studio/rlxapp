@@ -1,4 +1,5 @@
-//! The one place a tmux command is built (stability rule 4, docs/architecture.md "Terminals").
+//! The one place a tmux command is built (stability rule 4, docs/architecture.md "Terminals"),
+//! and the one list of rlxd methods the app may call (the rlxd part's rule 1).
 //!
 //! Every command rlx.app sends to tmux is a [`Cmd`], whether it goes down a control client's
 //! pipe as a line or to a one-shot `tmux` process as argv. [`Cmd::new`] refuses any name off
@@ -6,8 +7,13 @@
 //! harmful (a pane turned `off`, someone else's paste buffer). Nothing on the list starts a
 //! server or ends a process: agent lifecycle goes through `rlx fleet …` only.
 //!
-//! The tests at the bottom fail when a destructive command is added to the list, or when a
-//! product source names one as a string.
+//! rlxd is the same: every request on an rlxd connection is a [`Method`], and [`Method::new`]
+//! refuses any name off [`RLXD_METHODS`]: reads, typing and the explicit resize, never
+//! `pty.spawn` or `pty.kill` (agent lifecycle is `rlx fleet …`'s), never rlxd's own start or
+//! stop. [`Method::check`] refuses a `hello` as any role but `tui`.
+//!
+//! The tests at the bottom fail when a destructive command or method is added to a list, when
+//! a product source names one as a string, or when product code would run an rlxd binary.
 
 use std::fmt;
 
@@ -91,6 +97,53 @@ pub const FORBIDDEN: &[&str] = &[
     concat!("set", "-window-option"),
     concat!("send", "-prefix"),
     concat!("copy", "-mode"),
+];
+
+/// Every rlxd method rlx.app may call, and why. Reviewed: adding one fails
+/// `the_rlxd_allowlist_is_exactly_the_reviewed_one` until that test is updated with it.
+pub const RLXD_METHODS: &[&str] = &[
+    // The handshake, the first frame of every connection: role tui only (Method::check).
+    "hello",
+    // Is rlxd there, and which version (RlxdBackend::status).
+    "status",
+    // The PTYs, to size the rlxd agents' rows and drop the gone ones.
+    "pty.list",
+    // A view's screen with its history: on open, after a lag, after the explicit resize.
+    "pty.screen",
+    // A view's stream: the snapshot, then pty.output and pty.exited (read_only false, so the
+    // same role may type; no connection of the app's ever subscribes as app).
+    "pty.subscribe",
+    // Typing: text, tmux key names, a paste as a paste.
+    "pty.write",
+    // The agent's PTY sized to the view: the explicit ⋯ action only.
+    "pty.resize",
+];
+
+/// rlxd methods that start or end a process, stop rlxd, run Claude Code, change settings,
+/// pair a gate or stream every event. None may ever be on [`RLXD_METHODS`]. Spelt in pieces so
+/// a source scan for them finds only real uses.
+pub const RLXD_FORBIDDEN: &[&str] = &[
+    concat!("pty", ".spawn"),
+    concat!("pty", ".kill"),
+    concat!("st", "op"),
+    concat!("events", ".subscribe"),
+    concat!("run", ".start"),
+    concat!("run", ".cancel"),
+    concat!("run", ".resume"),
+    concat!("run", ".decide"),
+    concat!("job", ".put"),
+    concat!("job", ".delete"),
+    concat!("job", ".run_now"),
+    concat!("env", ".set"),
+    concat!("settings", ".set"),
+    concat!("settings", ".delete"),
+    concat!("space", ".ensure"),
+    concat!("space", ".erase"),
+    concat!("connectors", ".call"),
+    concat!("connectors", ".login"),
+    concat!("gate", ".pair"),
+    concat!("gate", ".pair_answer"),
+    concat!("gate", ".unpair"),
 ];
 
 /// The prefix of every paste buffer the app makes; it touches no other buffer.
@@ -250,6 +303,39 @@ impl Cmd {
     }
 }
 
+/// One rlxd method off [`RLXD_METHODS`]: the only thing an rlxd connection sends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Method(&'static str);
+
+impl Method {
+    /// A method off [`RLXD_METHODS`]; anything else is refused.
+    pub fn new(name: &str) -> Result<Self, Refused> {
+        match RLXD_METHODS.iter().find(|allowed| **allowed == name) {
+            Some(allowed) => Ok(Self(allowed)),
+            None => Err(Refused(format!("{name} is not on the rlxd allowlist"))),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        self.0
+    }
+
+    /// Refuses the params that would make an allowed method more than the app may do: a
+    /// `hello` as any role but `tui` (role `app` is read-only on PTYs, and the gate is a
+    /// separate connection, never this one's) or carrying a gate credential.
+    pub fn check(self, params: &serde_json::Map<String, serde_json::Value>) -> Result<(), Refused> {
+        if self.0 == "hello" {
+            if params.get("role").and_then(|r| r.as_str()) != Some("tui") {
+                return Err(Refused("hello: only as role tui".into()));
+            }
+            if params.contains_key("gate_credential") {
+                return Err(Refused("hello: never with a gate credential".into()));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// `%` and digits: a pane id.
 pub fn is_pane_id(value: &str) -> bool {
     value
@@ -332,6 +418,74 @@ mod tests {
             assert!(!name.starts_with("kill"), "{name} ends a process");
             assert!(!name.starts_with("respawn"), "{name} ends a process");
         }
+    }
+
+    #[test]
+    fn the_rlxd_allowlist_is_exactly_the_reviewed_one() {
+        // A method added to RLXD_METHODS must be added here too, by someone who read rule 1:
+        // never pty.spawn, never pty.kill, never rlxd's start or stop.
+        assert_eq!(
+            RLXD_METHODS,
+            [
+                "hello",
+                "status",
+                "pty.list",
+                "pty.screen",
+                "pty.subscribe",
+                "pty.write",
+                "pty.resize",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_rlxd_allowlist_holds_no_lifecycle_method() {
+        for name in RLXD_METHODS {
+            assert!(
+                !RLXD_FORBIDDEN.contains(name),
+                "{name} must not be on the rlxd allowlist"
+            );
+            assert!(
+                !name.ends_with(".kill") && !name.ends_with(".spawn"),
+                "{name}"
+            );
+        }
+        for name in RLXD_FORBIDDEN {
+            assert!(Method::new(name).is_err(), "{name} was not refused");
+        }
+        assert_eq!(Method::new("pty.list").unwrap().name(), "pty.list");
+    }
+
+    #[test]
+    fn the_rlxd_allowlist_test_fails_when_a_lifecycle_method_is_added() {
+        // What the two tests above would see with pty.kill or pty.spawn added.
+        for added in [concat!("pty", ".kill"), concat!("pty", ".spawn")] {
+            let mut list = RLXD_METHODS.to_vec();
+            list.push(added);
+            assert_ne!(list, RLXD_METHODS, "the exact-list test fails");
+            assert!(
+                list.iter().any(|m| RLXD_FORBIDDEN.contains(m)),
+                "the no-lifecycle test fails"
+            );
+        }
+    }
+
+    #[test]
+    fn hello_is_only_ever_as_role_tui() {
+        let hello = Method::new("hello").unwrap();
+        let params = |role: &str| {
+            serde_json::json!({"token": "t", "role": role, "client": "rlx.app"})
+                .as_object()
+                .unwrap()
+                .clone()
+        };
+        assert!(hello.check(&params("tui")).is_ok());
+        for role in ["app", "cli", "remote", ""] {
+            assert!(hello.check(&params(role)).is_err(), "{role}");
+        }
+        let mut gated = params("tui");
+        gated.insert("gate_credential".into(), "x".into());
+        assert!(hello.check(&gated).is_err());
     }
 
     #[test]
@@ -457,7 +611,7 @@ mod tests {
     /// itself (which spells them in pieces) and test-only files are left out.
     pub(crate) fn destructive_literals(path: &str, source: &str) -> Vec<String> {
         let mut found = Vec::new();
-        for name in FORBIDDEN {
+        for name in FORBIDDEN.iter().chain(RLXD_FORBIDDEN) {
             if source.contains(&format!("\"{name}\"")) || source.contains(&format!("\"{name} ")) {
                 found.push(format!("{path} names {name}"));
             }
@@ -470,6 +624,11 @@ mod tests {
         // The scan below must be able to fail: a source that sends one is flagged.
         let planted = format!("Cmd::new(\"{}\")", FORBIDDEN[0]);
         assert_eq!(destructive_literals("planted.rs", &planted).len(), 1);
+        for method in [concat!("pty", ".kill"), concat!("pty", ".spawn")] {
+            let planted = format!("Method::new(\"{method}\")");
+            assert_eq!(destructive_literals("planted.rs", &planted).len(), 1);
+        }
+        assert!(destructive_literals("clean.rs", "Method::new(\"pty.write\")").is_empty());
         assert!(destructive_literals("clean.rs", "Cmd::new(\"list-panes\")").is_empty());
     }
 
@@ -566,6 +725,21 @@ mod tests {
         );
         // tmux is found in one place, and only the backend holds it.
         assert_eq!(starting("find(\"tmux\")"), ["terminal/tmux/mod.rs"]);
+        // rlxd is never run: it is reached at its socket (or pipe) only. No product source looks
+        // for an rlxd binary or names a subcommand that starts or stops it (`rlxd serve`,
+        // `rlxd here --start`, `rlxd stop`); only the rlxd tests' harness runs one.
+        assert_eq!(starting("find(\"rlxd"), Vec::<String>::new());
+        for (path, text) in &sources {
+            for start in ["\"serve\"", "\"--start\"", "\"--detach\"", "\"here\""] {
+                assert!(!text.contains(start), "{path} names {start}");
+            }
+            if path.starts_with("terminal/rlxd/") {
+                assert!(
+                    !text.contains(".command(") && !text.contains("Command::new("),
+                    "{path} starts a process"
+                );
+            }
+        }
         for (path, text) in &sources {
             if path.starts_with("terminal/tmux/") {
                 assert!(

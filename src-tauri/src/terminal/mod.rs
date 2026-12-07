@@ -1,9 +1,15 @@
 //! Terminals: a fleet agent's real pane, in the app (docs/architecture.md "Terminals").
 //!
-//! The UI talks to a [`backend::TerminalBackend`]; tmux is the only one today. Stability rules
-//! bind everything here: rlx.app never starts a tmux server and never ends a process (the
-//! allowlist, [`allowlist`]); the app quitting, crashing or being force-quit leaves every
-//! server and pane as it was; an agent's window is sized only when the user asks.
+//! The UI talks to [`Terminals`], which holds two [`backend::TerminalBackend`]s, tmux
+//! ([`tmux::TmuxBackend`]) and rlxd ([`rlxd::RlxdBackend`]), and picks one per agent by its
+//! fleet `host`: each agent's target says which ([`backend::Target`]). Stability rules bind
+//! everything here: rlx.app never starts a tmux server or rlxd, and never ends a process or a
+//! PTY (the allowlists, [`allowlist`]); the app quitting, crashing or being force-quit leaves
+//! every server, rlxd and PTY as it was; an agent's window (or PTY) is sized only when the
+//! user asks; a view opens only what the last agent list showed.
+//!
+//! The rlx home is resolved once ([`home`]): every rlx call carries it as `RLX_HOME`, and
+//! rlxd is reached at the same home.
 
 pub mod allowlist;
 pub mod backend;
@@ -11,15 +17,17 @@ pub mod backend;
 pub mod drive;
 pub mod env;
 pub mod fleet;
+pub mod home;
+pub mod rlxd;
 pub mod tmux;
 
 use backend::{
-    Input, PaneTarget, Sink, Socket, Status, TerminalBackend, TerminalError, ViewEvent, ViewId,
+    Host, Input, Sink, Socket, Status, Target, TerminalBackend, TerminalError, ViewEvent, ViewId,
 };
-use fleet::Agent;
-use std::collections::HashSet;
+use fleet::{Agent, Ptys, Rlx};
+use rlxd::RlxdBackend;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, Runtime};
@@ -54,7 +62,9 @@ fn private_server(var: Option<OsString>) -> Result<Option<Socket>, String> {
 
 struct Ready {
     tmux: TmuxBackend,
-    rlx: Option<PathBuf>,
+    rlxd: RlxdBackend,
+    /// rlx, with the resolved home: asked who the agents are when the server is its fleet.
+    rlx: Option<Rlx>,
     /// The server is rlx's fleet, so rlx is asked who its panes are.
     fleet: bool,
     /// Why nothing may be shown ([`SOCKET_VAR`] set to something that isn't a socket).
@@ -75,12 +85,14 @@ impl Ready {
 #[derive(Default)]
 pub struct Terminals {
     ready: OnceLock<Ready>,
-    /// The panes the last agent list showed: the only ones a view may open. What the UI sends
-    /// is checked against it, so the webview can't reach another server's or another pane.
-    listed: Mutex<HashSet<PaneTarget>>,
+    /// What the last agent list showed: the only panes and PTYs a view may open. What the UI
+    /// sends is checked against it, so the webview can't reach another server's pane, or a PTY
+    /// no listed agent has.
+    listed: Mutex<HashSet<Target>>,
     /// The views opened through [`Terminals::open`], so through that check: the only ones
-    /// typed into, sized or acknowledged.
-    opened: Mutex<HashSet<ViewId>>,
+    /// typed into, sized or acknowledged. Each is its backend's view, by the app's own id.
+    opened: Mutex<HashMap<ViewId, (Host, ViewId)>>,
+    next_view: Mutex<ViewId>,
 }
 
 impl Terminals {
@@ -93,9 +105,15 @@ impl Terminals {
                         Socket::parse(tmux::FLEET_SOCKET).expect("the fleet socket name is valid")
                     });
                     let env = env::ToolEnv::resolve();
-                    let rlx = env.find("rlx");
+                    // The one home: rlx is told it, and rlxd is reached at it.
+                    let home = home::resolve(&env, std::env::home_dir().as_deref());
+                    let rlx = env
+                        .find("rlx")
+                        .zip(home.as_deref())
+                        .map(|(path, home)| Rlx::new(path, &env, home));
                     Ready {
                         tmux: TmuxBackend::new(env, vec![socket]),
+                        rlxd: RlxdBackend::new(home.filter(|_| fleet)),
                         rlx,
                         fleet,
                         refused: None,
@@ -103,6 +121,7 @@ impl Terminals {
                 }
                 Err(reason) => Ready {
                     tmux: TmuxBackend::new(env::ToolEnv::current(), Vec::new()),
+                    rlxd: RlxdBackend::new(None),
                     rlx: None,
                     fleet: false,
                     refused: Some(reason),
@@ -113,30 +132,44 @@ impl Terminals {
     /// Over `tmux` alone (tests): no rlx, so its panes are listed as tmux names them.
     #[cfg(test)]
     fn over(tmux: TmuxBackend, refused: Option<String>) -> Self {
+        Self::with(tmux, RlxdBackend::new(None), None, refused)
+    }
+
+    /// Over the given backends and rlx (tests).
+    #[cfg(test)]
+    fn with(
+        tmux: TmuxBackend,
+        rlxd: RlxdBackend,
+        rlx: Option<Rlx>,
+        refused: Option<String>,
+    ) -> Self {
         let terminals = Self::default();
+        let fleet = rlx.is_some();
         let _ = terminals.ready.set(Ready {
             tmux,
-            rlx: None,
-            fleet: false,
+            rlxd,
+            rlx,
+            fleet,
             refused,
         });
         terminals
     }
 
-    fn listed(&self) -> std::sync::MutexGuard<'_, HashSet<PaneTarget>> {
+    fn listed(&self) -> std::sync::MutexGuard<'_, HashSet<Target>> {
         self.listed.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn opened(&self, view: ViewId) -> Result<(), TerminalError> {
+    fn opened(&self, view: ViewId) -> Result<(Host, ViewId), TerminalError> {
         let opened = self.opened.lock().unwrap_or_else(|p| p.into_inner());
-        if opened.contains(&view) {
-            Ok(())
-        } else {
-            Err(TerminalError::Refused(NOT_OPENED.into()))
-        }
+        opened
+            .get(&view)
+            .copied()
+            .ok_or_else(|| TerminalError::Refused(NOT_OPENED.into()))
     }
 
-    /// Whether anything can be shown. rlx's fleet needs rlx too: it names the agents.
+    /// Whether anything can be shown. rlx's fleet needs rlx too: it names the agents. With no
+    /// tmux server (or no tmux, as on Windows), rlx may still list rlxd agents, so the list is
+    /// asked for: it says "No rlx fleet is running" itself when there are none.
     pub fn status(&self) -> Status {
         let ready = self.get();
         if let Some(reason) = &ready.refused {
@@ -145,6 +178,9 @@ impl Terminals {
             };
         }
         match ready.tmux.status() {
+            Status::Unavailable { .. } | Status::NoFleet if ready.fleet && ready.rlx.is_some() => {
+                Status::Ready
+            }
             Status::Unavailable { reason } => Status::Unavailable { reason },
             _ if ready.fleet && ready.rlx.is_none() => Status::Unavailable {
                 reason: NO_RLX.into(),
@@ -153,15 +189,20 @@ impl Terminals {
         }
     }
 
-    /// rlx's agents joined with the fleet server's panes.
+    /// rlx's agents joined with the fleet server's panes and rlxd's PTYs.
     pub fn agents(&self) -> Result<Vec<Agent>, TerminalError> {
         let ready = self.get();
         ready.allowed()?;
-        let panes = ready.tmux.list_panes()?;
+        // No tmux server (or no tmux) is no tmux panes: rlx may still list rlxd agents.
+        let (panes, no_panes) = match ready.tmux.list_panes() {
+            Ok(panes) => (panes, None),
+            Err(error) if ready.fleet && ready.rlx.is_some() => (Vec::new(), Some(error)),
+            Err(error) => return Err(error),
+        };
         let listings = match (&ready.rlx, ready.fleet) {
             (Some(rlx), true) => {
                 // rlx's projects; the fleet server's session names only when rlx can't say.
-                let codenames = fleet::projects(rlx, ready.tmux.env()).unwrap_or_else(|| {
+                let codenames = rlx.projects().unwrap_or_else(|| {
                     let mut names: Vec<String> = panes
                         .iter()
                         .filter_map(|p| fleet::codename(&p.session).map(str::to_owned))
@@ -170,44 +211,86 @@ impl Terminals {
                     names.dedup();
                     names
                 });
-                fleet::listings(rlx, ready.tmux.env(), &codenames)
+                rlx.listings(&codenames)
             }
             _ => Vec::new(),
         };
-        let agents = fleet::join(&panes, &listings);
+        let mut agents = fleet::join(&panes, &listings);
+        let rlxd_agents = agents.iter().any(|a| a.host == Host::Rlxd);
+        if let Some(error) = no_panes
+            && !rlxd_agents
+        {
+            // A tmux-only fleet with no server: as before rlxd, "No rlx fleet is running".
+            // Nothing is listed now, so nothing may be opened.
+            self.listed().clear();
+            ready.rlxd.keep(false);
+            return Err(error);
+        }
+        // rlxd is asked only while the list has an rlxd agent (lazy: rule 2).
+        ready.rlxd.keep(rlxd_agents);
+        if rlxd_agents {
+            let ptys = match ready.rlxd.list_panes() {
+                Ok(ptys) => Ptys::Listed(
+                    ptys.into_iter()
+                        .filter_map(|p| {
+                            backend::PtyId::parse(&p.pty_id)
+                                .ok()
+                                .map(|id| (id, p.cols, p.rows))
+                        })
+                        .collect(),
+                ),
+                // Not running, or too old: the rows stay, and opening one says why.
+                Err(_) => Ptys::Unknown,
+            };
+            fleet::with_ptys(&mut agents, &ptys);
+        }
         *self.listed() = agents.iter().filter_map(|a| a.target.clone()).collect();
         Ok(agents)
     }
 
-    /// Opens a view of `target`, which must be a pane the last agent list showed.
-    pub fn open(&self, target: &PaneTarget, sink: Sink) -> Result<ViewId, TerminalError> {
+    /// Opens a view of `target`, which must be a pane (or PTY) the last agent list showed. Its
+    /// host picks the backend.
+    pub fn open(&self, target: &Target, sink: Sink) -> Result<ViewId, TerminalError> {
         let ready = self.get();
         ready.allowed()?;
         if !self.listed().contains(target) {
             return Err(TerminalError::Refused(NOT_LISTED.into()));
         }
-        // rlxd later: the agent's host picks the backend.
-        let view = ready.tmux.open(target, sink)?;
+        let (host, inner) = match target {
+            Target::Tmux(pane) => (Host::Tmux, ready.tmux.open(pane, sink)?),
+            Target::Rlxd(pty) => (Host::Rlxd, ready.rlxd.open(pty, sink)?),
+        };
+        let view = {
+            let mut next = self.next_view.lock().unwrap_or_else(|p| p.into_inner());
+            *next += 1;
+            *next
+        };
         self.opened
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .insert(view);
+            .insert(view, (host, inner));
         Ok(view)
     }
 
     pub fn write(&self, view: ViewId, input: Input) -> Result<(), TerminalError> {
-        self.opened(view)?;
-        self.get().tmux.write(view, input)
+        match self.opened(view)? {
+            (Host::Tmux, inner) => self.get().tmux.write(inner, input),
+            (Host::Rlxd, inner) => self.get().rlxd.write(inner, input),
+        }
     }
 
     pub fn resize(&self, view: ViewId, cols: u16, rows: u16) -> Result<(), TerminalError> {
-        self.opened(view)?;
-        self.get().tmux.resize(view, cols, rows)
+        match self.opened(view)? {
+            (Host::Tmux, inner) => self.get().tmux.resize(inner, cols, rows),
+            (Host::Rlxd, inner) => self.get().rlxd.resize(inner, cols, rows),
+        }
     }
 
     pub fn ack(&self, view: ViewId, bytes: usize) {
-        if self.opened(view).is_ok() {
-            self.get().tmux.ack(view, bytes);
+        match self.opened(view) {
+            Ok((Host::Tmux, inner)) => self.get().tmux.ack(inner, bytes),
+            Ok((Host::Rlxd, inner)) => self.get().rlxd.ack(inner, bytes),
+            Err(_) => {}
         }
     }
 
@@ -217,13 +300,15 @@ impl Terminals {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(&view);
-        if opened {
-            self.get().tmux.close(view);
+        match opened {
+            Some((Host::Tmux, inner)) => self.get().tmux.close(inner),
+            Some((Host::Rlxd, inner)) => self.get().rlxd.close(inner),
+            None => {}
         }
     }
 }
 
-/// Runs `work` off the async runtime's threads: tmux and rlx calls block.
+/// Runs `work` off the async runtime's threads: tmux, rlx and rlxd calls block.
 async fn blocking<R: Runtime, T: Send + 'static>(
     app: AppHandle<R>,
     work: impl FnOnce(&Terminals) -> Result<T, TerminalError> + Send + 'static,
@@ -246,7 +331,7 @@ pub async fn terminal_agents<R: Runtime>(app: AppHandle<R>) -> Result<Vec<Agent>
 #[tauri::command]
 pub async fn terminal_open<R: Runtime>(
     app: AppHandle<R>,
-    target: PaneTarget,
+    target: Target,
     events: Channel<ViewEvent>,
 ) -> Result<ViewId, TerminalError> {
     let sink: Sink = Arc::new(move |event| {
@@ -302,6 +387,7 @@ pub async fn terminal_close<R: Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use backend::PaneTarget;
 
     #[test]
     fn a_private_server_that_isn_t_a_socket_is_refused_never_the_fleet() {
@@ -344,11 +430,11 @@ mod tests {
             return;
         };
         let terminals = Terminals::over(a.backend(), None);
-        let mine = PaneTarget {
+        let mine = Target::Tmux(PaneTarget {
             socket: a.socket.clone(),
             pane_id: a.first_pane(),
-        };
-        let refused = |target: &PaneTarget| {
+        });
+        let refused = |target: &Target| {
             matches!(
                 terminals.open(target, recorder().0),
                 Err(TerminalError::Refused(ref why)) if why == NOT_LISTED
@@ -365,15 +451,15 @@ mod tests {
             std::slice::from_ref(&mine)
         );
         // Another server's pane, and this pane id on another server, are refused.
-        let theirs = PaneTarget {
+        let theirs = Target::Tmux(PaneTarget {
             socket: b.socket.clone(),
             pane_id: b.first_pane(),
-        };
+        });
         assert!(refused(&theirs));
-        assert!(refused(&PaneTarget {
+        assert!(refused(&Target::Tmux(PaneTarget {
             socket: b.socket.clone(),
-            pane_id: mine.pane_id.clone(),
-        }));
+            pane_id: mine.pane().unwrap().pane_id.clone(),
+        })));
         assert!(
             b.clients().is_empty(),
             "nothing attached to the other server"
@@ -389,5 +475,232 @@ mod tests {
         terminals.close(view);
         assert!(not_opened(terminals.write(view, text())));
         assert!(not_opened(terminals.resize(view, 80, 24)));
+    }
+}
+
+/// Terminals over a private tmux server, a private rlxd and a stand-in rlx that prints a fleet
+/// listing the test writes: never rlx's fleet, the real home or its rlxd.
+#[cfg(all(test, unix))]
+mod fleet_tests {
+    use super::*;
+    use backend::{PaneTarget, PtyTarget};
+    use rlxd::testkit::{LIMIT, TestRlxd};
+    use std::path::{Path, PathBuf};
+    use tmux::testkit::{Shown, TestServer, eventually, recorder};
+
+    /// A stand-in rlx in `dir`: one project, `demo`, whose `fleet ls` is `dir/listing.json`.
+    fn fake_rlx(dir: &Path, home: &Path) -> Rlx {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("rlx");
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\ncase \"$2\" in project) echo '[{{\"codename\": \"demo\"}}]' ;; \
+                 *) cat '{}' ;; esac\n",
+                dir.join("listing.json").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Rlx::new(path, &env::ToolEnv::current(), home)
+    }
+
+    fn list(dir: &Path, agents: &[serde_json::Value]) {
+        let listing = serde_json::json!({
+            "project": {"id": "prj_demo"}, "name": "demo-app", "codename": "demo",
+            "tmux_session": "asq-demo", "spawn_host": "rlxd", "agents": agents
+        });
+        std::fs::write(dir.join("listing.json"), listing.to_string()).unwrap();
+    }
+
+    /// A row in 0.11.0's pinned shape: every key, the other host's null.
+    fn row(label: &str, tmux: Option<(&str, &str)>, pty: Option<&str>) -> serde_json::Value {
+        serde_json::json!({
+            "agent": {"id": format!("agt_{label}"), "project_id": "prj_demo", "label": label,
+                      "role": "coder", "tmux_socket": tmux.map(|t| t.0),
+                      "pane_id": tmux.map(|t| t.1), "socket_path": null, "pty_id": pty,
+                      "cwd": "/work/demo", "created_at": "2026-12-07T10:00:00Z",
+                      "ended_at": null},
+            "state": "live", "host": if pty.is_some() { "rlxd" } else { "tmux" },
+            "tmux_session": tmux.map(|_| "asq-demo"), "socket_at": null, "held": false
+        })
+    }
+
+    fn no_server() -> TmuxBackend {
+        let name = format!("rlxapp-test-{}-none", std::process::id());
+        TmuxBackend::new(env::ToolEnv::current(), vec![Socket::parse(&name).unwrap()])
+    }
+
+    fn scratch(rlxd: &TestRlxd) -> PathBuf {
+        let dir = rlxd.home().join("fake-rlx");
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn an_rlxd_view_opens_only_a_pty_the_agent_list_showed() {
+        let Some(rlxd) = TestRlxd::start() else {
+            return;
+        };
+        let mine = Target::Rlxd(rlxd.spawn("sleep 600"));
+        let theirs = Target::Rlxd(rlxd.spawn("sleep 600"));
+        let Target::Rlxd(PtyTarget { pty_id }) = &mine else {
+            unreachable!()
+        };
+        let dir = scratch(&rlxd);
+        list(&dir, &[row("coder", None, Some(pty_id.as_str()))]);
+        let terminals = Terminals::with(
+            no_server(),
+            rlxd.backend(),
+            Some(fake_rlx(&dir, rlxd.home())),
+            None,
+        );
+        let refused = |target: &Target| {
+            matches!(
+                terminals.open(target, recorder().0),
+                Err(TerminalError::Refused(ref why)) if why == NOT_LISTED
+            )
+        };
+        // Nothing is listed yet, and nothing has connected to rlxd.
+        assert!(refused(&mine));
+        assert_eq!(rlxd.tui_clients(), 0);
+        // No tmux server: the list is rlx's rlxd agent alone.
+        assert_eq!(terminals.status(), Status::Ready);
+        let agents = terminals.agents().unwrap();
+        assert_eq!(agents.len(), 1);
+        assert_eq!((agents[0].host, agents[0].cols), (Host::Rlxd, Some(80)));
+        assert_eq!(agents[0].target.as_ref(), Some(&mine));
+        // Another PTY of the same rlxd, unlisted, is refused.
+        assert!(refused(&theirs));
+        let not_opened = |result: Result<(), TerminalError>| matches!(result, Err(TerminalError::Refused(ref why)) if why == NOT_OPENED);
+        let text = || Input::Text { data: "x".into() };
+        assert!(not_opened(terminals.write(0, text())));
+        assert!(not_opened(terminals.resize(0, 80, 24)));
+        let view = terminals.open(&mine, recorder().0).unwrap();
+        terminals.write(view, text()).unwrap();
+        terminals.close(view);
+        assert!(not_opened(terminals.write(view, text())));
+        assert!(not_opened(terminals.resize(view, 80, 24)));
+        // Listed, an rlxd agent holds the request connection...
+        eventually(LIMIT, "one tui client", || rlxd.tui_clients() == 1);
+        // ... and once the list has none, it is let go of: rlxd sees no tui client.
+        list(&dir, &[]);
+        assert_eq!(terminals.agents(), Err(TerminalError::NoFleet));
+        eventually(LIMIT, "no tui client", || rlxd.tui_clients() == 0);
+        assert!(refused(&mine), "the list no longer shows it");
+    }
+
+    #[test]
+    fn an_rlxd_agent_with_no_rlxd_running_says_so_and_starts_nothing() {
+        let Some(rlxd) = TestRlxd::start() else {
+            return;
+        };
+        let pty = rlxd.spawn("sleep 600");
+        let dir = scratch(&rlxd);
+        let Target::Rlxd(PtyTarget { pty_id }) = Target::Rlxd(pty) else {
+            unreachable!()
+        };
+        list(&dir, &[row("coder", None, Some(pty_id.as_str()))]);
+        // rlx's home has no rlxd: an empty temp home.
+        let empty = rlxd::testkit::temp_home("empty");
+        let terminals = Terminals::with(
+            no_server(),
+            RlxdBackend::new(Some(empty.clone())),
+            Some(fake_rlx(&dir, &empty)),
+            None,
+        );
+        let agents = terminals.agents().unwrap();
+        // Listed, with its target kept, so opening it says why.
+        let target = agents[0].target.clone().unwrap();
+        assert_eq!(
+            terminals.open(&target, recorder().0),
+            Err(TerminalError::Unavailable(rlxd::conn::NOT_RUNNING.into()))
+        );
+        assert_eq!(std::fs::read_dir(&empty).unwrap().count(), 0);
+        std::fs::remove_dir_all(&empty).unwrap();
+    }
+
+    #[test]
+    fn a_mixed_fleet_opens_each_agent_through_its_own_backend() {
+        let Some(rlxd) = TestRlxd::start() else {
+            return;
+        };
+        let Some(server) = TestServer::start(
+            "printf 'TMUX-SIDE\\n'; while read line; do echo \"tmux:$line\"; done",
+        ) else {
+            return;
+        };
+        let pty =
+            rlxd.spawn("printf 'RLXD-SIDE\\n'; while read line; do echo \"rlxd:$line\"; done");
+        let pane = server.first_pane();
+        let dir = scratch(&rlxd);
+        list(
+            &dir,
+            &[
+                row("manager", Some((&server.name, &pane)), None),
+                row("coder", None, Some(pty.pty_id.as_str())),
+            ],
+        );
+        let terminals = Terminals::with(
+            server.backend(),
+            rlxd.backend(),
+            Some(fake_rlx(&dir, rlxd.home())),
+            None,
+        );
+        assert_eq!(terminals.status(), Status::Ready);
+        let agents = terminals.agents().unwrap();
+        let rows: Vec<_> = agents
+            .iter()
+            .map(|a| (a.label.as_str(), a.host, a.target.clone()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (
+                    "manager",
+                    Host::Tmux,
+                    Some(Target::Tmux(PaneTarget {
+                        socket: server.socket.clone(),
+                        pane_id: pane.clone()
+                    }))
+                ),
+                ("coder", Host::Rlxd, Some(Target::Rlxd(pty.clone()))),
+            ]
+        );
+        let mut views = Vec::new();
+        for (agent, word) in agents.iter().zip(["tmux", "rlxd"]) {
+            let (sink, rx) = recorder();
+            let view = terminals
+                .open(agent.target.as_ref().unwrap(), sink)
+                .unwrap();
+            let mut shown = Shown::default();
+            let side = format!("{}-SIDE", word.to_uppercase());
+            shown.until(&rx, LIMIT, |s| {
+                s.screens.last().is_some_and(|(_, _, d)| d.contains(&side))
+            });
+            terminals
+                .write(
+                    view,
+                    Input::Text {
+                        data: "hi\r".into(),
+                    },
+                )
+                .unwrap();
+            let echo = format!("{word}:hi");
+            shown.until(&rx, LIMIT, |s| s.output.contains(&echo));
+            views.push(view);
+        }
+        // Each through its own backend: one tmux control client, and rlxd's request and
+        // stream connections.
+        assert_eq!(server.clients().len(), 1);
+        assert_eq!(rlxd.tui_clients(), 2);
+        for view in views {
+            terminals.close(view);
+        }
+        eventually(LIMIT, "the control client detached", || {
+            server.clients().is_empty()
+        });
+        // Still listed: the request connection stays, the stream's is gone.
+        eventually(LIMIT, "one tui client", || rlxd.tui_clients() == 1);
     }
 }

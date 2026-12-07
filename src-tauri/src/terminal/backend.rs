@@ -1,18 +1,16 @@
-//! The interface a terminal host implements: tmux now ([`super::tmux::TmuxBackend`]), rlxd
-//! later. The UI and the Tauri commands talk to this, never to tmux.
+//! The interface a terminal host implements: tmux ([`super::tmux::TmuxBackend`]) and rlxd
+//! ([`super::rlxd::RlxdBackend`]). The UI and the Tauri commands talk to [`super::Terminals`],
+//! which picks the backend per agent by its fleet `host`, never to tmux or rlxd directly.
 //!
-//! // rlxd later: `RlxdBackend` connects to the home's rlxd with hello
-//! // {role: "tui", client: "rlx.app"} and its rlxd/token. That role may call every PTY
-//! // method (rlx rc/0.11.0 rlxd/README.md "PTYs"), and the mapping is one to one:
-//! //   list_panes -> pty.list
-//! //   open       -> pty.subscribe {pty_id, read_only: false}: pty.snapshot is the
-//! //                 first `ViewEvent::Screen`, pty.output is `Output`, pty.exited `Ended`
-//! //                 (a client too slow gets a fresh snapshot, so `ack` is a no-op there)
-//! //   write      -> pty.write {pty_id, text | keys | paste}
-//! //   resize     -> pty.resize
-//! //   close      -> the subscription dropped
-//! // The host is chosen PER AGENT: `rlx fleet ls` will say `host` ("tmux" | "rlxd") and a
-//! // handle; a row with no host is tmux's.
+//! The two map one to one:
+//!
+//! | here        | tmux (control mode)                         | rlxd (role `tui`)                      |
+//! |-------------|---------------------------------------------|----------------------------------------|
+//! | list_panes  | `list-panes -a`                             | `pty.list`                             |
+//! | open        | `capture-pane` seed, then `%output`         | `pty.subscribe {read_only: false}`, `pty.screen`, then `pty.output` |
+//! | write       | `send-keys -H` / key name / `paste-buffer -p` | `pty.write {text | keys | paste}`     |
+//! | resize      | `resize-window` (the user asked)            | `pty.resize` (the user asked)          |
+//! | close       | the control client detached                 | the stream's connection closed         |
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -80,6 +78,104 @@ pub struct PaneTarget {
     pub pane_id: String,
 }
 
+/// An rlxd PTY's id: 128 random bits as 32 lowercase hex digits (rlxd's own check,
+/// `check_pty_id`). One that arrives from the UI is checked as it is read.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct PtyId(String);
+
+impl TryFrom<String> for PtyId {
+    type Error = TerminalError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::parse(&value)
+    }
+}
+
+impl From<PtyId> for String {
+    fn from(id: PtyId) -> Self {
+        id.0
+    }
+}
+
+impl PtyId {
+    pub fn parse(value: &str) -> Result<Self, TerminalError> {
+        rlxd_client::proto::check_pty_id("pty_id", value)
+            .map(|()| Self(value.to_owned()))
+            .map_err(|_| TerminalError::Refused(format!("{value:?} is not an rlxd pty id")))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// One PTY on the home's rlxd.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PtyTarget {
+    pub pty_id: PtyId,
+}
+
+/// What a view opens: an agent's tmux pane or its rlxd PTY, by the agent's fleet `host`.
+/// Serialized with the host as its tag: `{"host": "tmux", "socket", "paneId"}` or
+/// `{"host": "rlxd", "ptyId"}`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "host", rename_all = "lowercase")]
+pub enum Target {
+    Tmux(PaneTarget),
+    Rlxd(PtyTarget),
+}
+
+impl Target {
+    pub fn host(&self) -> Host {
+        match self {
+            Self::Tmux(_) => Host::Tmux,
+            Self::Rlxd(_) => Host::Rlxd,
+        }
+    }
+
+    /// The tmux pane, when it is one.
+    pub fn pane(&self) -> Option<&PaneTarget> {
+        match self {
+            Self::Tmux(pane) => Some(pane),
+            Self::Rlxd(_) => None,
+        }
+    }
+}
+
+impl From<PaneTarget> for Target {
+    fn from(pane: PaneTarget) -> Self {
+        Self::Tmux(pane)
+    }
+}
+
+/// Which backend holds an agent's terminal: fleet ls's `host`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Host {
+    Tmux,
+    Rlxd,
+}
+
+impl Host {
+    /// fleet ls's `host`: "rlxd", else tmux (a row without one, as rlx 0.10.2.1 prints, is
+    /// tmux's).
+    pub fn of(host: Option<&str>) -> Self {
+        match host {
+            Some("rlxd") => Self::Rlxd,
+            _ => Self::Tmux,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Tmux => "tmux",
+            Self::Rlxd => "rlxd",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PaneInfo {
@@ -95,8 +191,9 @@ pub struct PaneInfo {
     pub command: String,
 }
 
-/// What the user typed. Text and bytes go as bytes (`send-keys -H`), keys by tmux key name
-/// (so tmux encodes them as the pane's modes need), a paste as a paste (`paste-buffer -p`).
+/// What the user typed. Text and bytes go as bytes (`send-keys -H`; rlxd: `text`), keys by
+/// tmux key name (so tmux, or rlxd, encodes them as the pane's modes need), a paste as a paste
+/// (`paste-buffer -p`; rlxd: `paste`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Input {
@@ -124,7 +221,8 @@ pub enum ViewEvent {
     Screen { cols: u16, rows: u16, data: String },
     /// What the pane printed since, to be written as it is.
     Output { data: String },
-    /// Nothing more will come: the pane, its session or its server is gone.
+    /// Nothing more will come: the pane, its session or its server is gone (rlxd: the PTY's
+    /// process ended, the PTY was killed, or rlxd stopped).
     Ended { reason: String },
 }
 
@@ -149,6 +247,8 @@ pub enum TerminalError {
     NotFound(String),
     Refused(String),
     Tmux(String),
+    /// What rlxd answered, when it isn't one of the above.
+    Rlxd(String),
 }
 
 impl fmt::Display for TerminalError {
@@ -159,6 +259,7 @@ impl fmt::Display for TerminalError {
             Self::NotFound(what) => write!(f, "{what} is gone"),
             Self::Refused(why) => write!(f, "{why}"),
             Self::Tmux(said) => write!(f, "tmux: {said}"),
+            Self::Rlxd(said) => write!(f, "rlxd: {said}"),
         }
     }
 }
@@ -181,14 +282,19 @@ pub type Sink = Arc<dyn Fn(ViewEvent) + Send + Sync>;
 /// it, resize it and close the view. Closing a view, or dropping the backend, never ends a
 /// pane or its server.
 pub trait TerminalBackend: Send + Sync {
+    /// What a view opens: a tmux pane ([`PaneTarget`]), an rlxd PTY ([`PtyTarget`]).
+    type Target;
+    /// What the backend lists.
+    type Pane;
     fn status(&self) -> Status;
-    fn list_panes(&self) -> Result<Vec<PaneInfo>, TerminalError>;
-    fn open(&self, target: &PaneTarget, sink: Sink) -> Result<ViewId, TerminalError>;
+    fn list_panes(&self) -> Result<Vec<Self::Pane>, TerminalError>;
+    fn open(&self, target: &Self::Target, sink: Sink) -> Result<ViewId, TerminalError>;
     fn write(&self, view: ViewId, input: Input) -> Result<(), TerminalError>;
     /// Sizes the pane's window: an explicit user action only, never a view's own size.
     fn resize(&self, view: ViewId, cols: u16, rows: u16) -> Result<(), TerminalError>;
     /// The view has written `bytes` more of its output (UTF-16 code units, as the UI counts):
-    /// flow control, so a slow view is caught up with a fresh screen and never holds tmux back.
+    /// flow control, so a slow view is caught up with a fresh screen and never holds tmux (or
+    /// rlxd) back.
     fn ack(&self, view: ViewId, bytes: usize);
     fn close(&self, view: ViewId);
 }
@@ -226,6 +332,35 @@ mod tests {
             serde_json::to_value(&target).unwrap(),
             serde_json::json!({"socket": "/tmp/tmux-501/asq", "paneId": "%3"})
         );
+    }
+
+    #[test]
+    fn a_target_is_tagged_with_its_host_and_checked_as_it_is_read() {
+        let tmux: Target =
+            serde_json::from_str(r#"{"host":"tmux","socket":"asq","paneId":"%3"}"#).unwrap();
+        assert_eq!(tmux.host(), Host::Tmux);
+        assert_eq!(tmux.pane().unwrap().pane_id, "%3");
+        let id = "0123456789abcdef0123456789abcdef";
+        let rlxd: Target =
+            serde_json::from_str(&format!(r#"{{"host":"rlxd","ptyId":"{id}"}}"#)).unwrap();
+        assert_eq!(rlxd.host(), Host::Rlxd);
+        assert_eq!(
+            serde_json::to_value(&rlxd).unwrap(),
+            serde_json::json!({"host": "rlxd", "ptyId": id})
+        );
+        for bad in [
+            r#"{"host":"rlxd","ptyId":"0123456789ABCDEF0123456789ABCDEF"}"#,
+            r#"{"host":"rlxd","ptyId":"0123"}"#,
+            r#"{"host":"rlxd","ptyId":"../../x"}"#,
+            r#"{"host":"rlxd","socket":"asq","paneId":"%1"}"#,
+            r#"{"host":"other","socket":"asq","paneId":"%1"}"#,
+            r#"{"socket":"asq","paneId":"%1"}"#,
+        ] {
+            assert!(serde_json::from_str::<Target>(bad).is_err(), "{bad}");
+        }
+        assert_eq!(Host::of(None), Host::Tmux);
+        assert_eq!(Host::of(Some("tmux")), Host::Tmux);
+        assert_eq!(Host::of(Some("rlxd")), Host::Rlxd);
     }
 
     #[test]
