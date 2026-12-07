@@ -11,7 +11,7 @@ import { SessionControls } from "../sessions/NewSession.tsx";
 import { useChrome } from "./useChrome.ts";
 import { WindowButtons } from "./WindowChrome.tsx";
 
-const DEV_SCREENS = new Set<ScreenName>(["runs", "fleet", "board", "panes"]);
+const DEV_SCREENS = new Set<ScreenName>(["runs", "fleet", "board", "panes", "terminals"]);
 
 const MIN_SIDEBAR = 200;
 const MAX_SIDEBAR = 380;
