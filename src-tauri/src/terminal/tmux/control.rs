@@ -652,7 +652,14 @@ fn read_pipe(
             }
         }
         if reader.buffer().is_empty() {
-            flush(&state);
+            let behind = flush(&state);
+            if !behind.is_empty()
+                && let Some(client) = client.upgrade()
+            {
+                for view in behind {
+                    let _ = client.resync(view);
+                }
+            }
         }
     }
     flush(&state);
@@ -741,12 +748,16 @@ fn answer(state: &Mutex<State>, reply: Reply) {
     }
 }
 
-/// Sends each view what its pane printed since the last flush.
-fn flush(state: &Mutex<State>) {
+/// Sends each view what its pane printed since the last flush. A view that would go over
+/// [`HIGH_WATER`] is sent nothing more until it has acknowledged everything it was sent
+/// ([`ControlClient::ack`]), then given a fresh screen. Returns the views that fell behind
+/// with nothing left to acknowledge: they need that screen now.
+fn flush(state: &Mutex<State>) -> Vec<ViewId> {
     let mut events = Vec::new();
+    let mut behind = Vec::new();
     {
         let mut s = lock(state);
-        for v in s.views.values_mut() {
+        for (id, v) in s.views.iter_mut() {
             if v.out.is_empty() {
                 continue;
             }
@@ -755,20 +766,25 @@ fn flush(state: &Mutex<State>) {
             if text.is_empty() {
                 continue;
             }
-            // Counted as the UI counts what it wrote: UTF-16 code units.
-            v.unacked += text.encode_utf16().count();
-            if v.unacked > HIGH_WATER {
-                // Too far behind: send nothing more until it catches up, then a fresh screen.
+            // Counted as the UI counts what it wrote: UTF-16 code units. Only what is sent is
+            // counted, since only that can be acknowledged.
+            let units = text.encode_utf16().count();
+            if v.unacked + units > HIGH_WATER {
                 v.lagging = true;
                 v.carry.clear();
+                if v.unacked == 0 {
+                    behind.push(*id);
+                }
                 continue;
             }
+            v.unacked += units;
             events.push((v.sink.clone(), ViewEvent::Output { data: text }));
         }
     }
     for (sink, event) in events {
         sink(event);
     }
+    behind
 }
 
 #[cfg(test)]
@@ -841,5 +857,66 @@ mod tests {
         ] {
             assert!(!is_key_name(bad), "{bad:?}");
         }
+    }
+
+    /// A state with one view, 1, whose sink records what it is sent.
+    fn one_view(unacked: usize) -> (Mutex<State>, Arc<Mutex<Vec<ViewEvent>>>) {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let record = sent.clone();
+        let mut state = State::default();
+        state.views.insert(
+            1,
+            View {
+                pane: "%1".into(),
+                sink: Arc::new(move |event| record.lock().unwrap().push(event)),
+                awaiting: None,
+                carry: Utf8Carry::default(),
+                out: Vec::new(),
+                unacked,
+                lagging: false,
+            },
+        );
+        (Mutex::new(state), sent)
+    }
+
+    fn pend(state: &Mutex<State>, bytes: &[u8]) {
+        lock(state)
+            .views
+            .get_mut(&1)
+            .unwrap()
+            .out
+            .extend_from_slice(bytes);
+    }
+
+    #[test]
+    fn a_view_counts_only_what_it_was_sent() {
+        let (state, sent) = one_view(0);
+        pend(&state, b"hello");
+        assert!(flush(&state).is_empty());
+        assert_eq!(lock(&state).views[&1].unacked, 5);
+        assert_eq!(sent.lock().unwrap().len(), 1);
+
+        // Over the high-water mark: not sent, so not counted, and the view waits to catch up.
+        let (state, sent) = one_view(HIGH_WATER - 10);
+        pend(&state, &[b'x'; 100]);
+        assert!(
+            flush(&state).is_empty(),
+            "it still has output to acknowledge"
+        );
+        let s = lock(&state);
+        let v = &s.views[&1];
+        assert_eq!((v.unacked, v.lagging), (HIGH_WATER - 10, true));
+        assert!(sent.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_view_behind_with_nothing_to_acknowledge_is_resynced_at_once() {
+        let (state, sent) = one_view(0);
+        pend(&state, &vec![b'x'; HIGH_WATER + 1]);
+        assert_eq!(flush(&state), [1]);
+        let s = lock(&state);
+        let v = &s.views[&1];
+        assert_eq!((v.unacked, v.lagging), (0, true));
+        assert!(sent.lock().unwrap().is_empty());
     }
 }

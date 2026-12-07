@@ -77,6 +77,20 @@ pub const FORBIDDEN: &[&str] = &[
     concat!("server", "-access"),
     concat!("display", "-popup"),
     concat!("command", "-prompt"),
+    // Layout, the current window and the window's options: rlx's TUI and the agents' own
+    // clients would see them change (and resize-pane could shrink an agent's pane).
+    concat!("resize", "-pane"),
+    concat!("select", "-layout"),
+    concat!("next", "-layout"),
+    concat!("previous", "-layout"),
+    concat!("rotate", "-window"),
+    concat!("next", "-window"),
+    concat!("previous", "-window"),
+    concat!("last", "-window"),
+    concat!("last", "-pane"),
+    concat!("set", "-window-option"),
+    concat!("send", "-prefix"),
+    concat!("copy", "-mode"),
 ];
 
 /// The prefix of every paste buffer the app makes; it touches no other buffer.
@@ -484,5 +498,81 @@ mod tests {
             }
         }
         assert_eq!(offenders, Vec::<String>::new());
+    }
+
+    /// Product sources (test files and `#[cfg(test)]` modules left out), with their paths
+    /// relative to src/.
+    fn product_sources() -> Vec<(String, String)> {
+        let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+        let mut found = Vec::new();
+        let mut dirs = vec![root.to_path_buf()];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).expect("src dir").flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default();
+                if !name.ends_with(".rs") || name == "tests.rs" || name == "testkit.rs" {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path)
+                    .expect("readable")
+                    .replace("\r\n", "\n");
+                let product = text
+                    .split("#[cfg(test)]\nmod tests")
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned();
+                let relative = path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                found.push((relative, product));
+            }
+        }
+        found.sort();
+        found
+    }
+
+    /// Everything the scans above check rests on every tmux process being started in one of
+    /// two files, with argv from a [`Cmd`]. A tmux spawned anywhere else (with an alias such
+    /// as `killp`, which the literal scan can't see) fails here first.
+    #[test]
+    fn only_the_reviewed_files_start_processes_and_only_two_start_tmux() {
+        let sources = product_sources();
+        let starting = |needle: &str| -> Vec<String> {
+            sources
+                .iter()
+                .filter(|(_, text)| text.contains(needle))
+                .map(|(path, _)| path.clone())
+                .collect()
+        };
+        // std's Command is built in one place, ToolEnv (which also runs the login shell).
+        assert_eq!(starting("Command::new("), ["terminal/env.rs"]);
+        // ToolEnv::command: rlx's listings, and tmux.
+        assert_eq!(
+            starting(".command("),
+            [
+                "terminal/fleet.rs",
+                "terminal/tmux/control.rs",
+                "terminal/tmux/mod.rs"
+            ]
+        );
+        // tmux is found in one place, and only the backend holds it.
+        assert_eq!(starting("find(\"tmux\")"), ["terminal/tmux/mod.rs"]);
+        for (path, text) in &sources {
+            if path.starts_with("terminal/tmux/") {
+                assert!(
+                    !text.contains("Command::new("),
+                    "{path} builds a command outside ToolEnv"
+                );
+            }
+        }
     }
 }

@@ -18,10 +18,25 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::sync::Arc;
 
-/// Which server a pane is on: a socket name (`tmux -L`) or a socket path (`tmux -S`).
+/// Which server a pane is on: a socket name (`tmux -L`) or a socket path (`tmux -S`). One
+/// that arrives from the UI is checked as it is read ([`Socket::parse`]), like any other.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
+#[serde(try_from = "String", into = "String")]
 pub struct Socket(String);
+
+impl TryFrom<String> for Socket {
+    type Error = TerminalError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::parse(&value)
+    }
+}
+
+impl From<Socket> for String {
+    fn from(socket: Socket) -> Self {
+        socket.0
+    }
+}
 
 impl Socket {
     /// A name has letters, digits, `.`, `_` and `-` only; a path is absolute.
@@ -57,7 +72,7 @@ impl Socket {
 }
 
 /// One pane a backend can show: where it is, and what tmux says of it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PaneTarget {
     pub socket: Socket,
@@ -195,6 +210,22 @@ mod tests {
         for bad in ["", "a b", "../x", "x;y", "-L", "tmp/asq", "C:\\tmp\\asq"] {
             assert!(Socket::parse(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_socket_from_the_ui_is_checked_as_it_is_read() {
+        let target: PaneTarget =
+            serde_json::from_str(r#"{"socket":"/tmp/tmux-501/asq","paneId":"%3"}"#).unwrap();
+        assert_eq!(target.socket.flags(), ["-S", "/tmp/tmux-501/asq"]);
+        for bad in [r#""../../x y;z""#, r#""""#, r#""-L""#, r#""tmp/asq""#] {
+            let json = format!(r#"{{"socket":{bad},"paneId":"%1"}}"#);
+            assert!(serde_json::from_str::<PaneTarget>(&json).is_err(), "{json}");
+        }
+        // Written back as the plain string the UI sent.
+        assert_eq!(
+            serde_json::to_value(&target).unwrap(),
+            serde_json::json!({"socket": "/tmp/tmux-501/asq", "paneId": "%3"})
+        );
     }
 
     #[test]

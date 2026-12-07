@@ -8,7 +8,7 @@
 pub mod control;
 pub mod screen;
 #[cfg(all(test, unix))]
-mod testkit;
+pub(crate) mod testkit;
 #[cfg(all(test, unix))]
 mod tests;
 
@@ -95,7 +95,7 @@ impl TmuxBackend {
     /// not. "No server" is [`TerminalError::NoFleet`].
     pub fn call(&self, socket: &Socket, command: &Cmd) -> Result<String, TerminalError> {
         let tmux = self.tmux()?;
-        let mut child = self
+        let child = self
             .env
             .command(tmux)
             .args(["-u", "-N"])
@@ -106,7 +106,7 @@ impl TmuxBackend {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| TerminalError::Unavailable(format!("tmux could not start: {e}")))?;
-        let output = wait_with_limit(&mut child, CALL_LIMIT)?;
+        let output = wait_with_limit(child, CALL_LIMIT)?;
         if output.0 {
             Ok(String::from_utf8_lossy(&output.1).into_owned())
         } else {
@@ -173,9 +173,10 @@ impl TmuxBackend {
 }
 
 /// Waits for `child` up to `limit`: (success, stdout, stderr). A call over the limit is a
-/// wedged server; the tmux CLIENT process is let go of (it is ours; the server is not).
+/// wedged server: the tmux CLIENT process is let go of, never killed, and a thread waits for
+/// it so it is reaped when it ends (its output readers end with it).
 fn wait_with_limit(
-    child: &mut std::process::Child,
+    mut child: std::process::Child,
     limit: Duration,
 ) -> Result<(bool, Vec<u8>, Vec<u8>), TerminalError> {
     let mut stdout = child.stdout.take();
@@ -199,6 +200,9 @@ fn wait_with_limit(
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if start.elapsed() > limit => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
                 return Err(TerminalError::Tmux("the tmux server did not answer".into()));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(5)),

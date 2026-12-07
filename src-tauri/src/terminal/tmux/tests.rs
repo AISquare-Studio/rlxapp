@@ -1,11 +1,14 @@
 //! The tmux backend against a private throwaway server (testkit), never rlx's fleet.
 
 use super::testkit::{Shown, TestServer, eventually, recorder};
-use crate::terminal::backend::{Input, PaneTarget, Socket, Status, TerminalBackend, TerminalError};
+use crate::terminal::backend::{
+    Input, PaneTarget, Socket, Status, TerminalBackend, TerminalError, ViewEvent,
+};
 use crate::terminal::env::ToolEnv;
 use crate::terminal::tmux::TmuxBackend;
+use crate::terminal::tmux::control::HIGH_WATER;
 use std::io::BufRead;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const LIMIT: Duration = Duration::from_secs(10);
 
@@ -236,6 +239,65 @@ fn a_busy_pane_no_view_shows_sends_nothing_to_the_shown_one() {
     while let Ok(event) = rx.try_recv() {
         assert!(!format!("{event:?}").contains("busy"), "{event:?}");
     }
+    backend.close(view);
+}
+
+/// A view that falls behind (output not acknowledged, over HIGH_WATER) is sent nothing more;
+/// once it has acknowledged what it was sent, it gets a fresh screen and streams again. (It
+/// used to count output it was never sent, so it never caught up: no output, keys typed blind.)
+#[test]
+fn a_view_that_fell_behind_recovers_once_it_has_acknowledged_what_it_was_sent() {
+    let script = "stty -echo; while read line; do if [ \"$line\" = big ]; then \
+        head -c 5000000 /dev/zero | tr '\\0' x; echo; else echo \"got:$line\"; fi; done";
+    let Some(server) = TestServer::start(script) else {
+        return;
+    };
+    let pane = server.first_pane();
+    let backend = server.backend();
+    let (sink, rx) = recorder();
+    let view = backend.open(&target(&server, &pane), sink).unwrap();
+    let mut shown = Shown::default();
+    shown.until(&rx, LIMIT, |s| !s.screens.is_empty());
+
+    // 5,000,000 characters, none acknowledged: the view is sent up to HIGH_WATER, then nothing.
+    let enter = || Input::Key {
+        name: "Enter".into(),
+    };
+    backend
+        .write(view, Input::Text { data: "big".into() })
+        .unwrap();
+    backend.write(view, enter()).unwrap();
+    let mut sent = 0;
+    let start = Instant::now();
+    loop {
+        match rx.recv_timeout(Duration::from_secs(1)) {
+            Ok(ViewEvent::Output { data }) => sent += data.encode_utf16().count(),
+            Ok(other) => panic!("only output was expected, not {other:?}"),
+            Err(_) if sent > HIGH_WATER - (1 << 20) => break,
+            Err(_) => assert!(start.elapsed() < 3 * LIMIT, "only {sent} units came"),
+        }
+    }
+    assert!(sent <= HIGH_WATER, "{sent} units sent unacknowledged");
+
+    // Everything sent is acknowledged: a fresh screen, then the pane's output again.
+    backend.ack(view, sent);
+    let mut shown = Shown::default();
+    shown.until(&rx, LIMIT, |s| !s.screens.is_empty());
+    backend
+        .write(
+            view,
+            Input::Text {
+                data: "after".into(),
+            },
+        )
+        .unwrap();
+    backend.write(view, enter()).unwrap();
+    shown.until(&rx, LIMIT, |s| {
+        s.output.contains("got:after")
+            || s.screens
+                .last()
+                .is_some_and(|(_, _, d)| d.contains("got:after"))
+    });
     backend.close(view);
 }
 

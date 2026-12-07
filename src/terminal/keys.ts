@@ -49,6 +49,9 @@ const NAMED: Record<string, string> = {
   Delete: "DC",
 };
 
+/** macOS, where Option types characters (Option+L is @ on a German layout); elsewhere Alt is Meta. */
+const MAC_OS = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || navigator.userAgent);
+
 /** The character a key's physical position types without modifiers (Option on macOS changes `key`). */
 function baseChar(ev: KeyLike): string | null {
   const letter = /^Key([A-Z])$/.exec(ev.code);
@@ -58,8 +61,8 @@ function baseChar(ev: KeyLike): string | null {
   return ev.key.length === 1 ? ev.key : null;
 }
 
-/** What a key event does in the terminal. */
-export function keyAction(ev: KeyLike): KeyAction {
+/** What a key event does in the terminal. `mac`: Option may type a character (see below). */
+export function keyAction(ev: KeyLike, mac = MAC_OS): KeyAction {
   if (ev.isComposing || ev.key === "Dead" || ev.key === "Process" || ev.key === "Unidentified") return { kind: "text" };
   if (ev.key === ESCAPE_KEY && !ev.ctrlKey && !ev.altKey && !ev.shiftKey && !ev.metaKey) return { kind: "escape" };
   if (ev.metaKey) return { kind: "app" };
@@ -76,6 +79,9 @@ export function keyAction(ev: KeyLike): KeyAction {
     const char = baseChar(ev);
     // Ctrl+Alt with a printable key that isn't a letter is AltGr typing a character.
     if (ev.ctrlKey && ev.altKey && ev.key.length === 1 && !/^Key[A-Z]$/.test(ev.code)) return { kind: "text" };
+    // macOS: Option typing an ASCII character its key doesn't show is that character (a
+    // German layout's @ [ ] { } | \). Option with a key that types anything else (∂) is Meta.
+    if (mac && ev.altKey && !ev.ctrlKey && /^[\x20-\x7e]$/.test(ev.key) && ev.key !== char) return { kind: "text" };
     if (char && /^[\x21-\x7e]$/.test(char)) return { kind: "key", name: `${mods}${ev.ctrlKey ? char.toLowerCase() : char}` };
     if (ev.key === " ") return { kind: "key", name: `${mods}Space` };
   }

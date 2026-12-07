@@ -79,10 +79,18 @@
   const terminals = async () => {
     (await until("Developer", () => byLabel("Developer"))).click();
     (await until("the Terminals tab", () => byText("button, [role=tab]", "Terminals"))).click();
-    return until("10 agents", () => {
-      const rows = [...document.querySelectorAll("button.terms__agent:not([disabled])")];
-      return rows.length >= 10 ? rows : null;
+    const rows = await until("10 agents", () => {
+      const found = [...document.querySelectorAll("button.terms__agent:not([disabled])")];
+      return found.length >= 10 ? found : null;
     });
+    // It opens and types into these: they must be the check's stand-ins (agent-1 to agent-10
+    // on its private server), never anyone's real agents.
+    const labels = rows.map((row) => row.querySelector(".terms__label")?.textContent ?? "");
+    const strangers = labels.filter((label) => !/^agent-([1-9]|10)$/.test(label));
+    if (strangers.length || labels.length !== 10) {
+      throw new Error(`not the check's stand-in agents (${labels.join(", ")}): nothing opened or typed`);
+    }
+    return rows;
   };
   const shownView = () => document.querySelector('[data-testid="terminal-view"]:not([hidden])');
   const show = async (row) => {

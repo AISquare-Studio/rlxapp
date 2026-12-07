@@ -45,6 +45,20 @@ describe("keys go to the agent by tmux key name", () => {
     expect(keyAction(key("@", { ctrlKey: true, altKey: true, code: "Digit2" }))).toEqual({ kind: "text" });
   });
 
+  it("types what Option types on macOS when it is ASCII (non-US layouts), and is Meta otherwise", () => {
+    const mac = true;
+    // German layout: Option+L is @, Option+5 is [, Option+7 is |, Option+Shift+7 is \.
+    expect(keyAction(key("@", { altKey: true, code: "KeyL" }), mac)).toEqual({ kind: "text" });
+    expect(keyAction(key("[", { altKey: true, code: "Digit5" }), mac)).toEqual({ kind: "text" });
+    expect(keyAction(key("|", { altKey: true, code: "Digit7" }), mac)).toEqual({ kind: "text" });
+    expect(keyAction(key("\\", { altKey: true, shiftKey: true, code: "Digit7" }), mac)).toEqual({ kind: "text" });
+    // A character that isn't ASCII (US layout: Option+D is ∂), or the key's own: Meta.
+    expect(keyAction(key("∂", { altKey: true, code: "KeyD" }), mac)).toEqual({ kind: "key", name: "M-d" });
+    expect(keyAction(key("d", { altKey: true, code: "KeyD" }), mac)).toEqual({ kind: "key", name: "M-d" });
+    // Elsewhere Alt is Meta.
+    expect(keyAction(key("@", { altKey: true, code: "KeyL" }), false)).toEqual({ kind: "key", name: "M-l" });
+  });
+
   it("keeps F12 for the app, and ⌘ shortcuts", () => {
     expect(keyAction(key("F12"))).toEqual({ kind: "escape" });
     expect(keyAction(key("c", { metaKey: true }))).toEqual({ kind: "app" });

@@ -355,7 +355,7 @@ These are turned into one escape sequence that rebuilds the screen, the scroll r
 - Panes no view shows are paused for this client (`refresh-client -A '%N:pause'`), so tmux sends nothing for them. They are never set to `off`, which can stop a pane's output when every attached client is a control client.
 - The first view turns `no-output` off.
 - `pause-after=5` pauses a pane this client falls 5 s behind on; the app then catches up by redrawing it.
-- xterm.js acknowledges what it has written. A view more than 4 MiB behind stops receiving and is redrawn once caught up.
+- xterm.js acknowledges what it has written, counted in UTF-16 code units. A view that would go over 4 Mi units unacknowledged is sent nothing more. Only what was sent is counted, so once the view has acknowledged all of it, it is redrawn from a fresh screen. If nothing was outstanding, the redraw happens at once.
 - The reader thread never waits on the webview.
 - WebGL draws only the shown view. Hidden views keep their stream and buffer but draw nothing (WebKit caps live WebGL contexts).
 
@@ -363,7 +363,12 @@ These are turned into one escape sequence that rebuilds the screen, the scroll r
 1. *rlx.app never starts a tmux server, and never ends a process.*
    - Every tmux call carries `-N`, which never starts a server.
    - Every command passes the allowlist in allowlist.rs, the one place tmux commands are named. Allowed: `attach-session`, `list-sessions`, `list-panes`, `capture-pane`, `send-keys`, `set-buffer`, `paste-buffer`, `delete-buffer`, `refresh-client` and `resize-window`, with per-command flag checks (for example, `refresh-client -A` takes only `pause` and `continue`, and buffers must be the app's own `rlxapp-paste-*`).
-   - Tests fail if the list changes without review, if a destructive command (`kill-*`, `respawn-*`, `run-shell`, `detach-client` and the rest) joins it, or if any product source outside the allowlist names one.
+   - Tests fail in any of these cases:
+     - the list changes without review;
+     - a destructive or disruptive command joins it (`kill-*`, `respawn-*`, `run-shell`, `detach-client`, layout and current-window commands, and the rest);
+     - a product source outside the allowlist names one;
+     - a process is started anywhere but `ToolEnv` (env.rs);
+     - tmux is spawned outside tmux/mod.rs and tmux/control.rs.
    - With no server, the screen says "No rlx fleet is running" and does nothing else. Agent lifecycle is `rlx fleet …`'s, in a later task.
 2. *Quitting, crashing or force-quitting the app leaves every server and pane as it was.* The app's only presence on a server is its control clients. They are its child processes, reading its pipe: however the app ends, the pipe closes and tmux drops that client. `-E` keeps the client from touching the session's environment.
    - Tests on a private server check that the server, every pane and every pane's process survive a closed view, a clean exit and SIGKILL of a process holding views, and that no client is left.
@@ -371,7 +376,7 @@ These are turned into one escape sequence that rebuilds the screen, the scroll r
 3. *An agent's window is never sized for the app's view.* `ignore-size` clients don't count in window sizing. The view instead fits its font (7 to 13 px) to the pane's columns and rows.
    - A pane too big for the box even at 7 px scrolls inside the box. It is never cut, and the page never overflows.
    - The only resize is the user's: the view's ⋯ menu → **Fit the agent's window to this view** sends `resize-window -x -y`. That sets the window's `window-size` to `manual`, as rlx's TUI does when it forwards its own size.
-   - The next resize from rlx's TUI or a terminal sizes the window again.
+   - The size then holds until the next `resize-window`. rlx's TUI sends one when it forwards its own size, so it sizes the window again. A plain tmux client, such as `rlx fleet attach` or `tmux attach`, doesn't, because the window stays `manual`. `tmux -L asq set-window-option -u -t <window> window-size` hands sizing back to the window's clients.
 4. *One allowlist, tested*, as in rule 1.
 5. *Tests never touch the fleet.* They use `tmux -L rlxapp-test-<random> -f /dev/null` with dummy programs, and kill only that server. No test reads `~/.rlx`. CI installs tmux on macOS and Linux and makes these tests required there (`RLXAPP_REQUIRE_TMUX=1`).
 
@@ -380,13 +385,14 @@ These are turned into one escape sequence that rebuilds the screen, the scroll r
 - Only when rlx can't list its projects are they read from the fleet server's `asq-<codename>` session names.
 - Each agent's pane is opened on the socket rlx recorded for it: `socket_at`, then `agent.socket_path`, then `-L agent.tmux_socket`. The pane is `agent.pane_id`. The `-L asq` path is never computed.
 - Ended and held rows have no pane to open. Panes no agent claims are listed by their window name.
-- `RLXAPP_TMUX_SOCKET=<name or path>` shows that server instead and doesn't ask rlx. It is for screenshots and checks on a private server.
+- `RLXAPP_TMUX_SOCKET=<name or path>` shows that server instead and doesn't ask rlx. It is for screenshots and checks on a private server. Set to anything that isn't a socket, it makes the screen say so and show nothing. It never falls back to the fleet.
+- A view can open only a pane the last list showed. The app keeps those targets and refuses any other, and a socket sent from the webview is checked as it is read. Keys and sizes go only to views opened that way. The webview can't reach another server, or a pane no agent list showed.
 
 **Environment.** A Finder-launched app inherits launchd's environment, not the shell's.
 - On first use the app asks the login shell once, non-interactively, with a 5 s cap: `$SHELL -l -c '/usr/bin/env -0'`, with `RLXAPP_RESOLVING_ENVIRONMENT=1` set.
 - It keeps `PATH`, `RLX_HOME`, `AISQUARE_HOME`, `TMUX_TMPDIR`, `LANG` and `LC_*`.
 - The shell is non-interactive because `~/.zshrc` often starts or attaches tmux, prints, or prompts. The trade-off: a variable exported only in `~/.zshrc` (`RLX_HOME`, say) isn't seen. Set it in `~/.zprofile` or `~/.zshenv`.
-- Missing tools are then looked for in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin` and `/usr/bin`. If tmux or rlx is still missing, the screen says so ("tmux not found", "rlx not found") and does nothing else.
+- Missing tools are then looked for in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin`, `/home/linuxbrew/.linuxbrew/bin`, `/usr/bin` and `/bin`. If tmux or rlx is still missing, the screen says so ("tmux not found", "rlx not found") and does nothing else.
 - `TMUX` and `TMUX_PANE` are removed from every child, so an app started from inside tmux behaves the same.
 
 **Keys and input.** While a terminal has focus, every key goes to the agent except F12, which hands focus back to the app (Enter or a click returns it).
