@@ -30,7 +30,8 @@ env:
 # THE LAYOUT
 #   app     one job per OS (macOS, Windows, Linux). Each job runs:
 #             - web lint, typecheck and tests;
-#             - Rust fmt, clippy and tests;
+#             - Rust fmt, clippy and tests (the Terminals ones on a private tmux server and,
+#               on macOS and Linux, a private rlxd built from rlx at the pinned rev);
 #             - an unsigned `tauri build` of that OS's installers;
 #             - a smoke test of the built binary (under xvfb on Linux): it must paint
 #               its first frame and stay up for 5 s after it;
@@ -148,12 +149,36 @@ jobs:
         working-directory: src-tauri
         run: cargo clippy --locked --all-targets -- -D warnings
 
-      # Where tmux is installed (macOS, Linux), the Terminals tests must run, never skip.
+      # The rlxd Terminals tests (src-tauri/src/terminal/rlxd/tests.rs) run against a PRIVATE
+      # rlxd on a temp home (RLX_HOME=<tmp>), never a real one. That rlxd is built from rlx at
+      # the rev Cargo.toml pins rlxd-client to: a debug build (it serves only the tests), cached
+      # by that rev. macOS and Linux only: the tests' dummy PTYs are POSIX sh programs, and on
+      # Windows RlxdBackend's unit tests run (it compiles there), not these.
+      - name: Cache rlxd (rlx 9a98bf14, for the rlxd tests)
+        if: runner.os != 'Windows' && hashFiles('src-tauri/Cargo.toml') != ''
+        id: rlxd-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/rlxd-9a98bf14
+          key: rlxd-9a98bf1477f119f79a4c4fed79807e3bf29ef342-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Build rlxd (rlx 9a98bf14, for the rlxd tests)
+        if: runner.os != 'Windows' && steps.rlxd-cache.outputs.cache-hit != 'true' && hashFiles('src-tauri/Cargo.toml') != ''
+        run: |
+          start=$(date +%s)
+          cargo install --locked --debug --git https://github.com/AISquare-Studio/rlx \
+            --rev 9a98bf1477f119f79a4c4fed79807e3bf29ef342 --bin rlxd --root ~/rlxd-9a98bf14 rlxd
+          echo "### rlxd for the rlxd tests: built in $(( $(date +%s) - start )) s, $(wc -c < ~/rlxd-9a98bf14/bin/rlxd) bytes" >> "$GITHUB_STEP_SUMMARY"
+
+      # Where tmux is installed (macOS, Linux), the Terminals tests must run, never skip; so must
+      # the rlxd ones, on the rlxd built above.
       - name: Test (Rust)
         if: hashFiles('src-tauri/Cargo.toml') != ''
         working-directory: src-tauri
         run: |
-          if [ "$RUNNER_OS" != Windows ]; then export RLXAPP_REQUIRE_TMUX=1; fi
+          if [ "$RUNNER_OS" != Windows ]; then
+            export RLXAPP_REQUIRE_TMUX=1 RLXAPP_REQUIRE_RLXD=1 RLXAPP_TEST_RLXD="$HOME/rlxd-9a98bf14/bin/rlxd"
+          fi
           cargo test --locked
 
       # The Terminals test build (cargo feature terminal-drive: a scripted run for
