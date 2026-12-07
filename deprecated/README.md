@@ -39,7 +39,7 @@ Every file keeps its relative path: `src/core/pairing.ts` is now `deprecated/src
 
 ## Out of every build
 
-Nothing here is compiled, tested, linted or shipped: tsc includes only `src/` (and the node configs), vitest and oxlint exclude `deprecated/**`, the calm lint walks `src/` only, cargo builds `src-tauri/` alone, CI runs no step from here, and the bundle is what `index.html` reaches. `src/repo.test.ts` fails if anything in `src/`, `e2e/`, `scripts/`, CI, the web configs or `src-tauri/` (sources, `build.rs`, `Cargo.toml`, configs, capability) holds a path into `deprecated/` outside a comment: an import, an `include!`, a `#[path]`, a manifest or config path, an HTML `src` or `href`, a CSS `url()`. Only the exclusion globs in `vite.config.ts` and `.oxlintrc.json` may name it.
+Nothing here is compiled, tested, linted or shipped: tsc includes only `src/` (and the node configs), vitest and oxlint exclude `deprecated/**`, the calm lint walks `src/` only, cargo builds `src-tauri/` alone, CI runs no step from here, and the bundle is what `index.html` reaches. `src/repo.test.ts` fails if anything in `src/`, `e2e/`, `scripts/`, CI, the web configs or `src-tauri/` (sources, `build.rs`, `Cargo.toml`, configs, capability) holds a path into `deprecated/` outside a comment: an import, an `include!`, a `#[path]`, a manifest or config path, an HTML `src` or `href`, a CSS `url()`, a script's command (in a shell script, any mention outside a comment counts, quoted or not). Only the exclusion globs in `vite.config.ts` and `.oxlintrc.json` may name it.
 
 ## The owner's stored data
 

@@ -153,16 +153,19 @@ describe("deprecated/", () => {
   /** A file's comment lines, by its kind: they may name deprecated/ (that's prose, not a path). */
   const commentLine = (path: string): RegExp =>
     /\.(sh|ya?ml|toml)$|\/linux\//.test(path) ? /^\s*#/ : /\.html$/.test(path) ? /^\s*(<!--|\/\/|\/\*|\*)/ : /\.rs$/.test(path) ? /^\s*\/\// : /^\s*(\/\/|\/\*|\*)/;
-  /** The string literals a file's language has: Rust, TOML and JSON quote only with ". */
-  const quotes = (path: string) => (/\.(rs|toml|json)$/.test(path) ? `"` : `"'\``);
+  /** The string literals a file's language has: Rust and JSON quote only with ", TOML with " and '. */
+  const quotes = (path: string) => (/\.(rs|json)$/.test(path) ? `"` : /\.toml$/.test(path) ? `"'` : `"'\``);
+  /** Shell words need no quotes: in a script, any mention outside a comment is a path. */
+  const shell = (path: string) => /\.sh$|\/linux\//.test(path);
   /** The globs that exclude the whole folder, and the one file each may sit in. */
   const EXCLUDES: Record<string, string[]> = { "/vite.config.ts": ["**/deprecated/**", "deprecated/**"], "/.oxlintrc.json": ["deprecated/**"] };
 
   /**
    * Every path into deprecated/ a file holds outside its comments: an import, an include!, a
    * #[path], a manifest's path or build, a config's path (testDir, an alias, a tsconfig path,
-   * frontendDist, resources), an HTML src or href, a CSS url(). Each is a string literal (or an
-   * unquoted url()) that names deprecated/; prose in a comment is not.
+   * frontendDist, resources), an HTML src or href, a CSS url(), a script's command. Each is a
+   * string literal (or an unquoted url(), or any word of a shell script) that names deprecated/;
+   * prose in a comment is not.
    */
   function pathsIntoDeprecated(path: string, text: string): string[] {
     const comment = commentLine(path);
@@ -173,6 +176,10 @@ describe("deprecated/", () => {
     const hits: string[] = [];
     for (const line of text.split("\n")) {
       if (comment.test(line)) continue;
+      if (shell(path)) {
+        if (into.test(line)) hits.push(`${path}: ${line.trim()}`);
+        continue;
+      }
       for (const m of line.matchAll(literal)) {
         const value = m[2] ?? "";
         if (into.test(value) && !allowed.includes(value)) hits.push(`${path}: ${value}`);
@@ -216,12 +223,16 @@ describe("deprecated/", () => {
       ["/vite.config.ts", '    include: ["deprecated/src/**/*.test.{ts,tsx}"],'],
       ["/tsconfig.app.json", '  "include": ["src", "deprecated/src"]'],
       ["/scripts/x.sh", 'node "$ROOT/deprecated/e2e/native/probe.mjs"'],
+      ["/scripts/x.sh", "if node deprecated/e2e/native/probe.mjs; then"],
+      ["/src-tauri/linux/rlx.desktop", "Icon=../deprecated/src-tauri/icons/rlx.png"],
       ["/src-tauri/src/lib.rs", '#[path = "../../deprecated/src-tauri/src/widget_host/mod.rs"]'],
       ["/src-tauri/src/lib.rs", 'const HOST: &str = include_str!("../../deprecated/src-tauri/src/widget_host/host.html");'],
       ["/src-tauri/src/lib.rs", 'include!("../../deprecated/src-tauri/src/e2e/mod.rs");'],
       ["/src-tauri/build.rs", '    println!("cargo:rerun-if-changed=../deprecated/src-tauri/build.rs");'],
       ["/src-tauri/Cargo.toml", 'build = "../deprecated/src-tauri/build.rs"'],
       ["/src-tauri/Cargo.toml", 'old = { path = "../deprecated/src-tauri" }'],
+      ["/src-tauri/Cargo.toml", "old = { path = '../deprecated/src-tauri' }"],
+      ["/src-tauri/Cargo.toml", "build = '../deprecated/src-tauri/build.rs'"],
       ["/src-tauri/tauri.conf.json", '    "frontendDist": "../deprecated/dist",'],
       ["/src-tauri/tauri.conf.json", '    "resources": ["../deprecated/docs/gallery/*.png"]'],
     ];
