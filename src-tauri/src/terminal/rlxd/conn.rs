@@ -38,6 +38,7 @@ pub const NEEDS: &str = "needs rlx 0.11.0";
 /// The client name `hello` gives.
 pub const CLIENT: &str = "rlx.app";
 /// How long a request on a request connection may wait for its reply (macOS, Linux).
+#[cfg(unix)]
 const REPLY_LIMIT: Duration = Duration::from_secs(10);
 
 /// One frame from rlxd: a reply (it has `ok`) or an event.

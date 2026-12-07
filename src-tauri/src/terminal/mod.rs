@@ -387,6 +387,7 @@ pub async fn terminal_close<R: Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use backend::PaneTarget;
 
     #[test]

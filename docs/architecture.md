@@ -312,7 +312,7 @@ All read-only: no sign-in or sign-out, no connector tool call, nothing sent.
 
 ## 19. Terminals
 
-Developer › Terminals shows a fleet agent's real tmux pane and drives it: the pane's current screen in its colours, its live output, and every key typed. The web side is src/terminal/ (xterm.js 6 with WebGL and Unicode 11 widths); the core side is src-tauri/src/terminal/.
+Developer › Terminals shows a fleet agent's real terminal and drives it: its tmux pane or its rlxd PTY, with the current screen in its colours, its live output, and every key typed. The web side is src/terminal/ (xterm.js 6 with WebGL and Unicode 11 widths); the core side is src-tauri/src/terminal/.
 
 **One interface, two hosts.** The UI talks to a `TerminalBackend`, with these operations:
 - list panes;
@@ -322,13 +322,7 @@ Developer › Terminals shows a fleet agent's real tmux pane and drives it: the 
 - ack;
 - close.
 
-`TmuxBackend` is the only one today. `RlxdBackend` comes later: see the `// rlxd later` comment in backend.rs. It connects with hello `{role: "tui", client: "rlx.app"}` and the home's `rlxd/token`; that role may call every PTY method. It maps:
-- open → `pty.subscribe {read_only: false}` (its snapshot arrives as a Screen, its output as Output, `exited` as Ended);
-- write → `pty.write`;
-- resize → `pty.resize`;
-- close → drops the subscription.
-
-The backend is chosen per agent. `fleet ls` will add `host` (`tmux` | `rlxd`); a row without one is tmux's.
+There are two: `TmuxBackend` (below) and `RlxdBackend` (**rlxd**, further below). The backend is chosen per agent, by rlx 0.11.0's `fleet ls` `host` (`tmux` | `rlxd`). A row without one, as every row from rlx 0.10.2 is, is tmux's. A view's target carries its host (`{host: "tmux", socket, paneId}` or `{host: "rlxd", ptyId}`), and the core sends it to that host's backend. The agent list marks each agent with its host, small and muted beside its name.
 
 **Transport: tmux control mode, one client per session.** The client runs:
 
@@ -380,17 +374,58 @@ These are turned into one escape sequence that rebuilds the screen, the scroll r
 4. *One allowlist, tested*, as in rule 1.
 5. *Tests never touch the fleet.* They use `tmux -L rlxapp-test-<random> -f /dev/null` with dummy programs, and kill only that server. No test reads `~/.rlx`. CI installs tmux on macOS and Linux and makes these tests required there (`RLXAPP_REQUIRE_TMUX=1`).
 
+**rlxd.** `RlxdBackend` (src-tauri/src/terminal/rlxd/) shows rlxd's PTYs, rlx 0.11.0's agent host. It speaks rlxd's protocol v1: newline-delimited JSON frames, `hello` first. It maps:
+- list → `pty.list`;
+- open → `pty.subscribe {pty_id, read_only: false}`. Its `pty.snapshot` comes first; then `pty.screen {pty_id, scrollback: 2000}` gives the same screen with its history, as tmux's capture does. That screen is the view's Screen, and the stream's `pty.output` (`bytes_b64`) is its Output. An output event no later (`seq`) than the screen is already in it and is dropped;
+- write → `pty.write {pty_id, text | keys | paste}`;
+- resize → `pty.resize {pty_id, cols, rows}`, then a fresh screen;
+- ack → the same 4 Mi-unit high-water mark as tmux's, and the same recovery: a view that fell behind is redrawn from `pty.screen` once it has acknowledged what it was sent;
+- close → the view's connection is shut. The PTY goes on.
+
+*Transport.* rlxd-client (rlx's own crate, pinned to rlx rc/0.11.0 at 9a98bf14 until 0.11.0 is tagged) gives the home's paths, the ownership checks and the wire types. The connection itself is the app's (rlxd/conn.rs): rlxd-client's `Connection` keeps its socket private, so a view's blocked read couldn't be woken when the view closes.
+- Where: macOS and Linux connect to `<home>/run/rlxd.sock`, or `/tmp/rlxd-<uid>/<hash>.sock` when the home is nested too deep for a socket path. Windows opens `\\.\pipe\rlxd-<hash>`.
+- Before the token goes out, the socket must be this user's: a private short-socket folder, a socket this user owns, and a peer whose uid is this user's. On Windows the pipe's server must run as this user (its SID). Anything else is refused and nothing is sent.
+- `hello {token, protocol_version: 1, client: "rlx.app", client_version, role: "tui"}`, the token read from `<home>/rlxd/token`.
+- rlxd allows one stream per connection. So each open view has its own connection, which carries only its `pty.subscribe`. The requests (`status`, `pty.list`, `pty.screen`, `pty.write`, `pty.resize`) share one more. Windows' synchronous pipes serialize a handle's reads and writes, so a write never goes on a connection a reader is blocked on.
+- Closing a view shuts its socket down, which ends the blocked read at once. On Windows a synchronous pipe read can't be cancelled without `unsafe` (which the crate forbids): the view stops delivering at once, and its reader ends with the next frame.
+
+*Why role `tui`.* It is what the view is: a terminal on a PTY, typed into by a person, and rlx's own TUI's role. Of the four roles, `tui` and `cli` may write and resize PTYs; `app` may only read them (and is the signed app's gate role, with a credential to hold); `remote` reads none. `cli` is rlx's command line. And `status` counts `tui` connections apart, so the lazy rule below is visible from outside. `tui` may also call `pty.spawn` and `pty.kill`; the allowlist below is what keeps the app from them.
+
+*Lazy connection.* The request connection is opened at the first call that needs it, and held only while the last agent list had an rlxd agent or an rlxd view is open. When neither is true it is dropped, and `status` shows no `tui` client, so rlx's cleanup can wind rlxd down. An open view's own connection lasts as long as the view.
+
+*Stability rules, and what holds each* (rlxd's own, in the spirit of tmux's above):
+1. *rlx.app never starts or stops rlxd, and never makes or ends a PTY.*
+   - Every method passes `RLXD_METHODS` in allowlist.rs, the one place rlxd methods are named: `hello`, `status`, `pty.list`, `pty.screen`, `pty.subscribe`, `pty.write` and `pty.resize`. `hello` only ever says role `tui`, with no gate credential.
+   - Tests fail if that list changes without review, or if `pty.spawn`, `pty.kill`, `stop` or any other lifecycle method (runs, jobs, settings, gate, connectors) joins it. A source scan fails if product code outside allowlist.rs names one.
+   - The tripwire: no product code looks for an rlxd binary, names `serve`, `--start`, `--detach` or `here`, or starts a process from terminal/rlxd/.
+2. *Connect lazily*, as above. Tested: the `tui` count is 1 while the list has an rlxd agent, and 0 once it hasn't.
+3. *rlxd not running*: the screen says "rlxd isn't running", and nothing is started. An older rlxd, or another protocol version: "needs rlx 0.11.0".
+4. *`pty.resize` only from ⋯ → Fit the agent's window to this view.* Opening a view never sizes the PTY (tested).
+5. *The listed-target gate covers rlxd.* A pty id from the webview is checked as it is read, and a view opens only a PTY the last list showed (tested with a second, unlisted PTY of the same rlxd).
+6. *Input is a person's typing only.* Text, named keys (tmux's names, the same as the tmux backend's) and pastes; rlxd brackets a paste for a program that asked. A write over 128 KiB (rlxd-client's `MAX_PTY_WRITE`, counted in UTF-8 bytes) is refused whole, with a message, and never split: a split bracketed paste would break the paste. rlxd's own `write_too_large` and `frame_too_large` say the same. Tested at exactly 131,072 bytes (sent) and 131,073 (refused).
+7. *Streams.* A fresh `pty.snapshot` (rlxd's own recovery when a stream lags) redraws the view. A `daemon.gap` with topic `pty` redraws it from `pty.screen`. `pty.exited` ends the view with what ended it (exit status, signal, or rlxd's error), as does the stream's closing reply.
+8. *Tests use a private rlxd only.* rlxd/testkit.rs starts one on a temp home (`RLX_HOME=<temp>`, with rlx and Claude Code named as paths that don't exist) and stops it. The dummy PTYs come from the test's own `cli` connection, never from the app's code. CI builds rlxd from rlx at the pinned rev (`cargo install --git … --rev 9a98bf14`, cached) and makes these tests required on macOS and Linux (`RLXAPP_REQUIRE_RLXD=1`).
+   - Quitting, crashing or force-quitting the app leaves rlxd and every PTY running, with the same ids and pids, and no `tui` connection left: the connections are the app's sockets, and the OS closes them however it ends. Tested with a clean exit and SIGKILL of a process holding views, and in scripts/mac-terminal-check.sh `--rlxd` on the real app.
+
+*When rlx's `agent.send_keys` lands (0.11.0 handoff 1.8).* Sends that aren't a person typing in a view, such as an app action that answers an agent, are not in this backend: they will go through that verb, by agent id, with rlxd's guards (the write gate, the audit line, the caps, the action lock), never through `pty.write`. Then:
+- `agent.send_keys` joins the allowlist with its own reason and params check, after review;
+- the agent's host stops mattering for such sends, since rlx routes the verb;
+- a view's typing stays on `pty.write`, and nothing else here changes.
+
+**One home.** home.rs resolves rlx's home once, as rlx 0.10.2 does: `RLX_HOME`, then `AISQUARE_HOME` (the first set and not empty; a leading `~` is the user's home). An explicit value wins, unless it names `~/.aisquare` itself, by any spelling, which counts as the default. Otherwise it is `~/.rlx` if it exists, else `~/.aisquare` if it exists, else `~/.rlx`. The variables are the login shell's. Every rlx call gets `RLX_HOME=<that home>`, and rlxd is reached at the same home, so the app, rlx and rlxd never disagree on it. Every branch is unit-tested on temp folders; no test reads `~/.rlx`.
+
 **Finding agents.**
-- Projects come from `rlx --json project list` (the ones with a fleet codename). Then `rlx --json fleet ls --all --project <codename>` runs for each, in parallel, capped at 15 s.
+- Projects come from `rlx --json project list` (the ones with a fleet codename). Then `rlx --json fleet ls --all --project <codename>` runs for each, in parallel, capped at 15 s. Every rlx call carries `RLX_HOME=<the home>` (**One home**, below).
+- A row whose `host` is `rlxd` is opened by its `agent.pty_id` (32 lowercase hex digits), while `pty.list` still has that PTY. Its `pane_id`, `socket_path`, `tmux_socket` and `tmux_session` are null, as a tmux row's `pty_id` is.
 - Only when rlx can't list its projects are they read from the fleet server's `asq-<codename>` session names.
 - Each agent's pane is opened on the socket rlx recorded for it: `socket_at`, then `agent.socket_path`, then `-L agent.tmux_socket`. The pane is `agent.pane_id`. The `-L asq` path is never computed.
 - Ended and held rows have no pane to open. Panes no agent claims are listed by their window name.
 - `RLXAPP_TMUX_SOCKET=<name or path>` shows that server instead and doesn't ask rlx. It is for screenshots and checks on a private server. Set to anything that isn't a socket, it makes the screen say so and show nothing. It never falls back to the fleet.
-- A view can open only a pane the last list showed. The app keeps those targets and refuses any other, and a socket sent from the webview is checked as it is read. Keys and sizes go only to views opened that way. The webview can't reach another server, or a pane no agent list showed.
+- A view can open only a pane (or PTY) the last list showed. The app keeps those targets and refuses any other, and a socket or pty id sent from the webview is checked as it is read. Keys and sizes go only to views opened that way. The webview can't reach another server, or a pane or PTY no agent list showed.
 
 **Environment.** A Finder-launched app inherits launchd's environment, not the shell's.
 - On first use the app asks the login shell once, non-interactively, with a 5 s cap: `$SHELL -l -c '/usr/bin/env -0'`, with `RLXAPP_RESOLVING_ENVIRONMENT=1` set.
-- It keeps `PATH`, `RLX_HOME`, `AISQUARE_HOME`, `TMUX_TMPDIR`, `LANG` and `LC_*`.
+- It keeps `PATH`, `RLX_HOME`, `AISQUARE_HOME`, `TMUX_TMPDIR`, `LANG` and `LC_*`. With `SHELL` empty it asks no shell and uses its own environment (the checks use that).
 - The shell is non-interactive because `~/.zshrc` often starts or attaches tmux, prints, or prompts. The trade-off: a variable exported only in `~/.zshrc` (`RLX_HOME`, say) isn't seen. Set it in `~/.zprofile` or `~/.zshenv`.
 - Missing tools are then looked for in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin`, `/home/linuxbrew/.linuxbrew/bin`, `/usr/bin` and `/bin`. If tmux or rlx is still missing, the screen says so ("tmux not found", "rlx not found") and does nothing else.
 - `TMUX` and `TMUX_PANE` are removed from every child, so an app started from inside tmux behaves the same.
@@ -404,12 +439,14 @@ These are turned into one escape sequence that rebuilds the screen, the scroll r
 
 **Look.** Colours come from the theme tokens (xtermTheme.ts): background, foreground, cursor, selection, and the 16 ANSI colours from the status and accent tokens. The main window's CSP (`style-src 'self'`) blocks the `<style>` elements xterm.js adds and the `style` attributes its DOM renderer sets (24-bit colours), so cspStyles.ts applies both through CSSOM: `<style>`s become constructed stylesheets, and a blocked attribute becomes the element's `style.cssText`. CSSOM isn't governed by CSP, so the CSP stays as it is. WebGL draws the shown view; xterm.js's DOM renderer draws when WebGL is unavailable or lost, and scripts/mac-terminal-check.sh shoots both.
 
-**Windows.** The tmux backend reports "Terminals need tmux, which is unavailable on Windows."; its tests are skipped there, and it compiles. On Windows, terminals come with rlxd's ConPTY host.
+**Windows.** The tmux backend reports "Terminals need tmux, which is unavailable on Windows."; its tests are skipped there, and it compiles. On Windows, agents' terminals are rlxd's (ConPTY), reached over its named pipe: `RlxdBackend` compiles there and its unit tests run. Its integration tests run on macOS and Linux only: their dummy PTYs are POSIX `sh` scripts.
 
 **Measured.** scripts/mac-terminal-check.sh runs the real app on a private server with ten stand-in agents. It reports:
 - idle CPU and memory with 0, 1 and 10 views;
 - keystroke latency;
 - window-only screenshots in both themes;
 - the quit check.
+
+With `--rlxd <binary>` (CI passes the rlxd it builds), it then runs the app again in fleet mode over a private rlxd on a temp home, a private `asq` server under a temp `TMUX_TMPDIR` and a stand-in rlx, and reports idle CPU and memory with one tmux view against one rlxd view, window-only shots of the rlxd view, and that rlxd and its PTY outlive the app.
 
 The test build has the cargo feature `terminal-drive` (src-tauri/src/terminal/drive.rs). It lets the script drive the UI; releases never enable it.

@@ -296,13 +296,17 @@ jobs:
       # idle CPU and memory with 0, 1 and 10 views and keystroke latency (a debug build on a
       # runner VM, so a check of shape, not the PR's table), window-only captures in the dark and
       # light themes (skipped, and said so, if the runner refuses screencapture -l), and the
-      # server and its panes surviving the app's quit. Runs after the native e2e steps: it
-      # rebuilds target/debug/rlxapp with terminal-drive.
+      # server and its panes surviving the app's quit. Then its rlxd part, on the rlxd built
+      # above: one rlxd view against one tmux view, in fleet mode over a private rlxd (temp
+      # home), a private asq server (temp TMUX_TMPDIR) and a stand-in rlx, and rlxd and its PTY
+      # surviving the app's quit. Runs after the native e2e steps: it rebuilds
+      # target/debug/rlxapp with terminal-drive.
       - name: macOS Terminals check
         if: runner.os == 'macOS' && hashFiles('src-tauri/Cargo.toml') != ''
         run: |
           npm run tauri build -- --debug --no-bundle --features terminal-drive
-          scripts/mac-terminal-check.sh --app src-tauri/target/debug/rlxapp --idle-seconds 15 --report e2e/results/terminals-macos.md
+          scripts/mac-terminal-check.sh --app src-tauri/target/debug/rlxapp --idle-seconds 15 \
+            --rlxd "$HOME/rlxd-9a98bf14/bin/rlxd" --report e2e/results/terminals-macos.md
           cat e2e/results/terminals-macos.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload e2e screenshots

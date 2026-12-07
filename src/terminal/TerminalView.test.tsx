@@ -105,7 +105,7 @@ function backend() {
 
 async function mount(theme = RLX_THEME) {
   const io = backend();
-  const view = render(<TerminalView label="manager" target={{ socket: "asq", paneId: "%3" }} backend={io.b} theme={theme} active />);
+  const view = render(<TerminalView label="manager" target={{ host: "tmux", socket: "asq", paneId: "%3" }} backend={io.b} theme={theme} active />);
   await act(async () => {
     await Promise.resolve();
   });
@@ -153,7 +153,7 @@ describe("a terminal view", () => {
   it("draws in the current theme's colours, and follows a theme change", async () => {
     const { view, term } = await mount(RLX_THEME);
     expect(term?.options.theme).toEqual(xtermTheme(RLX_THEME));
-    view.rerender(<TerminalView label="manager" target={{ socket: "asq", paneId: "%3" }} backend={backend().b} theme={RLX_LIGHT_THEME} active />);
+    view.rerender(<TerminalView label="manager" target={{ host: "tmux", socket: "asq", paneId: "%3" }} backend={backend().b} theme={RLX_LIGHT_THEME} active />);
     expect(term?.options.theme).toEqual(xtermTheme(RLX_LIGHT_THEME));
   });
 
@@ -161,7 +161,7 @@ describe("a terminal view", () => {
     webgl.live = 0;
     const { view, b } = await mount();
     expect(webgl.live).toBe(1);
-    const props = { label: "manager", target: { socket: "asq", paneId: "%3" }, backend: b, theme: RLX_THEME };
+    const props = { label: "manager", target: { host: "tmux" as const, socket: "asq", paneId: "%3" }, backend: b, theme: RLX_THEME };
     view.rerender(<TerminalView {...props} active={false} />);
     expect(webgl.live).toBe(0);
     view.rerender(<TerminalView {...props} active />);

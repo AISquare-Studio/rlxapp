@@ -157,7 +157,10 @@ mod tests {
             ));
             std::fs::create_dir_all(&dir).unwrap();
             // Resolved, so it compares with what canonicalize returns (/var is /private/var).
-            Self(std::fs::canonicalize(&dir).unwrap())
+            // Not on Windows, where that is a `\\?\` path, in which `/` isn't a separator.
+            #[cfg(unix)]
+            let dir = std::fs::canonicalize(&dir).unwrap();
+            Self(dir)
         }
 
         fn make(&self, name: &str) -> PathBuf {

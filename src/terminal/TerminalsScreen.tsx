@@ -7,7 +7,7 @@ import { Icon } from "../ui/Icon.tsx";
 import { MoreMenu } from "../ui/MoreMenu.tsx";
 import { terminalBackend } from "./backend.ts";
 import { TerminalView, type TerminalHandle } from "./TerminalView.tsx";
-import { NO_FLEET, failureText, type TerminalAgent, type TerminalBackend, type TerminalStatus } from "./types.ts";
+import { NO_FLEET, failureText, unavailableReason, type TerminalAgent, type TerminalBackend, type TerminalHost, type TerminalStatus } from "./types.ts";
 import "./terminal.css";
 
 const STATE_LABEL: Record<string, string> = {
@@ -17,6 +17,12 @@ const STATE_LABEL: Record<string, string> = {
   exited: "Exited",
   lost: "Lost",
   unknown: "Pane",
+};
+
+/** Where an agent's terminal runs, said small by its name. */
+const HOST_TITLE: Record<TerminalHost, string> = {
+  tmux: "Runs in tmux",
+  rlxd: "Runs in rlxd",
 };
 
 /** Agents by project, in the order they came. */
@@ -32,12 +38,17 @@ interface Found {
   problem: string | null;
 }
 
-/** Whether the backend can show anything, and the agents if so. */
+/**
+ * Whether the backend can show anything, and the agents if so. Listing them can still find that
+ * nothing can be shown (no tmux, and no agent on rlxd): that is said as the status is.
+ */
 async function find(backend: TerminalBackend): Promise<Found> {
   try {
     const status = await backend.status();
     return { status, agents: status.state === "ready" ? await backend.agents() : [], problem: null };
   } catch (error) {
+    const reason = unavailableReason(error);
+    if (reason !== null) return { status: { state: "unavailable", reason }, agents: [], problem: null };
     return { status: null, agents: [], problem: failureText(error) };
   }
 }
@@ -121,6 +132,9 @@ export default function TerminalsScreen({ backend: given }: { backend?: Terminal
                         onClick={() => show(agent)}
                       >
                         <span className="terms__label">{agent.label}</span>
+                        <span className="terms__host" title={HOST_TITLE[agent.host]}>
+                          {agent.host}
+                        </span>
                         {open.includes(agent.id) && active !== agent.id ? <span className="terms__open" aria-label="open" /> : null}
                         <span className={`agent-state agent-state--${agent.state}`}>{STATE_LABEL[agent.state] ?? agent.state}</span>
                       </button>

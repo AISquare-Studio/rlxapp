@@ -89,3 +89,23 @@ test("closing a view detaches it; the agent stays listed", async ({ page }) => {
   await expect(page.getByText("Pick an agent to see its terminal.")).toBeVisible();
   await expect(page.getByRole("button", { name: /^manager/ })).toBeEnabled();
 });
+
+test("an agent on rlxd is marked so and opens like the others", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 640 });
+  const errors = watchErrors(page);
+  await openTerminals(page, "dark");
+  const agents = page.getByRole("region", { name: "Agents" });
+  await expect(agents.getByRole("button", { name: /^manager/ }).getByTitle("Runs in tmux")).toHaveText("tmux");
+  const reviewer = agents.getByRole("button", { name: /^reviewer/ });
+  await expect(reviewer.getByTitle("Runs in rlxd")).toHaveText("rlxd");
+  await reviewer.click();
+  const view = page.getByTestId("terminal-view");
+  await expect(view).toBeVisible();
+  await expect(view.locator(".xterm-screen")).toBeVisible();
+  await expect(view.getByText("Connecting…")).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Terminal" }).getByRole("heading", { name: "reviewer" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "reviewer terminal actions" })).toBeVisible();
+  await noOverflow(page, 960);
+  if (gallery) await page.screenshot({ path: "docs/gallery/terminals-rlxd-dark-960.png" });
+  expect(errors).toEqual([]);
+});

@@ -1,6 +1,7 @@
 /**
- * The terminal backend the screen uses: the Rust core inside the app, a preview stand-in in
- * a plain browser (`npm run dev`, UI tests), where there is no tmux to read.
+ * The terminal backend the screen uses: the Rust core inside the app (which picks tmux or rlxd
+ * per agent by its target's host), a preview stand-in in a plain browser (`npm run dev`, UI
+ * tests), where there is no tmux or rlxd to read.
  */
 import { isTauri } from "@tauri-apps/api/core";
 import {
@@ -12,7 +13,7 @@ import {
   nativeTerminalStatus,
   nativeTerminalWrite,
 } from "../engine/adapter/native.ts";
-import type { PaneTarget, TerminalAgent, TerminalBackend, TerminalInput, ViewEvent } from "./types.ts";
+import { sameTarget, type PaneTarget, type TerminalAgent, type TerminalBackend, type TerminalInput, type ViewEvent } from "./types.ts";
 
 export const nativeTerminalBackend: TerminalBackend = {
   status: nativeTerminalStatus,
@@ -26,9 +27,11 @@ export const nativeTerminalBackend: TerminalBackend = {
   close: nativeTerminalClose,
 };
 
-const PREVIEW_AGENTS: TerminalAgent[] = [
-  { id: "preview-manager", label: "manager", role: "manager", project: "demo-app", state: "live", host: "tmux", target: { socket: "preview", paneId: "%1" }, cols: 100, rows: 30 },
-  { id: "preview-coder", label: "coder-login", role: "coder", project: "demo-app", state: "waiting", host: "tmux", target: { socket: "preview", paneId: "%2" }, cols: 100, rows: 30 },
+/** The preview's fleet: tmux agents and one on rlxd's PTY host, as a mixed rlx 0.11.0 fleet lists them. */
+export const PREVIEW_AGENTS: TerminalAgent[] = [
+  { id: "preview-manager", label: "manager", role: "manager", project: "demo-app", state: "live", host: "tmux", target: { host: "tmux", socket: "preview", paneId: "%1" }, cols: 100, rows: 30 },
+  { id: "preview-coder", label: "coder-login", role: "coder", project: "demo-app", state: "waiting", host: "tmux", target: { host: "tmux", socket: "preview", paneId: "%2" }, cols: 100, rows: 30 },
+  { id: "preview-reviewer", label: "reviewer", role: "reviewer", project: "demo-app", state: "live", host: "rlxd", target: { host: "rlxd", ptyId: "0123456789abcdef0123456789abcdef" }, cols: 100, rows: 30 },
   { id: "preview-old", label: "coder-old", role: "coder", project: "demo-app", state: "exited", host: "tmux", target: null, cols: null, rows: null },
 ];
 
@@ -77,7 +80,7 @@ export function previewTerminalBackend(): TerminalBackend {
     agents: () => Promise.resolve(PREVIEW_AGENTS),
     open(target, onEvent) {
       const view = next++;
-      const agent = PREVIEW_AGENTS.find((a) => a.target?.paneId === target.paneId);
+      const agent = PREVIEW_AGENTS.find((a) => sameTarget(a.target, target));
       views.set(view, { onEvent, target, line: "" });
       queueMicrotask(() => onEvent({ kind: "screen", cols: 100, rows: 30, data: previewScreen(agent?.label ?? "agent", 100) }));
       return Promise.resolve(view);
