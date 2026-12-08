@@ -17,9 +17,17 @@ export function nativeDashboards(): DashboardBackend {
       }),
     subscribe(listener) {
       listeners.add(listener);
-      listening ??= nativeOnDashboardsChanged((view) => {
-        for (const each of listeners) each(view);
-      });
+      // A failed subscription is logged, not thrown: the view still updates after the app's own changes.
+      listening ??= Promise.resolve()
+        .then(() =>
+          nativeOnDashboardsChanged((view) => {
+            for (const each of listeners) each(view);
+          }),
+        )
+        .catch((error: unknown) => {
+          console.error("dashboards: no change events", error);
+          return () => {};
+        });
       return () => {
         listeners.delete(listener);
         if (listeners.size === 0 && listening) {
