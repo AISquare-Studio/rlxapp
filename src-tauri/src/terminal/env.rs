@@ -94,6 +94,12 @@ impl ToolEnv {
         self.vars.push((key.to_owned(), value));
     }
 
+    /// This environment with `key` set to `value`: rlx's calls get the resolved home so.
+    pub fn with(mut self, key: &str, value: OsString) -> Self {
+        self.set(key, value);
+        self
+    }
+
     pub fn get(&self, key: &str) -> Option<&OsStr> {
         self.vars
             .iter()

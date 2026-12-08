@@ -5,10 +5,30 @@
 
 export type TerminalStatus = { state: "ready" } | { state: "no-fleet" } | { state: "unavailable"; reason: string };
 
-/** Where a pane is: a tmux socket (a name, or an absolute path) and tmux's pane id. */
-export interface PaneTarget {
+/** Which backend holds an agent's terminal: rlx fleet ls's `host` (none means tmux). */
+export type TerminalHost = "tmux" | "rlxd";
+
+/** A tmux pane: its socket (a name, or an absolute path) and tmux's pane id. */
+export interface TmuxTarget {
+  host: "tmux";
   socket: string;
   paneId: string;
+}
+
+/** An rlxd PTY, by its id (32 lowercase hex digits). */
+export interface RlxdTarget {
+  host: "rlxd";
+  ptyId: string;
+}
+
+/** What a view opens: the agent's tmux pane or rlxd PTY. Its host picks the backend in the core. */
+export type PaneTarget = TmuxTarget | RlxdTarget;
+
+/** Whether two targets are the same pane or PTY. */
+export function sameTarget(a: PaneTarget | null, b: PaneTarget | null): boolean {
+  if (!a || !b || a.host !== b.host) return false;
+  if (a.host === "tmux" && b.host === "tmux") return a.socket === b.socket && a.paneId === b.paneId;
+  return a.host === "rlxd" && b.host === "rlxd" && a.ptyId === b.ptyId;
 }
 
 /** One agent row: rlx's word for it, joined with its pane. */
@@ -19,9 +39,9 @@ export interface TerminalAgent {
   project: string;
   /** rlx's state (live, waiting, exited, …), or "unknown". */
   state: string;
-  /** Which backend shows it: "tmux" today. */
-  host: string;
-  /** Absent when it has no pane to show (ended, or on another host). */
+  /** Which backend shows it: tmux or rlxd. */
+  host: TerminalHost;
+  /** Absent when it has no pane (or PTY) to show: it ended, or its host no longer has it. */
   target: PaneTarget | null;
   cols: number | null;
   rows: number | null;
@@ -37,11 +57,12 @@ export type ViewEvent =
   | { kind: "ended"; reason: string };
 
 /** What the core says went wrong (TerminalError in backend.rs). */
-export type TerminalFailure = { kind: "no-fleet" } | { kind: "unavailable" | "not-found" | "refused" | "tmux"; message: string };
+export type TerminalFailure = { kind: "no-fleet" } | { kind: "unavailable" | "not-found" | "refused" | "tmux" | "rlxd"; message: string };
 
 /**
- * A terminal host: tmux now, rlxd later. Closing a view never ends a pane or its server, and
- * `resize` sizes the agent's window, so it is only ever the user's explicit action.
+ * The terminals the core shows: tmux panes and rlxd PTYs, the backend picked per agent by its
+ * target's host. Closing a view never ends a pane, a PTY or its server, and `resize` sizes the
+ * agent's window (or PTY), so it is only ever the user's explicit action.
  */
 export interface TerminalBackend {
   status(): Promise<TerminalStatus>;
@@ -55,6 +76,13 @@ export interface TerminalBackend {
 }
 
 export const NO_FLEET = "No rlx fleet is running";
+
+/** Whether a failure says nothing can be shown here at all (no tmux and no rlxd agents). */
+export function unavailableReason(error: unknown): string | null {
+  if (!error || typeof error !== "object" || !("kind" in error)) return null;
+  const failure = error as TerminalFailure;
+  return failure.kind === "unavailable" ? failure.message : null;
+}
 
 /** A failure's words for the user. */
 export function failureText(error: unknown): string {

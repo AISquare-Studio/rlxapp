@@ -3,18 +3,30 @@
 //! The app never reads or writes the owner's real rlx home. Dev builds use a sandbox
 //! (`~/.rlx-sandbox`), and a configured home is refused if it IS the real home, or lies
 //! inside it, however it's spelled: `~`, `..`, a trailing `/.`, a symlink, or different
-//! letter case (APFS and NTFS are case-insensitive by default). The engine adapter must take
+//! letter case (APFS and NTFS are case-insensitive by default). The real home is every place
+//! rlx's would be found ([`real_homes`]): `~/.rlx`, `~/.aisquare` (from before the rename; one
+//! is often a link to the other), and the home the one resolver gives for the environment
+//! ([`home::resolve`]: `RLX_HOME` or `AISQUARE_HOME` when set). The engine adapter must take
 //! its home from [`resolve_engine_home`]; the UI's check (src/engine/adapter/home.ts) is only
 //! a friendly first pass.
 
+use crate::terminal::env::ToolEnv;
+use crate::terminal::home;
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 /// The sandboxed rlx 0.11.0 home for app development.
 pub const SANDBOX_HOME: &str = "~/.rlx-sandbox";
 
-/// The owner's real rlx home directory name, spelled so a grep finds only this guard.
-const REAL_HOME_DIR: &str = concat!(".", "aisq", "uare");
+/// The names of the owner's real rlx home under the user's home: rlx's, and the one from
+/// before the rename.
+const REAL_HOME_NAMES: [&str; 2] = [home::HOME_NAME, home::OLD_HOME_NAME];
+
+/// Whether `part` is the old home's name, which no sandbox has: a path that names it anywhere
+/// is refused. (`.rlx` is refused where rlx's home is, not by name: [`real_homes`].)
+fn names_old_home(part: &str) -> bool {
+    part.to_lowercase() == home::OLD_HOME_NAME
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum HomeError {
@@ -82,11 +94,25 @@ fn folded(path: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Every place the owner's real rlx home is found, symlinks resolved: rlx's two folders in
+/// `user_home`, and the home the one resolver gives for `env` (its `RLX_HOME` or
+/// `AISQUARE_HOME`, when one is set).
+fn real_homes(user_home: &Path, env: &ToolEnv) -> Vec<PathBuf> {
+    REAL_HOME_NAMES
+        .iter()
+        .map(|name| user_home.join(name))
+        .chain(home::resolve(env, Some(user_home)))
+        .map(|real| canonical(&real))
+        .collect()
+}
+
 /// The home to give rlxd: the configured one if it's allowed, else the sandbox. `user_home` is
-/// the OS user's home directory (`~`).
+/// the OS user's home directory (`~`); `env` is the login shell's, whose `RLX_HOME` or
+/// `AISQUARE_HOME` may name the real home elsewhere.
 pub fn resolve_engine_home(
     configured: Option<&str>,
     user_home: &Path,
+    env: &ToolEnv,
 ) -> Result<PathBuf, HomeError> {
     let value = configured
         .map(str::trim)
@@ -94,9 +120,7 @@ pub fn resolve_engine_home(
         .unwrap_or(SANDBOX_HOME);
     // A path that names the real home anywhere is refused first, whatever the OS thinks of
     // its form ('/x/<real home>' isn't absolute on Windows, but it's never allowed).
-    let names_real_home = value
-        .split(['/', '\\'])
-        .any(|part| part.to_lowercase() == REAL_HOME_DIR);
+    let names_real_home = value.split(['/', '\\']).any(names_old_home);
     if names_real_home {
         return Err(HomeError::RealHome);
     }
@@ -113,10 +137,11 @@ pub fn resolve_engine_home(
         return Err(HomeError::NotAbsolute);
     };
     let candidate = canonical(&expanded);
-    let real = canonical(&user_home.join(REAL_HOME_DIR));
-    let (candidate_parts, real_parts) = (folded(&candidate), folded(&real));
-    let inside_real = candidate_parts.starts_with(&real_parts);
-    let names_real = candidate_parts.iter().any(|part| *part == REAL_HOME_DIR);
+    let candidate_parts = folded(&candidate);
+    let inside_real = real_homes(user_home, env)
+        .iter()
+        .any(|real| candidate_parts.starts_with(&folded(real)));
+    let names_real = candidate_parts.iter().any(|part| names_old_home(part));
     if inside_real || names_real {
         return Err(HomeError::RealHome);
     }
@@ -128,6 +153,11 @@ mod tests {
     use super::*;
     use std::fs;
 
+    /// A login shell's environment that names no home.
+    fn no_vars() -> ToolEnv {
+        ToolEnv::from_pairs([("PATH", "/usr/bin:/bin")])
+    }
+
     /// A throwaway user home with a real rlx home in it and a symlink pointing at it.
     struct FakeHome(PathBuf);
 
@@ -136,10 +166,10 @@ mod tests {
             let dir =
                 std::env::temp_dir().join(format!("rlx-home-guard-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
-            fs::create_dir_all(dir.join(REAL_HOME_DIR).join("sub")).unwrap();
+            fs::create_dir_all(dir.join(home::OLD_HOME_NAME).join("sub")).unwrap();
             fs::create_dir_all(dir.join("projects")).unwrap();
             #[cfg(unix)]
-            std::os::unix::fs::symlink(dir.join(REAL_HOME_DIR), dir.join("alias")).unwrap();
+            std::os::unix::fs::symlink(dir.join(home::OLD_HOME_NAME), dir.join("alias")).unwrap();
             Self(dir)
         }
     }
@@ -153,15 +183,18 @@ mod tests {
     #[test]
     fn defaults_to_the_sandbox() {
         let home = FakeHome::new("default");
-        let resolved = resolve_engine_home(None, &home.0).unwrap();
+        let resolved = resolve_engine_home(None, &home.0, &no_vars()).unwrap();
         assert!(resolved.ends_with(".rlx-sandbox"), "{resolved:?}");
-        assert_eq!(resolve_engine_home(Some("  "), &home.0).unwrap(), resolved);
+        assert_eq!(
+            resolve_engine_home(Some("  "), &home.0, &no_vars()).unwrap(),
+            resolved
+        );
     }
 
     #[test]
     fn refuses_the_real_home_however_it_is_spelled() {
         let home = FakeHome::new("refuse");
-        let real = REAL_HOME_DIR;
+        let real = home::OLD_HOME_NAME;
         let upper = real.to_uppercase();
         let absolute = home.0.join(real).display().to_string();
         let mut spellings = vec![
@@ -184,7 +217,7 @@ mod tests {
         }
         for spelling in spellings {
             assert_eq!(
-                resolve_engine_home(Some(&spelling), &home.0),
+                resolve_engine_home(Some(&spelling), &home.0, &no_vars()),
                 Err(HomeError::RealHome),
                 "{spelling}"
             );
@@ -194,11 +227,75 @@ mod tests {
     #[test]
     fn allows_a_sandbox_and_refuses_relative_paths() {
         let home = FakeHome::new("allow");
-        let resolved = resolve_engine_home(Some("~/rlx-dev"), &home.0).unwrap();
+        let resolved = resolve_engine_home(Some("~/rlx-dev"), &home.0, &no_vars()).unwrap();
         assert!(resolved.ends_with("rlx-dev"));
         assert_eq!(
-            resolve_engine_home(Some("relative/path"), &home.0),
+            resolve_engine_home(Some("relative/path"), &home.0, &no_vars()),
             Err(HomeError::NotAbsolute)
         );
+    }
+
+    #[test]
+    fn refuses_rlx_s_home_its_link_and_the_home_the_environment_names() {
+        let home = FakeHome::new("every");
+        let user = &home.0;
+        // Not made yet (the old home is rlx's for now): rlx makes it on its move, so it's
+        // refused all the same.
+        for spelling in ["~/.rlx", "~/.rlx/new"] {
+            assert_eq!(
+                resolve_engine_home(Some(spelling), user, &no_vars()),
+                Err(HomeError::RealHome),
+                "{spelling}"
+            );
+        }
+        fs::create_dir_all(user.join(home::HOME_NAME).join("sub")).unwrap();
+        let elsewhere = user.join("srv").join("rlx-home");
+        fs::create_dir_all(elsewhere.join("sub")).unwrap();
+        let mut refused = vec![
+            "~/.rlx".to_owned(),
+            "~/.RLX/".to_owned(),
+            "~/.rlx/sub".to_owned(),
+            "~/projects/../.rlx/./sub".to_owned(),
+            user.join(".rlx").display().to_string(),
+        ];
+        // rlx's rename leaves one folder a link to the other; a link reaches either.
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(user.join(".rlx"), user.join("to-rlx")).unwrap();
+        if cfg!(unix) {
+            refused.push("~/to-rlx".to_owned());
+            refused.push("~/to-rlx/sub".to_owned());
+        }
+        for spelling in &refused {
+            assert_eq!(
+                resolve_engine_home(Some(spelling), user, &no_vars()),
+                Err(HomeError::RealHome),
+                "{spelling}"
+            );
+        }
+        // A home the environment names is the real one: it and what's inside it are refused,
+        // whichever variable names it, and a sibling isn't.
+        let sibling = user.join("srv").join("rlx-dev");
+        for var in [home::HOME_VAR, home::LEGACY_HOME_VAR] {
+            let env = no_vars().with(var, elsewhere.clone().into_os_string());
+            for path in [
+                elsewhere.clone(),
+                elsewhere.join("sub"),
+                elsewhere.join("new"),
+            ] {
+                assert_eq!(
+                    resolve_engine_home(Some(&path.display().to_string()), user, &env),
+                    Err(HomeError::RealHome),
+                    "{var} {path:?}"
+                );
+            }
+            let allowed = resolve_engine_home(Some(&sibling.display().to_string()), user, &env);
+            assert!(allowed.is_ok_and(|p| p.ends_with("rlx-dev")), "{var}");
+            // The sandbox stays the default, with rlx's folders beside it.
+            let default = resolve_engine_home(None, user, &env).unwrap();
+            assert!(default.ends_with(".rlx-sandbox"), "{default:?}");
+        }
+        // Without the variable, that folder is just a folder.
+        let path = elsewhere.display().to_string();
+        assert!(resolve_engine_home(Some(&path), user, &no_vars()).is_ok());
     }
 }

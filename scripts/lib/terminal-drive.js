@@ -8,6 +8,11 @@
 // Steps: Developer › Terminals with no view open, then 1 view, then 10 views (the shown one
 // focused, then not: F12), then keystroke latency, then the dark and light window shots.
 //
+// The rlxd part (`window.__rlxDriveMode = "rlxd"`, the script's --rlxd): the app in fleet mode
+// over the check's stand-in rlx, which lists agent-1 in tmux and agent-pty on its private rlxd.
+// Steps: no view open, then agent-1's view alone, then agent-pty's alone, then agent-pty's
+// window shots. It types into neither.
+//
 // It changes nothing on this device: storage writes are no-ops for the run (the app keeps its
 // settings in localStorage), so the theme is set for this run only.
 (async () => {
@@ -76,22 +81,26 @@
     (await until(`the ${mode} theme`, () => document.querySelector(`input[name="theme-mode"][value="${mode}"]`))).click();
     await until(`the ${mode} theme applied`, () => document.querySelector(`input[name="theme-mode"][value="${mode}"]`).checked);
   };
+  const rlxdPart = window["__rlxDriveMode"] === "rlxd";
+  // The agents it opens, each with its host mark: agent-1 to agent-10 on the check's private
+  // server, or (the rlxd part) agent-1 there and agent-pty on its private rlxd.
+  const standIns = rlxdPart ? ["agent-1 tmux", "agent-pty rlxd"] : Array.from({ length: 10 }, (_, i) => `agent-${i + 1} tmux`);
   const terminals = async () => {
     (await until("Developer", () => byLabel("Developer"))).click();
     (await until("the Terminals tab", () => byText("button, [role=tab]", "Terminals"))).click();
-    const rows = await until("10 agents", () => {
+    const rows = await until(`${standIns.length} agents`, () => {
       const found = [...document.querySelectorAll("button.terms__agent:not([disabled])")];
-      return found.length >= 10 ? found : null;
+      return found.length >= standIns.length ? found : null;
     });
-    // It opens and types into these: they must be the check's stand-ins (agent-1 to agent-10
-    // on its private server), never anyone's real agents.
-    const labels = rows.map((row) => row.querySelector(".terms__label")?.textContent ?? "");
-    const strangers = labels.filter((label) => !/^agent-([1-9]|10)$/.test(label));
-    if (strangers.length || labels.length !== 10) {
+    // It opens and types into these: they must be the check's stand-ins, never anyone's real
+    // agents.
+    const labels = rows.map((row) => `${row.querySelector(".terms__label")?.textContent ?? ""} ${row.querySelector(".terms__host")?.textContent ?? ""}`);
+    if ([...labels].sort().join(", ") !== [...standIns].sort().join(", ")) {
       throw new Error(`not the check's stand-in agents (${labels.join(", ")}): nothing opened or typed`);
     }
     return rows;
   };
+  const agentRow = (rows, label) => rows.find((r) => r.querySelector(".terms__label")?.textContent === label);
   const shownView = () => document.querySelector('[data-testid="terminal-view"]:not([hidden])');
   const show = async (row) => {
     row.click();
@@ -108,7 +117,58 @@
     await note(`ready ${step}`);
   };
 
+  // A window shot of the shown view: the script takes it while the driver waits.
+  const shot = async (name) => {
+    shownView().querySelector("textarea")?.blur();
+    await sleep(300);
+    await note(`diagnose ${name} ${JSON.stringify(diagnose())}`);
+    await ready(`shot-${name}`);
+    await goAhead(`go-after-${name}`);
+  };
+  // xterm.js's DOM renderer, its fallback when WebGL is lost (forced here).
+  const loseWebgl = async () => {
+    const canvas = [...shownView().querySelectorAll(".xterm-screen canvas")].find((c) => !c.classList.contains("xterm-link-layer"));
+    canvas?.getContext("webgl2")?.getExtension("WEBGL_lose_context")?.loseContext();
+    // xterm.js waits 3 s for the context to come back, then the app drops WebGL.
+    await until("the DOM renderer", () => shownView().querySelector(".xterm-rows"), 10000);
+    await sleep(300);
+  };
+  // The shown view's ⋯ › Close this view: the view goes, the agent stays.
+  const closeShown = async (label) => {
+    (await until(`${label}'s view actions`, () => byLabel(`${label} terminal actions`))).click();
+    (await until("Close this view", () => byText('[role="menuitem"]', "Close this view"))).click();
+    await until("the view closed", () => !shownView());
+  };
+  // Each theme's window shot of the shown view, drawn by xterm.js's DOM renderer: a CI VM's
+  // window capture of the WebGL canvas comes out blank.
+  const domShots = async (name) => {
+    await loseWebgl();
+    await shot(`${name}-dark`);
+    await settings("light");
+    const rows = await terminals();
+    await show(agentRow(rows, "agent-pty"));
+    await loseWebgl();
+    await shot(`${name}-light`);
+  };
+
   try {
+    if (rlxdPart) {
+      await settings("dark");
+      const rows = await terminals();
+      await ready("rlxd-views-0");
+      await goAhead("go-tmux");
+      await show(agentRow(rows, "agent-1"));
+      await ready("rlxd-tmux");
+      await goAhead("go-rlxd");
+      await closeShown("agent-1");
+      await show(agentRow(rows, "agent-pty"));
+      await note(`views ${document.querySelectorAll('[data-testid="terminal-view"]').length}`);
+      await ready("rlxd-rlxd");
+      await goAhead("go-shots");
+      await domShots("rlxd");
+      await note("done");
+      return;
+    }
     await settings("dark");
     let rows = await terminals();
     await ready("views-0");
@@ -200,20 +260,6 @@
 
     // The shots: each theme drawn with WebGL, then again with xterm.js's DOM renderer, its
     // fallback when WebGL is lost (forced here), so both paths are seen in the app.
-    const shot = async (name) => {
-      shownView().querySelector("textarea")?.blur();
-      await sleep(300);
-      await note(`diagnose ${name} ${JSON.stringify(diagnose())}`);
-      await ready(`shot-${name}`);
-      await goAhead(`go-after-${name}`);
-    };
-    const loseWebgl = async () => {
-      const canvas = [...shownView().querySelectorAll(".xterm-screen canvas")].find((c) => !c.classList.contains("xterm-link-layer"));
-      canvas?.getContext("webgl2")?.getExtension("WEBGL_lose_context")?.loseContext();
-      // xterm.js waits 3 s for the context to come back, then the app drops WebGL.
-      await until("the DOM renderer", () => shownView().querySelector(".xterm-rows"), 10000);
-      await sleep(300);
-    };
     await shot("dark");
     await loseWebgl();
     await shot("dark-dom");

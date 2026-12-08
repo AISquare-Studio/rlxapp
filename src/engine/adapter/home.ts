@@ -10,6 +10,9 @@ export const SANDBOX_HOME = "~/.rlx-sandbox";
 /** The owner's real rlx home, spelled so a grep for it finds only this guard. */
 const REAL_HOME_DIR = [".", "aisquare"].join("");
 
+/** rlx's home since the rename, refused where it is: `~/.rlx`. (The core also refuses the home RLX_HOME names.) */
+const RLX_HOME_DIR = ".rlx";
+
 /** The path's segments with `.` dropped and `..` resolved, lower-cased (APFS and NTFS ignore case). */
 function segments(path: string): string[] {
   const out: string[] = [];
@@ -24,14 +27,16 @@ function segments(path: string): string[] {
 /**
  * Why `home` can't be used, or null if it can. A friendly first pass for the Settings field:
  * the core's resolve_engine_home (src-tauri/src/engine_home.rs) is the enforcement, and it also
- * resolves symlinks. This catches the real home or anything inside it, with a trailing `/.`,
- * `..` or different letter case.
+ * resolves symlinks and the home RLX_HOME or AISQUARE_HOME names. This catches the real home
+ * (`~/.rlx`, or the old name anywhere) or anything inside it, with a trailing `/.`, `..` or
+ * different letter case.
  */
 export function homeProblem(home: string): string | null {
   const value = home.trim();
   if (!value) return null;
   if (!/^(~|\/|[A-Za-z]:[\\/])/.test(value)) return "Use an absolute path, or one that starts with ~.";
-  if (segments(value).includes(REAL_HOME_DIR)) {
+  const parts = segments(value);
+  if (parts.includes(REAL_HOME_DIR) || (parts[0] === "~" && parts[1] === RLX_HOME_DIR)) {
     return `That's your real rlx home, or inside it. The app only uses a sandbox, such as ${SANDBOX_HOME}.`;
   }
   return null;

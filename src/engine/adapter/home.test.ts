@@ -33,6 +33,14 @@ describe("engine home", () => {
     }
   });
 
+  it("refuses rlx's home in the user's home (~/.rlx), not a sandbox beside it", () => {
+    for (const home of ["~/.rlx", "~/.rlx/", "~/.RLX/sub", "~/projects/../.rlx/."]) {
+      expect({ home, problem: homeProblem(home) }).toEqual({ home, problem: expect.stringMatching(/real rlx home/) });
+    }
+    expect(engineHome("~/.rlx-sandbox")).toBe("~/.rlx-sandbox");
+    expect(engineHome("~/work/.rlx")).toBe("~/work/.rlx");
+  });
+
   it("allows a sandbox and refuses relative paths", () => {
     expect(engineHome("~/rlx-dev")).toBe("~/rlx-dev");
     expect(engineHome("~/.aisquare-old/../rlx-dev")).toBe("~/.aisquare-old/../rlx-dev");

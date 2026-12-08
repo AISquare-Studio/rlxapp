@@ -215,6 +215,9 @@ fn wait_with_limit(
 }
 
 impl TerminalBackend for TmuxBackend {
+    type Target = PaneTarget;
+    type Pane = PaneInfo;
+
     fn status(&self) -> Status {
         if let Err(TerminalError::Unavailable(reason)) = self.tmux() {
             return Status::Unavailable { reason };

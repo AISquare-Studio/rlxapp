@@ -5,7 +5,7 @@
 # app's quit.
 #
 #   scripts/mac-terminal-check.sh [--build] [--app <binary>] [--idle-seconds 30] [--no-measure]
-#                                 [--shots <dir>] [--report <file>]
+#                                 [--shots <dir>] [--report <file>] [--rlxd <binary>]
 #
 #   --build          build the test build first, release profile:
 #                    `npm run tauri build -- --no-bundle --features terminal-drive`
@@ -15,6 +15,8 @@
 #   --no-measure     shots and the quit check only (CI)
 #   --shots <dir>    where the PNGs go (default e2e/screenshots)
 #   --report <file>  also write the report (tables, latency, quit check) there
+#   --rlxd <binary>  then the rlxd part: one rlxd view against one tmux view (below), with this
+#                    rlxd (built from rlx at the rev src-tauri/Cargo.toml pins rlxd-client to)
 #
 # It never touches rlx's fleet server (asq) or ~/.rlx. It starts its own server,
 # `tmux -L rlxapp-test-<random> -f /dev/null`, with ten stand-in agents
@@ -34,6 +36,17 @@
 #   latency from a key entering xterm.js's input path to its echo reaching the page, and to
 #           the next frame after it (scripts/lib/terminal-drive.js).
 #
+# The rlxd part (--rlxd) runs the app again, in fleet mode, over throwaway stand-ins only: its
+# own rlxd on a temp home (RLX_HOME=/tmp/rlxapp-rlxd.*, rlxd started and stopped by this script,
+# with one PTY running the stand-in agent), its own tmux server named asq (rlx's fleet name)
+# under a temp TMUX_TMPDIR, and a stand-in rlx first on PATH whose fleet lists agent-1 (that
+# server's pane) and agent-pty (that PTY). SHELL is empty, so the app reads no login shell and
+# sees only these. It measures idle CPU and memory with no view, agent-1's view alone and
+# agent-pty's alone (the server columns are tmux's and rlxd's), shoots agent-pty's view in both
+# themes, and checks that the app's quit leaves rlxd and its PTY running, with no tui client.
+# It checks the lazy connection too: with the agent list shown and no rlxd view open, rlxd has
+# no tui client; with agent-pty's view open, two (its stream and the request connection).
+#
 # Shots need Screen Recording for the app that runs this shell (`screencapture -l <window>`,
 # the app's window only, never the full screen). Without it, the shots are skipped and said so.
 set -euo pipefail
@@ -51,6 +64,7 @@ idle=30
 measure=1
 shots="$ROOT/e2e/screenshots"
 report_file=""
+rlxd_bin=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --build) build=1 ;;
@@ -59,7 +73,8 @@ while [[ $# -gt 0 ]]; do
     --no-measure) measure=0 ;;
     --shots) shots=$2; shift ;;
     --report) report_file=$2; shift ;;
-    -h|--help) sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --rlxd) rlxd_bin=$2; shift ;;
+    -h|--help) sed -n '2,49p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
@@ -79,6 +94,7 @@ if ((build)); then
   npm run tauri build -- --no-bundle --features terminal-drive
 fi
 [[ -x "$app" ]] || die "no test build at $app (run with --build)"
+[[ -z "$rlxd_bin" || -x "$rlxd_bin" ]] || die "no rlxd at $rlxd_bin"
 
 readonly SERVER="rlxapp-test-$RANDOM$RANDOM"
 work=$(mktemp -d -t rlxapp-terminal-check)
@@ -90,9 +106,30 @@ app_pid=""
 # The private server only: -L names it, and the throwaway config keeps the user's out.
 T() { env -u TMUX -u TMUX_PANE "$TMUX_BIN" -L "$SERVER" -f /dev/null "$@"; }
 
+# The rlxd part's own: an rlxd on a temp home, and a tmux server named asq under a temp
+# TMUX_TMPDIR. Each refuses to run without its temp folder, so neither can reach a real one.
+rlxd_home=""
+tmux_dir=""
+R() {
+  [[ "$rlxd_home" == /tmp/rlxapp-rlxd.* ]] || die "no private rlxd home"
+  env -u AISQUARE_HOME RLX_HOME="$rlxd_home" RLXD_RLX_BIN="$rlxd_home/no-rlx" RLXD_CLAUDE_BIN="$rlxd_home/no-claude" "$rlxd_bin" "$@"
+}
+T2() {
+  [[ "$tmux_dir" == /tmp/rlxapp-tmux.* ]] || die "no private TMUX_TMPDIR"
+  env -u TMUX -u TMUX_PANE TMUX_TMPDIR="$tmux_dir" "$TMUX_BIN" -L asq -f /dev/null "$@"
+}
+
 server_pid=""
 cleanup() {
   [[ -n "$app_pid" ]] && kill "$app_pid" 2>/dev/null || true
+  if [[ -n "$rlxd_home" ]]; then
+    R stop >/dev/null 2>&1 || true
+    rm -rf "$rlxd_home"
+  fi
+  if [[ -n "$tmux_dir" ]]; then
+    T2 kill-server 2>/dev/null || true
+    rm -rf "$tmux_dir"
+  fi
   T kill-server 2>/dev/null || true
   # Only ever this run's own server: its command line names its private socket.
   if [[ -n "$server_pid" ]] && ps -o command= -p "$server_pid" 2>/dev/null | grep -qF -- "-L $SERVER "; then
@@ -244,6 +281,135 @@ else
   die "FAIL quit: panes before/after differ or $left clients remain"
 fi
 
+# The rlxd part (--rlxd): see the header. One view at a time, so each sample is one view's cost.
+json() { node -e 'const v = JSON.parse(require("fs").readFileSync(0, "utf8")); const at = process.argv[1].split(".").reduce((o, k) => o?.[k], v); if (at === undefined) process.exit(1); console.log(typeof at === "object" ? JSON.stringify(at) : at);' "$1"; }
+rlxd_table="$work/rlxd-table.md"
+rlxd_sample() {
+  local view=$1 h c a0 w0 c0 t0 r0 a1 w1 c1 t1 r1 total mem
+  sleep 15
+  h=$(helpers | xargs)
+  c=$(clients | xargs)
+  # shellcheck disable=SC2086
+  { a0=$(cpu_of "$app_pid"); w0=$(cpu_of $h); c0=$(cpu_of $c); t0=$(cpu_of "$tmux_server"); r0=$(cpu_of "$rlxd_pid"); }
+  sleep "$idle"
+  # shellcheck disable=SC2086
+  { a1=$(cpu_of "$app_pid"); w1=$(cpu_of $h); c1=$(cpu_of $c); t1=$(cpu_of "$tmux_server"); r1=$(cpu_of "$rlxd_pid"); }
+  total=$(awk -v a="$a0" -v b="$a1" -v c="$w0" -v d="$w1" -v e="$c0" -v f="$c1" -v g="$t0" -v k="$t1" -v m="$r0" -v n="$r1" -v s="$idle" \
+    'BEGIN { printf "%.1f", ((b - a) + (d - c) + (f - e) + (k - g) + (n - m)) / s * 100 }')
+  # shellcheck disable=SC2086
+  mem=$(footprint_of "$app_pid" $h $c)
+  printf '| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n' "$view" "$(pct "$a0" "$a1")" "$(pct "$w0" "$w1")" \
+    "$(pct "$c0" "$c1")" "$(pct "$t0" "$t1")" "$(pct "$r0" "$r1")" "$total" "$(mb "$mem")" \
+    "$(mb "$(footprint_of "$tmux_server")")" "$(mb "$(footprint_of "$rlxd_pid")")" "$(R status --json | json data.clients.tui)" >>"$rlxd_table"
+  say "rlxd part, $view: $(tail -1 "$rlxd_table")"
+}
+asq_clients() { # whether the private asq server has $1 clients within 5 s (a closed view's detaches)
+  for _ in $(seq 1 20); do
+    [[ "$(T2 list-clients -F '#{client_pid}' | wc -l | tr -d ' ')" == "$1" ]] && return 0
+    sleep 0.25
+  done
+  return 1
+}
+rlxd_ptys() { R call pty.list | json data.ptys | node -e 'for (const p of JSON.parse(require("fs").readFileSync(0, "utf8"))) console.log(p.pty_id, p.pid, p.exited)' | sort; }
+
+rlxd_part() {
+  rlxd_home=$(mktemp -d /tmp/rlxapp-rlxd.XXXXXX)
+  tmux_dir=$(mktemp -d /tmp/rlxapp-tmux.XXXXXX)
+  local bin="$work/bin" listing="$work/listing.json" drive="$work/drive-rlxd.js" pty pane ptys_before ptys_after
+  R serve --detach >/dev/null || die "rlxd serve on its temp home failed"
+  rlxd_pid=$(R status --json | json data.pid)
+  pty=$(R call pty.spawn "$(node -e 'console.log(JSON.stringify({ argv: ["bash", process.argv[1], "1"], cols: 100, rows: 30, label: "agent-pty" }))' "$DEMO")" | json data.pty_id)
+  T2 new-session -d -s asq-demo -x 100 -y 30 -n agent-1 "bash '$DEMO' 1"
+  tmux_server=$(T2 display-message -p '#{pid}')
+  [[ "$(T2 display-message -p '#{socket_path}')" == */rlxapp-tmux.*/tmux-*/asq ]] || die "the rlxd part's tmux isn't under its temp TMUX_TMPDIR"
+  pane=$(T2 display-message -p -t asq-demo:agent-1 '#{pane_id}')
+  ptys_before=$(rlxd_ptys)
+  say "rlxd part: private rlxd (pid $rlxd_pid) with PTY $pty, private asq server (pid $tmux_server) with pane $pane"
+
+  # The stand-in rlx: one project, whose fleet is agent-1 in tmux and agent-pty on rlxd, every
+  # key of rlx 0.11.0's pinned shape, the other host's null.
+  mkdir -p "$bin"
+  node -e '
+    const [pane, pty] = process.argv.slice(1);
+    const row = (label, host, tmux, ptyId) => ({
+      agent: { id: `agt_${label}`, project_id: "prj_check", label, role: "coder", tmux_socket: tmux ? "asq" : null,
+               pane_id: tmux, socket_path: null, pty_id: ptyId, cwd: "/work/demo-app", created_at: "2026-12-07T10:00:00Z", ended_at: null },
+      state: "live", host, tmux_session: tmux ? "asq-demo" : null, socket_at: null, held: false,
+    });
+    console.log(JSON.stringify({ project: { id: "prj_check" }, name: "demo-app", codename: "check", tmux_session: "asq-demo", spawn_host: "rlxd",
+      agents: [row("agent-1", "tmux", pane, null), row("agent-pty", "rlxd", null, pty)] }));
+  ' "$pane" "$pty" >"$listing"
+  printf '#!/bin/sh\n# The check'"'"'s stand-in rlx (scripts/mac-terminal-check.sh --rlxd).\ncase "$2" in project) echo '"'"'[{"codename": "check"}]'"'"' ;; *) cat '"'"'%s'"'"' ;; esac\n' "$listing" >"$bin/rlx"
+  chmod +x "$bin/rlx"
+  { echo 'window["__rlxDriveMode"] = "rlxd";'; cat "$DRIVE"; } >"$drive"
+
+  notes="$work/notes-rlxd.txt"
+  : >"$notes"
+  env -u TMUX -u TMUX_PANE -u AISQUARE_HOME -u RLXAPP_TMUX_SOCKET \
+    SHELL= PATH="$bin:$PATH" RLX_HOME="$rlxd_home" TMUX_TMPDIR="$tmux_dir" \
+    RLXAPP_STARTUP_PROBE="$work/probe-rlxd.txt" \
+    RLXAPP_TERMINAL_DRIVE="$drive" \
+    RLXAPP_TERMINAL_DRIVE_OUT="$notes" \
+    "$app" >"$work/app-rlxd.log" 2>&1 &
+  app_pid=$!
+  disown "$app_pid"
+  say "rlxd part: app pid $app_pid"
+
+  {
+    echo "| View shown | App % | WebKit % | tmux clients % | tmux server % | rlxd % | Total % | Memory MB (app + WebKit + clients) | tmux server MB | rlxd MB | rlxd tui connections |"
+    echo "|---|---|---|---|---|---|---|---|---|---|---|"
+  } >"$rlxd_table"
+  wait_note rlxd-views-0
+  tui_is 0 "the agent list is shown (agent-pty in it) with no view open"
+  ((measure)) && rlxd_sample "none"
+  go go-tmux
+  wait_note rlxd-tmux
+  asq_clients 1 || die "agent-1's view isn't on the private asq server"
+  ((measure)) && rlxd_sample "agent-1 (tmux), focused"
+  go go-rlxd
+  wait_note rlxd-rlxd
+  asq_clients 0 || die "closing agent-1's view left its tmux client"
+  tui_is 2 "agent-pty's view is open (its stream and the request connection)"
+  ((measure)) && rlxd_sample "agent-pty (rlxd), focused"
+  go go-shots
+  for shot in rlxd-dark rlxd-light; do
+    wait_note "shot-$shot"
+    shoot "$shot"
+    go "go-after-$shot"
+  done
+  for _ in $(seq 1 40); do grep -qx done "$notes" && break; sleep 0.25; done
+
+  kill -TERM "$app_pid" 2>/dev/null || true
+  for _ in $(seq 1 40); do kill -0 "$app_pid" 2>/dev/null || break; sleep 0.25; done
+  kill -0 "$app_pid" 2>/dev/null && die "the app didn't exit"
+  app_pid=""
+  sleep 1
+  ptys_after=$(rlxd_ptys)
+  local tui still
+  tui=$(R status --json | json data.clients.tui)
+  still=$(R status --json | json data.pid)
+  if [[ "$ptys_after" == "$ptys_before" && "$tui" == 0 && "$still" == "$rlxd_pid" ]]; then
+    say "PASS rlxd quit: rlxd (pid $rlxd_pid) and its PTY run on, same pid, not exited; no tui connection left"
+  else
+    die "FAIL rlxd quit: PTYs before/after differ, $tui tui connections remain, or rlxd's pid is $still (was $rlxd_pid)"
+  fi
+}
+# rlxd's tui connections come to `want` within 5 s (the lazy rule; rlxd counts a closed one
+# gone once it reads the close), or the check fails.
+tui_is() {
+  local want="$1" when="$2" tui
+  for _ in $(seq 1 20); do
+    tui=$(R status --json | json data.clients.tui)
+    [[ "$tui" == "$want" ]] && break
+    sleep 0.25
+  done
+  [[ "$tui" == "$want" ]] || die "FAIL rlxd lazy: $tui tui connections, not $want, when $when"
+  say "PASS rlxd lazy: $want tui connections when $when"
+}
+rlxd_pid=""
+tmux_server=""
+[[ -n "$rlxd_bin" ]] && rlxd_part
+
 report() {
   if ((measure)); then
     echo "Idle CPU over ${idle} s (% of one core) and memory, $(sysctl -n machdep.cpu.brand_string), macOS $(sw_vers -productVersion):"
@@ -262,6 +428,17 @@ report() {
   ' "$latency"
   echo
   echo "Quit: the server and its panes untouched, no client left attached."
+  if [[ -n "$rlxd_bin" ]]; then
+    if ((measure)); then
+      echo
+      echo "The rlxd part: one view at a time, idle over ${idle} s (% of one core), in fleet mode over a private rlxd and a private asq server:"
+      echo
+      cat "$rlxd_table"
+    fi
+    echo
+    echo "rlxd lazy: no tui connection with the agent list shown and no view open; two with agent-pty's view open."
+    echo "rlxd quit: rlxd and its PTY run on (same pid, not exited), no tui connection left."
+  fi
   sed -n 's/^diagnose \([a-z-]*\) /The shown view before the \1 shot (sizes, readPixels after an echo, CSP): /p' "$notes"
 }
 echo
