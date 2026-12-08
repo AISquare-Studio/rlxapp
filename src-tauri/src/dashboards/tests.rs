@@ -2554,7 +2554,7 @@ fn a_file_the_app_cant_put_back_yet_is_kept_said_and_tried_again() {
             json!({ "op": "create_dashboard", "name": "Ops" }),
             &user()
         ),
-        VANISHED
+        VANISHED_CHANGE
     );
     assert_eq!(app.view(), before);
     // The next look, once it can, puts it back, and says that.
@@ -2572,6 +2572,151 @@ fn a_file_the_app_cant_put_back_yet_is_kept_said_and_tried_again() {
     create(&app, "Ops");
     assert_eq!(app.view().notice.as_deref(), Some(PUT_BACK));
     assert_eq!(dashboard_names(&open(&dir)), ["Main", "Ops"]);
+}
+
+/// Another program's `mv restore.json dashboards.json`, landing while the app puts the file
+/// back (between its look, which found none, and its write).
+fn restore_lands(path: &Path) {
+    std::fs::rename(path.with_file_name("restore.json"), path).expect("moved in");
+}
+
+/// A store file holding one dashboard, `name`, ready to move in as `restore.json`.
+fn restore_in(dir: &TempDir, name: &str) -> Vec<u8> {
+    let other = TempDir::new("restore-source");
+    create(&open(&other), name);
+    let bytes = read(&other.file());
+    std::fs::write(dir.0.join("restore.json"), &bytes).expect("restore.json");
+    bytes
+}
+
+#[test]
+fn a_file_moved_in_while_the_app_puts_it_back_is_read_never_written_over() {
+    // At a look, at the person's change (which then applies to it), and at a first run's open.
+    for by in ["look", "change", "open"] {
+        let dir = TempDir::new("put-back-race");
+        let app = (by != "open").then(|| {
+            let app = open(&dir);
+            create(&app, "Main");
+            std::fs::remove_file(dir.file()).expect("removed");
+            app
+        });
+        let restored = restore_in(&dir, "Restored");
+        BEFORE_LINK.set(Some(restore_lands));
+        let app = match app {
+            Some(app) if by == "look" => {
+                assert!(app.sync());
+                app
+            }
+            Some(app) => {
+                create(&app, "Ops");
+                app
+            }
+            None => {
+                let app = open(&dir);
+                assert!(app.sync(), "its first look reads it");
+                app
+            }
+        };
+        assert!(BEFORE_LINK.take().is_none(), "{by}: the put-back ran");
+        if by == "change" {
+            assert_eq!(dashboard_names(&app), ["Restored", "Ops"]);
+            assert_eq!(dashboard_names(&open(&dir)), ["Restored", "Ops"]);
+        } else {
+            assert_eq!(read(&dir.file()), restored, "{by}: never written over");
+            assert_eq!(dashboard_names(&app), ["Restored"]);
+        }
+        assert_eq!(app.view().notice, None, "{by}: rlx didn't put it back");
+        assert_eq!(dir.names(), [FILE_NAME], "{by}: no temp file left");
+    }
+}
+
+#[test]
+fn on_a_filesystem_without_hard_links_the_file_is_put_back_by_renaming() {
+    fn unsupported(_: &Path, _: &Path) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    fn denied(_: &Path, _: &Path) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::PermissionDenied.into())
+    }
+    // FAT on macOS says it doesn't support them; on Linux, that it isn't allowed.
+    for link in [unsupported, denied] {
+        let dir = TempDir::new("no-hard-links");
+        let app = open(&dir);
+        create(&app, "Main");
+        std::fs::remove_file(dir.file()).expect("removed");
+        LINK.set(Some(link));
+        assert!(app.sync());
+        LINK.set(None);
+        assert_eq!(app.view().notice.as_deref(), Some(PUT_BACK));
+        assert_eq!(dashboard_names(&open(&dir)), ["Main"]);
+        assert_eq!(dir.names(), [FILE_NAME]);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_app_that_cant_make_its_dir_or_lock_file_again_says_it_couldnt_put_the_file_back() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod")
+    };
+    // The whole dir went and its parent is read-only; or the file and the lock file went and
+    // the dir is read-only. Noticed at a look, or at the person's change.
+    for (dir_gone, by_change) in [(true, false), (false, false), (true, true), (false, true)] {
+        let parent = TempDir::new("lock-gone");
+        let dir = parent.0.join("data");
+        let heard = Arc::new(AtomicUsize::new(0));
+        let h = heard.clone();
+        let app = Dashboards::open(
+            dir.clone(),
+            Box::new(|| NOW),
+            Some(Box::new(move |_view: &View| {
+                h.fetch_add(1, Ordering::Relaxed);
+            })),
+        );
+        create(&app, "Main");
+        let locked = if dir_gone {
+            std::fs::remove_dir_all(&dir).expect("removed");
+            parent.0.clone()
+        } else {
+            std::fs::remove_file(dir.join(FILE_NAME)).expect("removed");
+            std::fs::remove_file(dir.join(LOCK_NAME)).expect("removed");
+            dir.clone()
+        };
+        mode(&locked, 0o500);
+        let (rev, count) = (app.view().rev, heard.load(Ordering::Relaxed));
+        if by_change {
+            let error = refused(
+                &app,
+                json!({ "op": "create_dashboard", "name": "Ops" }),
+                &user(),
+            );
+            assert_eq!(error, VANISHED_CHANGE);
+        } else {
+            assert!(!app.sync(), "it can't read or write there");
+        }
+        assert_eq!(app.view().notice.as_deref(), Some(VANISHED));
+        assert!(app.view().rev > rev, "a newer view");
+        assert_eq!(heard.load(Ordering::Relaxed), count + 1, "announced once");
+        assert!(!app.sync());
+        assert_eq!(heard.load(Ordering::Relaxed), count + 1, "said once");
+        let before = app.view();
+        assert_eq!(
+            refused(
+                &app,
+                json!({ "op": "create_dashboard", "name": "Ops" }),
+                &user()
+            ),
+            VANISHED_CHANGE
+        );
+        assert_eq!(app.view(), before);
+        // Once it can, the next look puts it back.
+        mode(&locked, 0o755);
+        assert!(app.sync());
+        assert_eq!(app.view().notice.as_deref(), Some(PUT_BACK));
+        let file: StoreFile = serde_json::from_slice(&read(&dir.join(FILE_NAME))).expect("back");
+        assert_eq!(file.dashboards[0].name, "Main");
+    }
 }
 
 #[cfg(unix)]

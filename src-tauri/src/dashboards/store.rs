@@ -95,6 +95,9 @@ pub const PUT_BACK: &str = "Your dashboards file was moved or deleted outside rl
 /// The app found the file gone and couldn't write it back yet: it keeps what it had, and tries
 /// again at its next look and the next change (which waits until it can).
 pub const VANISHED: &str = "Your dashboards file was moved or deleted outside rlx, and rlx couldn't put it back yet. It still shows your dashboards and will try again.";
+/// A change the app refuses while it couldn't put the file back ([`VANISHED`]): its write would
+/// go to the same place.
+pub const VANISHED_CHANGE: &str = "Your dashboards file was moved or deleted outside rlx, and rlx couldn't put it back yet, so that change wasn't made. It will try again.";
 /// The tool server found no file: only the app makes one, so it refuses and writes nothing.
 pub const NOT_THERE: &str = "Your dashboards file isn't there. Open rlx and it will put it back.";
 /// The last check before a write: what would be written must read back.
@@ -698,7 +701,17 @@ thread_local! {
     /// land.
     pub(super) static AFTER_OPEN_READ: std::cell::Cell<Option<fn(&Path)>> =
         const { std::cell::Cell::new(None) };
+    /// The tests' way in between the temp file's write and its link where there was no file,
+    /// where another program can move a file in.
+    pub(super) static BEFORE_LINK: std::cell::Cell<Option<fn(&Path)>> =
+        const { std::cell::Cell::new(None) };
+    /// The tests' stand-in for a filesystem without hard links.
+    pub(super) static LINK: std::cell::Cell<Option<Link>> = const { std::cell::Cell::new(None) };
 }
+
+/// How a file is hard-linked ([`link`]).
+#[cfg(test)]
+type Link = fn(&Path, &Path) -> std::io::Result<()>;
 
 /// The advisory lock on [`LOCK_NAME`], held until dropped (closing the file releases it).
 struct FileLock(#[allow(dead_code)] std::fs::File);
@@ -860,7 +873,7 @@ impl Dashboards {
             && lock.is_ok()
             && read_only.is_none()
             && seen.is_none()
-            && write_file(&path, &file).is_ok()
+            && make_file(&path, &file) == Ok(true)
         {
             seen = signature(&path);
         }
@@ -933,9 +946,10 @@ impl Dashboards {
             if let Some(why) = inner.read_only {
                 return Err(why.into());
             }
-            let _lock = lock_beside(&self.path, self.set_aside, self.lock_wait, self.set_aside)?;
             let notices = inner.notice_changes;
-            let read = self.reread(&mut inner);
+            let read = self
+                .lock_file(&mut inner, self.set_aside)
+                .and_then(|_lock| self.reread(&mut inner).map_err(String::from));
             // A notice that changed is announced even when the read is refused.
             let changed = read == Ok(true) || inner.notice_changes != notices;
             (read, changed.then(|| view_of(&inner)))
@@ -943,7 +957,23 @@ impl Dashboards {
         if let (Some(view), Some(on_change)) = (&view, &self.on_change) {
             on_change(view);
         }
-        read.map_err(Into::into)
+        read
+    }
+
+    /// Takes the lock beside the file (the exclusive one for a write, and for any in the app).
+    /// When the app can't because its dir or the lock file can't be made again, with the file
+    /// gone, it can't put the file back yet either: it says so ([`VANISHED`]), as when the
+    /// write itself fails, and the next look tries again.
+    fn lock_file(&self, inner: &mut Inner, exclusive: bool) -> Result<FileLock, String> {
+        lock_beside(&self.path, exclusive, self.lock_wait, self.set_aside).inspect_err(|e| {
+            if self.set_aside
+                && e != BUSY
+                && inner.file != StoreFile::default()
+                && signature(&self.path).is_none()
+            {
+                set_notice(inner, Some(VANISHED.into()));
+            }
+        })
     }
 
     /// Takes in the file as it is on disk (under the lock; the exclusive one in the app). True
@@ -952,6 +982,12 @@ impl Dashboards {
     /// never taken as an empty store: the tool server refuses ([`NOT_THERE`]), and the app puts
     /// back what it has ([`Self::put_back`]).
     fn reread(&self, inner: &mut Inner) -> Result<bool, &'static str> {
+        self.read_or_put_back(inner, true)
+    }
+
+    /// [`Self::reread`]; `again` when a file that came back while it was being put back (see
+    /// [`Self::put_back`]) may be put back once more if it's gone again.
+    fn read_or_put_back(&self, inner: &mut Inner, again: bool) -> Result<bool, &'static str> {
         inner.seen = signature(&self.path);
         let read = read_file(&self.path);
         // The app said it couldn't put the file back and would try again, but a file this rlx
@@ -966,7 +1002,7 @@ impl Dashboards {
             if !self.set_aside {
                 return Err(NOT_THERE);
             }
-            return Ok(self.put_back(inner) || unsaid);
+            return Ok(self.put_back(inner, again)? || unsaid);
         };
         // A file is there again: the notice that rlx couldn't put it back no longer holds.
         let back = inner.notice.as_deref() == Some(VANISHED) && set_notice(inner, None);
@@ -978,14 +1014,22 @@ impl Dashboards {
     /// (or this is a first run whose open couldn't take the lock). It writes what it has back at
     /// once, and says so once if that was anything (an empty store is made quietly). If it can't
     /// yet, what it has stays, it says that ([`VANISHED`]), and it tries again at the next look
-    /// and the next change. True when the view changed.
-    fn put_back(&self, inner: &mut Inner) -> bool {
-        let saved = write_file(&self.path, &inner.file).is_ok();
+    /// and the next change. A file another program moved there since the look found none (a
+    /// restore, a sync tool) is never written over: it's read instead. True when the view
+    /// changed.
+    fn put_back(&self, inner: &mut Inner, again: bool) -> Result<bool, &'static str> {
+        let made = make_file(&self.path, &inner.file);
+        if made == Ok(false) && again {
+            return self.read_or_put_back(inner, false);
+        }
+        // (A file that came back, went and came back again in those few milliseconds is left
+        // for the next look, which reads it: until then the app says it couldn't put it back.)
+        let saved = made == Ok(true);
         if saved {
             inner.seen = signature(&self.path);
         }
         let notice = if saved { PUT_BACK } else { VANISHED };
-        inner.file != StoreFile::default() && set_notice(inner, Some(notice.into()))
+        Ok(inner.file != StoreFile::default() && set_notice(inner, Some(notice.into())))
     }
 
     fn take_in(&self, inner: &mut Inner, mut file: StoreFile) -> Result<bool, &'static str> {
@@ -1060,20 +1104,26 @@ impl Dashboards {
         if let Some(why) = inner.read_only {
             return Err(why.into());
         }
-        let _lock = lock_beside(&self.path, true, self.lock_wait, self.set_aside)?;
         // Another process's write since this one last looked is taken in (and announced, even
         // if the op is then refused), so the op applies to the file as it is. In the app, a file
         // that's gone is put back first, whatever the op then does.
         let notices = inner.notice_changes;
-        let read = self.reread(inner);
+        let lock = self.lock_file(inner, true);
+        let read = match &lock {
+            Ok(_) => self.reread(inner).map_err(String::from),
+            Err(e) => Err(e.clone()),
+        };
         if read == Ok(true) || inner.notice_changes != notices {
             *announce = Some(view_of(inner));
         }
-        read?;
         // The app couldn't put the file back ([`VANISHED`]): the change would go to the same
         // place, so it waits too, and the person reads why.
-        if self.set_aside && inner.seen.is_none() && inner.file != StoreFile::default() {
-            return Err(VANISHED.into());
+        let vanished = self.set_aside && inner.notice.as_deref() == Some(VANISHED);
+        match read {
+            Err(e) if e == BUSY || !vanished => return Err(e),
+            Err(_) => return Err(VANISHED_CHANGE.into()),
+            Ok(_) if vanished => return Err(VANISHED_CHANGE.into()),
+            Ok(_) => {}
         }
         let ops = build(&inner.file)?;
         if actor.is_agent() && ops.iter().any(|op| !AGENT_OPS.contains(&op.name())) {
@@ -1286,15 +1336,34 @@ fn remove_temps(dir: &Path) {
     }
 }
 
-/// Writes `file` as it is (its rev too): the app making the file, or putting it back.
-fn write_file(path: &Path, file: &StoreFile) -> Result<(), String> {
+/// Writes `file` as it is (its rev too) where there is none: the app making the file, or putting
+/// it back. Never over a file another program moved there since the look that found none:
+/// Ok(false) then, with nothing written.
+fn make_file(path: &Path, file: &StoreFile) -> Result<bool, String> {
     let bytes = encode(file)?;
-    write_atomically(path, &bytes).map_err(|e| format!("rlx couldn't save your dashboards: {e}"))
+    put(path, &bytes, true).map_err(|e| format!("rlx couldn't save your dashboards: {e}"))
 }
 
 /// Writes `bytes` to `path` whole or not at all: a temp file in the same dir, synced, then
 /// renamed over the old one.
 fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    put(path, bytes, false).map(drop)
+}
+
+/// A hard link (the tests can stand in a filesystem without them).
+fn link(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if let Some(link) = LINK.get() {
+        return link(from, to);
+    }
+    std::fs::hard_link(from, to)
+}
+
+/// [`write_atomically`]; or, `only_new`, the temp file is linked where there is no file rather
+/// than renamed, since a rename would replace one another program moved there in the meantime:
+/// Ok(false) then, and the temp goes. A filesystem without hard links (FAT, some network shares)
+/// gets the rename.
+fn put(path: &Path, bytes: &[u8], only_new: bool) -> std::io::Result<bool> {
     let temp = path.with_file_name(format!(
         "{FILE_NAME}.tmp-{}-{}",
         std::process::id(),
@@ -1305,13 +1374,30 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        std::fs::rename(&temp, path)
+        if !only_new {
+            return std::fs::rename(&temp, path).map(|()| true);
+        }
+        #[cfg(test)]
+        if let Some(arrive) = BEFORE_LINK.take() {
+            arrive(path);
+        }
+        match link(&temp, path) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&temp);
+                Ok(true)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let _ = std::fs::remove_file(&temp);
+                Ok(false)
+            }
+            Err(_) => std::fs::rename(&temp, path).map(|()| true),
+        }
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&temp);
     }
     #[cfg(unix)]
-    if result.is_ok()
+    if result.as_ref().is_ok_and(|made| *made)
         && let Some(dir) = path.parent()
         && let Ok(dir) = std::fs::File::open(dir)
     {

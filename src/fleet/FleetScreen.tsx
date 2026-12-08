@@ -16,9 +16,19 @@ import { NO_FLEET } from "../terminal/types.ts";
 /** How long the copy button says the command was copied. */
 export const COPIED_MS = 2000;
 
-/** A word's pieces, each ending at a '/': a path may break after one, and nowhere else. */
+/**
+ * A word's pieces, each ending at a '/': a path may break after one, and nowhere else. No regex
+ * lookbehind: WebKit before Safari 16.4 can't parse one, and the app runs on older Macs.
+ */
 function wordPieces(word: string): string[] {
-  return word.split(/(?<=\/)/);
+  const pieces: string[] = [];
+  let start = 0;
+  for (let slash = word.indexOf("/"); slash !== -1; slash = word.indexOf("/", slash + 1)) {
+    pieces.push(word.slice(start, slash + 1));
+    start = slash + 1;
+  }
+  if (start < word.length || pieces.length === 0) pieces.push(word.slice(start));
+  return pieces;
 }
 
 /**

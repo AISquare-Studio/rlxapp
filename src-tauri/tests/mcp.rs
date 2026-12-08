@@ -1074,6 +1074,10 @@ fn before_the_app_has_run_the_server_refuses_and_makes_nothing() {
     }
     // What doesn't touch the store still works.
     client.ok("catalog_search", json!({}));
+    assert_eq!(
+        client.ok("spec_validate", json!({ "spec": pushed_spec("Fine") })),
+        json!({ "valid": true, "errors": [] })
+    );
     drop(client);
     assert!(!dir.store().exists(), "no dir: the app makes it");
 }

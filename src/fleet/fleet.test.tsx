@@ -451,4 +451,11 @@ describe("a command to copy", () => {
       Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
     }
   });
+
+  it("splits any word the same way, slashes at the ends and in a row too", () => {
+    const { container } = render(<CopyCommand command="x / // a/ /b a//b" />);
+    const words = [...container.querySelectorAll("code > .copy-command__piece, code > wbr")].map((el) => (el.tagName === "WBR" ? "|" : el.textContent));
+    expect(words).toEqual(["x", "/", "/", "|", "/", "a/", "/", "|", "b", "a/", "|", "/", "|", "b"]);
+    expect(container.querySelector("code")?.textContent).toBe("x / // a/ /b a//b");
+  });
 });

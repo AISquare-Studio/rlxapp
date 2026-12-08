@@ -127,6 +127,10 @@ describe("links", () => {
  * Safari before 15.4 lacks ES2022's `.at()` (arrays and strings) too. Index instead
  * (`list[list.length - 1]`, or `.pop()` on a fresh `split()`). Once the minimum is macOS 12.3
  * (Monterey 12.3 shipped Safari 15.4; 12.0 to 12.2 had 15.0 to 15.3), that rule stops applying.
+ *
+ * Regex lookbehind, `(?<=…)` and `(?<!…)`, came later still, with Safari 16.4 (macOS 13.3): before
+ * it, a script holding one doesn't even parse. Scan or split instead (FleetScreen's wordPieces).
+ * Once the minimum is macOS 13.3, that rule stops applying.
  */
 describe("the oldest WebKit the app allows", () => {
   const ES2023_ARRAY = /\.\s*(toReversed|toSorted|toSpliced|with|findLast|findLastIndex)\s*\(/;
@@ -140,6 +144,12 @@ describe("the oldest WebKit the app allows", () => {
   const ES2022_AT = /\.\s*at\s*\(/;
   const [major = 10, minor = 13] = (minimum ?? "10.13").split(".").map(Number);
   const allowsBefore12_3 = major < 12 || (major === 12 && minor < 3);
+  // A regex lookbehind: Safari 16.4. (Its floor reads a missing minor as 0: "13" is 13.0.)
+  const LOOKBEHIND = /\(\?<[=!]/;
+  const [floorMajor = 0, floorMinor = 0] = (minimum ?? "0").split(".").map(Number);
+  const allowsBefore13_3 = !minimum || floorMajor < 13 || (floorMajor === 13 && floorMinor < 3);
+  // The calm lint runs under Node (`npm run lint`) and in vitest, never in the webview.
+  const NOT_IN_THE_APP = ["/src/theme/calmLint.ts"];
 
   it("finds each ES2023 array method, and not its ES2022 form or a comment", () => {
     for (const call of ["a.toReversed()", "a.toSorted((x, y) => x - y)", "a.toSpliced(0, 1)", "a.with(0, 1)", "a?.findLast(f)", "a\n  .findLastIndex(f)"]) {
@@ -177,6 +187,29 @@ describe("the oldest WebKit the app allows", () => {
     );
     expect(files.length).toBeGreaterThan(50);
     expect(offenders).toEqual([]);
+  });
+
+  it("finds a regex lookbehind, and not a lookahead, a named group or a comment", () => {
+    for (const re of ["/(?<=\\/)/", "/(?<![\\w-])\\d/g", 'new RegExp("(?<=a)b")']) {
+      expect(LOOKBEHIND.test(code(re))).toBe(true);
+    }
+    for (const fine of ["/(?=a)/", "/(?!a)/", "/(?<year>\\d{4})/", "// (?<=a)", "/* (?<!a) */"]) {
+      expect(LOOKBEHIND.test(code(fine))).toBe(false);
+    }
+  });
+
+  it.skipIf(!allowsBefore13_3)("uses no regex lookbehind in app code while macOS before 13.3 may run it", () => {
+    const app = files.filter(([path]) => !NOT_IN_THE_APP.includes(path));
+    const offenders = app.flatMap(([path, text]) =>
+      code(text)
+        .split("\n")
+        .flatMap((line, i) => (LOOKBEHIND.test(line) ? [`${path}:${i + 1}: ${line.trim()}`] : [])),
+    );
+    expect(app.length).toBeGreaterThan(50);
+    expect(offenders).toEqual([]);
+    // What's left out stays out of the app: no other file names it.
+    const names = NOT_IN_THE_APP.map((path) => path.slice(path.lastIndexOf("/") + 1).replace(/\.ts$/, ""));
+    expect(app.filter(([, text]) => names.some((name) => text.includes(name))).map(([path]) => path)).toEqual([]);
   });
 });
 
