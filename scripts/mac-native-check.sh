@@ -29,8 +29,9 @@
 #   1. builds the check build:
 #      `npm run tauri build -- --bundles app --config src-tauri/tauri.check.conf.json` (skip with
 #      --no-build; --app checks the given bundle instead);
-#   2. launches it with `open` (LaunchServices), finds the main window's id (CGWindowList, by
-#      the app's pid), checks its title and shoots it;
+#   2. launches it with `open` (LaunchServices) under the startup probe, finds the main window's
+#      id (CGWindowList, by the app's pid), waits for the page's first paint, checks the title
+#      and shoots it;
 #   3. launches it again: the existing process must take it and show its window, with no
 #      second process;
 #   4. opens the app menu with osascript and shoots the menu's own window;
@@ -89,7 +90,7 @@ while [[ $# -gt 0 ]]; do
     --install) install=1 ;;
     --dry-run) dry_run=1 ;;
     --skip) skips+="$2 "; shift ;;
-    -h|--help) sed -n '2,64p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,65p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
@@ -275,7 +276,8 @@ data_before="$work/app-data-before.txt"
 app_data_listing >"$data_before"
 rlx_ran=$(app_running "$STOCK_ID" rlx)
 
-open --env "RLXAPP_TMUX_SOCKET=$fleet_socket" --env SHELL= --env "PATH=$work/bin:$PATH" "$APP_BUNDLE"
+probe="$work/probe.txt"
+open --env "RLXAPP_TMUX_SOCKET=$fleet_socket" --env SHELL= --env "PATH=$work/bin:$PATH" --env "RLXAPP_STARTUP_PROBE=$probe" "$APP_BUNDLE"
 for _ in $(seq 1 40); do
   APP_PID=$(app_pids | head -1)
   [[ -n "$APP_PID" ]] && break
@@ -316,12 +318,29 @@ shoot() { # shoot <window id> <name>
 se() { with_timeout 10 osascript -e "tell application \"System Events\" to $1" 2>/dev/null; }
 
 main_id=$(wait_window 30)
+# The page's first paint (the startup probe's first_paint line), so the shot shows the screen
+# rather than the empty window before it.
+painted=""
+for _ in $(seq 1 120); do
+  painted=$(grep -m1 '^first_paint ' "$probe" 2>/dev/null || true)
+  [[ -n "$painted" ]] && break
+  kill -0 "$APP_PID" 2>/dev/null || break
+  sleep 0.25
+done
+if [[ -n "$painted" ]]; then
+  info "the page painted ($painted)"
+  sleep 1 # the first screen settles
+else
+  info "no first paint within 30 s"
+fi
 layer0=$(windows | node -e 'const ws = JSON.parse(require("fs").readFileSync(0, "utf8")).filter((w) => w.layer === 0); console.log(ws.map((w) => `${w.id} ${w.width}x${w.height}${w.onScreen ? "" : " (off screen)"}`).join(", "))')
 info "the app's layer-0 windows: $layer0"
 if ! skipped window; then
   title=$(se "get name of window 1 of ($SE_PROCESS)" || true)
   if [[ -z "$main_id" ]]; then
     fail window "no on-screen window for pid $APP_PID"
+  elif [[ -z "$painted" ]]; then
+    fail window "the page in window $main_id never painted (no first_paint from the startup probe)"
   elif [[ "$title" != rlx ]]; then
     fail window "the main window's title is '$title', not 'rlx'"
   elif shoot "$main_id" main-window; then
