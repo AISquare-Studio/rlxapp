@@ -112,7 +112,7 @@ socket_path=""
 app_pid=""
 
 # The private server only: -L names it, and the throwaway config keeps the user's out.
-T() { env -u TMUX -u TMUX_PANE "$TMUX_BIN" -L "$SERVER" -f /dev/null "$@"; }
+T() { run_test_tool tmux "$TMUX_BIN" -u TMUX -u TMUX_PANE -- -L "$SERVER" -f /dev/null "$@"; }
 
 # The rlxd part's own: an rlxd on a temp home, and a tmux server named asq under a temp
 # TMUX_TMPDIR. Each refuses to run without its temp folder, so neither can reach a real one.
@@ -120,11 +120,11 @@ rlxd_home=""
 tmux_dir=""
 R() {
   [[ "$rlxd_home" == /tmp/rlxapp-rlxd.* ]] || die "no private rlxd home"
-  env -u AISQUARE_HOME RLX_HOME="$rlxd_home" RLXD_RLX_BIN="$rlxd_home/no-rlx" RLXD_CLAUDE_BIN="$rlxd_home/no-claude" "$rlxd_bin" "$@"
+  run_test_tool rlxd "$rlxd_bin" -u AISQUARE_HOME RLX_HOME="$rlxd_home" RLXD_RLX_BIN="$rlxd_home/no-rlx" RLXD_CLAUDE_BIN="$rlxd_home/no-claude" -- "$@"
 }
 T2() {
   [[ "$tmux_dir" == /tmp/rlxapp-tmux.* ]] || die "no private TMUX_TMPDIR"
-  env -u TMUX -u TMUX_PANE TMUX_TMPDIR="$tmux_dir" "$TMUX_BIN" -L asq -f /dev/null "$@"
+  run_test_tool tmux "$TMUX_BIN" -u TMUX -u TMUX_PANE TMUX_TMPDIR="$tmux_dir" -- -L asq -f /dev/null "$@"
 }
 
 server_pid=""
@@ -141,9 +141,7 @@ cleanup() {
   fi
   T kill-server 2>/dev/null || true
   # Only ever this run's own server: its command line names its private socket.
-  if [[ -n "$server_pid" ]] && ps -o command= -p "$server_pid" 2>/dev/null | grep -qF -- "-L $SERVER "; then
-    kill "$server_pid" 2>/dev/null || true
-  fi
+  end_test_server "$server_pid" "$SERVER"
   [[ -n "$socket_path" && "$(basename "$socket_path")" == rlxapp-test-* ]] && rm -f "$socket_path"
   rm -rf "$work"
 }

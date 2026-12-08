@@ -9,7 +9,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { codeLines, commands } from "./shell-code.mjs";
+import { codeLines, commands, readState, scan } from "./shell-code.mjs";
 
 const root = resolve(__dirname, "..", "..");
 const scripts = resolve(root, "scripts");
@@ -219,55 +219,101 @@ describe.skipIf(process.platform !== "darwin")("every scripts/mac-*.sh refuses r
   }
 });
 
-// A script launches, finds and signals the app only through the lib (open_check_app,
-// start_check_app, check_app_pids, is_check_app, stop_check_app, end_check_app), which vets the
-// exact path it is given every time: a path of rlx's is refused however the script came by it.
-// So none of the bare commands that would do it otherwise appears in a script, read as the
-// shell splits it (shell-code.mjs), command by command, those inside $( ) too. The private tmux
-// server's own (its kill, the app's tmux clients) and with_timeout's job stay the scripts'.
-const RUNS = ['"$TMUX_BIN"', '"$@"', '"$rlxd_bin"'];
-const KILLS = ['"$server_pid"', '"$job"', '"$watchdog"'];
+// A script launches, finds, drives and signals the app only through the lib, which vets what it
+// is given each time: a path of rlx's, an option that picks another app, or a text that names one
+// is refused. So a script runs only these commands, read as the shell splits them (shell-code.mjs),
+// those inside $( ) too: the builtins and tools below, the lib's functions and the script's own.
+// A word as written: a quoted or escaped command, a path or a variable is none of them, and nor is
+// a wrapper that would run another command (env, exec, nohup, command, builtin, eval, sh -c,
+// xargs with a command). Some may take only the forms the scripts use (FORMS).
+const LIB_FUNCTIONS = new Set([...readFileSync(lib, "utf8").matchAll(/^([a-z_]+)\(\) \{/gm)].map((m) => m[1]));
+const BUILTINS = new Set([":", "true", "false", "echo", "printf", "read", "local", "readonly", "declare", "export", "unset", "set", "shift", "return", "exit", "break", "continue", "cd", "pwd", "wait", "disown", "test", "["]);
+const TOOLS = new Set(["awk", "basename", "cat", "chmod", "cmp", "cp", "diff", "dirname", "footprint", "grep", "head", "ls", "mkdir", "mktemp", "plutil", "rm", "screencapture", "sed", "seq", "sips", "sleep", "sort", "sw_vers", "sysctl", "tail", "tr", "uname", "uniq", "wc"]);
 const LIBS = ['"$ROOT/scripts/lib/quit-app.sh"', '"$ROOT/scripts/lib/check-identity.sh"'];
-const DENIED = ["open", "is_app", "end_app_pid", "quit_app_pid", "pkill", "killall", "pidof", "lsappinfo", "lsof", "eval"];
+const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const ENV_VALUE = /^"?[A-Za-z_][A-Za-z0-9_]*=/;
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=/;
+// A System Events text names a process only as ($SE_PROCESS), whose pid the lib checks runs a
+// check build; no other process or app, and no script or shell.
+const NAMES_ANOTHER = /(^|[^a-z])(process|processes|app|apps|application|applications|script|shell)([^a-z]|$)/i;
+const unquote = (word) => word.replace(/^(['"])([\s\S]*)\1$/, "$2");
 
-/** Each bare launch, lookup or signal in a script's source, as `line: command`. */
-function bareUses(source) {
-  const out = [];
-  for (const [n, text] of codeLines(source)) {
-    for (const words of commands(text)) {
-      const [word, ...rest] = words;
-      const args = rest.filter((a) => !/^\d*(>>?|<)|^&>/.test(a));
-      const bare =
-        DENIED.includes(word) ||
-        (word === "pgrep" && args.join(" ") !== '-P "$app_pid" -x tmux') ||
-        (word === "ps" && !args.includes("-p")) ||
-        (word === "kill" && args[0] !== "-0" && !args.every((a) => KILLS.includes(a))) ||
-        (word === "launchctl" && args[0] !== "print") ||
-        (word === "osascript" && /tell application (?!\\?"System Events)/.test(args.join(" "))) ||
-        (word === "trap" && args.includes("USR1")) ||
-        ((word === "source" || word === ".") && !LIBS.includes(args.join(" "))) ||
-        (word !== "." && /^["']?[$/~.]/.test(word) && !RUNS.includes(word));
-      if (bare) out.push(`${n}: ${words.join(" ").replace(/\s+/g, " ").slice(0, 160)}`);
+/** Whether a[from..end) are env arguments only: -u NAME, NAME=value. */
+function envWords(a, from, end = a.length) {
+  for (let k = from; k < end; k++) {
+    if (a[k] === "-u" && NAME.test(a[k + 1] ?? "")) k++;
+    else if (!ENV_VALUE.test(a[k])) return false;
+  }
+  return true;
+}
+
+const FORMS = {
+  kill: (a) => a.length === 2 && a[0] === "-0",
+  pgrep: (a) => a.join(" ") === '-P "$app_pid" -x tmux',
+  ps: (a) => a.length >= 2 && a.length % 2 === 0 && a.every((w, k) => k % 2 === 1 || w === "-o" || w === "-p") && a.includes("-p"),
+  launchctl: (a) => a.join(" ") === 'print "pid/$app_pid"',
+  osascript: (a) => a.slice(0, 3).join(" ") === '-l JavaScript "$JXA"',
+  trap: (a) => a.length >= 2 && a.slice(1).every((signal) => ["EXIT", "INT", "TERM", "HUP"].includes(signal)),
+  source: (a) => a.length === 1 && LIBS.includes(a[0]),
+  ".": (a) => a.length === 1 && LIBS.includes(a[0]),
+  command: (a) => a.length === 2 && a[0] === "-v" && NAME.test(a[1]),
+  xargs: (a) => a.length === 0,
+  npm: (a) => a.slice(0, 3).join(" ") === "run tauri build",
+  node: (a) => a[0] === "-e" && /^'[^']*'$/.test(a[1] ?? "") && !/child_process|\b(spawn|spawnSync|exec|execSync|execFile|execFileSync|fork)\s*\(|process\.(binding|dlopen)|\bimport\s*\(|\beval\s*\(|require\s*\((?!"fs"\))/.test(a[1]),
+  awk: (a) => !a.some((w) => /\bsystem\s*\(|\bgetline\b|(^|[^|])\|(?!\|)/.test(w)),
+  open_check_app: (a) => {
+    for (let k = 1; k < a.length; k++) {
+      if (a[k] === "--env" && ENV_VALUE.test(a[k + 1] ?? "")) k++;
+      else if (a[k] !== "-n" && a[k] !== "-F") return false;
     }
+    return a.length >= 1;
+  },
+  start_check_app: (a) => a.length >= 2 && envWords(a, 2),
+  run_test_tool: (a) => ["tmux", "rlxd"].includes(a[0]) && a.indexOf("--") >= 2 && envWords(a, 2, a.indexOf("--")),
+  system_events: (a) =>
+    a.length === 2 && /^\d+$/.test(a[0]) && (unquote(a[1]) === "count processes" || !NAMES_ANOTHER.test(unquote(a[1]).replaceAll("($SE_PROCESS)", ""))),
+};
+
+/** Each command of a script's source outside what it may run, as `line: command`. */
+function outsideTheLib(source) {
+  const out = [];
+  const state = readState();
+  const found = [];
+  for (const [n, text] of codeLines(source)) {
+    const { backticks, heredocs } = scan(text);
+    if (backticks) out.push(`${n}: a backtick`);
+    if (heredocs) out.push(`${n}: a heredoc`);
+    for (const words of commands(text, state)) found.push([n, words]);
+  }
+  for (const name of state.defined) if (LIB_FUNCTIONS.has(name)) out.push(`defines the lib's ${name}`);
+  for (const [n, [word, ...args]] of found) {
+    if (args.length === 0 && ASSIGNMENT.test(word)) continue;
+    const form = Object.hasOwn(FORMS, word) ? FORMS[word] : null;
+    const known = form || BUILTINS.has(word) || TOOLS.has(word) || LIB_FUNCTIONS.has(word) || state.defined.has(word) || /^(\[\[|\(\()/.test(word);
+    if (!known || (form && !form(args))) out.push(`${n}: ${[word, ...args].join(" ").replace(/\s+/g, " ").slice(0, 160)}`);
   }
   return out;
 }
 
-describe("every scripts/mac-*.sh launches, finds and signals the app only through the lib", () => {
+describe("every scripts/mac-*.sh launches, finds, drives and signals the app only through the lib", () => {
   const read = (script) => readFileSync(join(scripts, script), "utf8");
 
   for (const script of macScripts) {
-    it(`${script}: no bare launch, lookup or signal`, () => {
-      expect(bareUses(read(script))).toEqual([]);
-      const code = codeLines(read(script)).flatMap(([, text]) => commands(text).map(([word]) => word));
+    it(`${script}: runs nothing else`, () => {
+      expect(outsideTheLib(read(script))).toEqual([]);
+      const state = readState();
+      const code = codeLines(read(script)).flatMap(([, text]) => commands(text, state).map(([word]) => word));
       expect(code.filter((word) => word === "open_check_app" || word === "start_check_app").length).toBeGreaterThan(0);
       expect(code.filter((word) => word === "stop_check_app" || word === "end_check_app").length).toBeGreaterThan(0);
     });
   }
 
-  // Each change launches, finds or signals an app other than through the lib: each is found.
-  // [what, script, the text it replaces, the text it puts there]
+  // Each change launches, finds, drives or signals an app other than through the lib, or past
+  // what the lib vets: each is found. [what, script, the text it replaces, the text it puts there]
   const OWNERS = "/Applications/rlx.app/Contents/MacOS/rlxapp";
+  const LAUNCH = 'open_check_app "$APP_BUNDLE" --env "RLXAPP_TMUX_SOCKET=$fleet_socket"';
+  const FRONT = '  front=$(system_events 10 "get frontmost of ($SE_PROCESS)" || true)\n';
+  const add = (anchor, line) => [anchor, `${anchor}${line}\n`];
   const mutants = [
     ["open", "mac-native-check.sh", '  open_check_app "$APP_BUNDLE"\n', '  open "$APP_BUNDLE"\n'],
     ["open rlx by name", "mac-native-check.sh", '  open_check_app "$APP_BUNDLE"\n', "  open -a rlx\n"],
@@ -284,13 +330,52 @@ describe("every scripts/mac-*.sh launches, finds and signals the app only throug
     ["kill the app", "mac-dashboard-idle.sh", '  stop_check_app "$app_pid" "$app"\n', '  kill "$app_pid"\n'],
     ["a lookup of rlx", "mac-window-shot.sh", 'app_pid=$(check_app_pids "$bin" | head -1)', "app_pid=$(pgrep -nf rlx.app)"],
     ["open", "mac-window-shot.sh", 'open_check_app "$app" -n -F', 'open -n -F "$app"'],
+    // Past what the lib passes on: another file or app to open, or a command for env to run.
+    ["rlx's build as open_check_app's second file", "mac-native-check.sh", LAUNCH, `${LAUNCH} "$STOCK_BUNDLE"`],
+    ["open_check_app -a rlx", "mac-native-check.sh", LAUNCH, `${LAUNCH} -a rlx`],
+    ["open_check_app -b rlx's id", "mac-window-shot.sh", 'open_check_app "$app" -n -F', 'open_check_app "$app" -n -F -b "$STOCK_ID"'],
+    ["start_check_app with rlx's binary for env to run", "mac-terminal-check.sh", '    RLXAPP_TERMINAL_DRIVE_OUT="$notes"\n', `    RLXAPP_TERMINAL_DRIVE_OUT="$notes" ${OWNERS}\n`],
+    ["start_check_app with rlx's binary for env to run", "mac-dashboard-idle.sh", '  RLXAPP_TERMINAL_DRIVE_OUT="$notes"\n', `  RLXAPP_TERMINAL_DRIVE_OUT="$notes" ${OWNERS}\n`],
+    // osascript and System Events.
+    ["tell app rlx", "mac-native-check.sh", ...add(FRONT, "  osascript -e 'tell app \"rlx\" to activate' >/dev/null 2>&1 || true")],
+    ["quit app rlx", "mac-native-check.sh", ...add(FRONT, "  osascript -e 'quit app \"rlx\"' || true")],
+    ["System Events driving rlx's process", "mac-native-check.sh", ...add(FRONT, "  system_events 10 'tell process \"rlx\" to click menu item \"Quit rlx\" of menu 1 of menu bar item 2 of menu bar 1' || true")],
+    ["System Events with a shell", "mac-native-check.sh", ...add(FRONT, "  system_events 10 'do shell script \"open -a rlx\"' || true")],
+    ["a se of its own", "mac-native-check.sh", ...add(FRONT, '  se() { with_timeout 10 osascript -e "tell application \\"System Events\\" to $1"; }')],
+    ["inline JXA", "mac-fleet-idle.sh", ...add("app_pid=$CHECK_APP_PID\n", "osascript -l JavaScript -e 'Application(\"rlx\").activate()'")],
+    // Wrappers, and a command word as written.
+    ["xargs open", "mac-native-check.sh", ...add(FRONT, '  echo "$STOCK_BUNDLE" | xargs open || true')],
+    ['"open"', "mac-native-check.sh", ...add(FRONT, '  "open" "$STOCK_BUNDLE" || true')],
+    ["\\open", "mac-native-check.sh", ...add(FRONT, '  \\open "$STOCK_BUNDLE" || true')],
+    ["op''en", "mac-native-check.sh", ...add(FRONT, "  op''en \"$STOCK_BUNDLE\" || true")],
+    ["sh -c", "mac-native-check.sh", ...add(FRONT, "  sh -c 'open -a rlx' || true")],
+    ["bash -c", "mac-native-check.sh", ...add(FRONT, "  bash -c 'open -a rlx' || true")],
+    ["sh reading a here-string", "mac-native-check.sh", ...add(FRONT, "  sh <<<'open -a rlx' || true")],
+    ["env --", "mac-native-check.sh", ...add(FRONT, '  env -- open "$STOCK_BUNDLE" || true')],
+    ["env -S", "mac-native-check.sh", ...add(FRONT, "  env -S 'open \"$STOCK_BUNDLE\"' || true")],
+    ["command -p", "mac-native-check.sh", ...add(FRONT, '  command -p open "$STOCK_BUNDLE" || true')],
+    ["nohup --", "mac-native-check.sh", ...add(FRONT, '  nohup -- open "$STOCK_BUNDLE" || true')],
+    ["eval", "mac-native-check.sh", ...add(FRONT, "  eval 'open -a rlx' || true")],
+    ["tmux run directly", "mac-native-check.sh", ...add(FRONT, '  "$TMUX_BIN" -L "$SERVER" kill-server || true')],
+    // Lookups and signals.
+    ["pgrep inside ${…:=…}, then kill", "mac-native-check.sh", ...add(FRONT, '  : "${watchdog:=$(pgrep -nf /rlx.app/Contents/MacOS/ || true)}"; [[ -z "$watchdog" ]] || kill "$watchdog"')],
+    ["pgrep inside $((…))", "mac-native-check.sh", ...add(FRONT, "  n=$(( $(pgrep -nf /rlx.app/Contents/MacOS/ || echo 0) + 0 ))")],
+    ["a backtick", "mac-native-check.sh", ...add(FRONT, "  owner=`pgrep -nf /rlx.app/Contents/MacOS/`")],
+    ["a heredoc", "mac-native-check.sh", ...add(FRONT, "  cat <<EOF\nEOF")],
+    ["ps -p with -ax", "mac-native-check.sh", ...add(FRONT, "  ps -p 1 -axo pid=,comm=")],
+    ["launchctl print gui/", "mac-native-check.sh", ...add(FRONT, '  launchctl print "gui/$UID"')],
+    ["kill the server's pid itself", "mac-dashboard-idle.sh", '  end_test_server "$server_pid" "$SERVER"\n', '  kill "$server_pid" 2>/dev/null || true\n'],
+    ["trap '' SIGUSR1", "mac-native-check.sh", "\nfailures=0\n", "\ntrap '' SIGUSR1\nfailures=0\n"],
+    ["trap : usr1", "mac-native-check.sh", "\nfailures=0\n", "\ntrap : usr1\nfailures=0\n"],
+    ["trap '' 30", "mac-native-check.sh", "\nfailures=0\n", "\ntrap '' 30\nfailures=0\n"],
+    ["a lib function redefined", "mac-window-shot.sh", "\ncleanup() {", "\nstop_check_app() { :; }\ncleanup() {"],
   ];
 
   for (const [what, script, from, to] of mutants) {
     it(`${script}: finds ${what}`, () => {
       const source = read(script);
       expect(source.includes(from)).toBe(true);
-      expect(bareUses(source.replace(from, to))).not.toEqual([]);
+      expect(outsideTheLib(source.replace(from, to))).not.toEqual([]);
     });
   }
 });
@@ -311,10 +396,11 @@ function alive(pid) {
   }
 }
 
-// The lib's own launch, lookup and kill: each vets the exact path it is given, every time. rlx's
-// bundle, its binary or a running rlx's executable is refused: the whole script ends with 2,
-// from inside $( ) too, and nothing is launched, found or signalled.
-describe.skipIf(process.platform !== "darwin")("check-identity.sh launches, finds and signals only a check build", () => {
+// The lib's own launch, lookup, UI and kill: each vets the exact path it is given, every time,
+// and passes on only the words listed. rlx's bundle, its binary or a running rlx's executable, an
+// option or a text that reaches another app, and a tool that is an app's binary are refused: the
+// whole script ends with 2, from inside $( ) too, and nothing is launched, found, told or signalled.
+describe.skipIf(process.platform !== "darwin")("check-identity.sh launches, finds, drives and signals only a check build", () => {
   let work;
   let marks;
   let path;
@@ -411,6 +497,153 @@ describe.skipIf(process.platform !== "darwin")("check-identity.sh launches, find
     expect(readFileSync(`${exe}.env`, "utf8")).toBe("2\n\n");
     expect(alive(decoy.pid)).toBe(true);
   });
+
+  /** ps's executable path for the pid. */
+  const comm = (pid) => spawnSync("ps", ["-o", "comm=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();
+  const until = async (done) => {
+    for (let i = 0; i < 100 && !done(); i++) await new Promise((r) => setTimeout(r, 20));
+  };
+  /** A check build, running: /bin/sleep under its bundle executable's path. */
+  async function runningCheck() {
+    const check = fakeBundle(work, "rlx-check", CHECK_ID, CHECK_ID);
+    fakeApp(check.exe, CHECK_ID, 'exec -a "$0" /bin/sleep 600');
+    const child = spawn(check.exe, [], { stdio: "ignore" });
+    started.push(child);
+    await until(() => comm(child.pid) === check.exe);
+    return { ...check, pid: child.pid };
+  }
+  /** Each call's status, output and refusal, with `; echo went on` after it. */
+  const outcomes = (calls) =>
+    calls.map((call) => {
+      const result = run('"$@"; echo went on', call);
+      return { call: call.slice(0, 3).join(" "), status: result.status, out: result.stdout, refused: result.stderr.includes(REFUSED) };
+    });
+  const refusedAll = (calls) => calls.map((call) => ({ call: call.slice(0, 3).join(" "), status: 2, out: "", refused: true }));
+
+  it("passes on only the options and env arguments the scripts use: another app or file, an option that picks one, or a command for env is refused, and nothing is opened or started", () => {
+    const check = fakeBundle(work, "rlx-check", CHECK_ID, CHECK_ID);
+    const exe = fakeApp(join(work, "check-rlxapp"), CHECK_ID, 'echo "$$" >> "$0.ran"\nexec -a "$0" /bin/sleep 600');
+    const log = join(work, "log");
+    const calls = [
+      ["open_check_app", check.app, stock.app],
+      ["open_check_app", check.app, "--env", "A=1", stock.app],
+      ["open_check_app", check.app, "-a", "rlx"],
+      ["open_check_app", check.app, "-b", STOCK_ID],
+      ["open_check_app", check.app, "-e"],
+      ["open_check_app", check.app, "-R"],
+      ["open_check_app", check.app, "--args", "x"],
+      ["open_check_app", check.app, "--env", "-a"],
+      ["open_check_app", check.app, "--env"],
+      ["start_check_app", exe, log, stockBare],
+      ["start_check_app", exe, log, "-u", "TMUX", "A=1", stock.exe],
+      ["start_check_app", exe, log, "-i"],
+      ["start_check_app", exe, log, "-S", "x"],
+      ["start_check_app", exe, log, "-P", "/bin"],
+      ["start_check_app", exe, log, "--"],
+      ["start_check_app", exe, log, "-u"],
+      ["start_check_app", exe, log, "/bin/sh", "-c", "x"],
+    ];
+    expect(outcomes(calls)).toEqual(refusedAll(calls));
+    expect(readdirSync(marks)).toEqual([]);
+    expect(existsSync(`${exe}.ran`)).toBe(false);
+    expect(alive(decoy.pid)).toBe(true);
+  });
+
+  it("runs only a check's own tmux or rlxd, never an app's binary under their name, and a command for env is refused", () => {
+    const tools = join(work, "tools");
+    mkdirSync(tools);
+    const tmux = join(tools, "tmux");
+    writeExecutable(tmux, '#!/bin/sh\necho "tmux $* [$A] [${TMUX-unset}]"\n');
+    // rlx's executable, by the name tmux, in its bundle.
+    const inApp = fakeBinary(join(stock.app, "Contents", "MacOS"), "tmux", `${STOCK_ID}\necho "$$" >> "${marks}/stock"`);
+    const calls = [
+      ["run_test_tool", "tmux", stock.exe, "--", "ls"],
+      ["run_test_tool", "tmux", inApp, "--", "ls"],
+      ["run_test_tool", "rlxd", tmux, "--", "status"],
+      ["run_test_tool", "sh", "/bin/sh", "--", "-c", "x"],
+      ["run_test_tool", "tmux", "tmux", "--", "ls"],
+      ["run_test_tool", "tmux", tmux, "ls"],
+      ["run_test_tool", "tmux", tmux, "-u", "TMUX", stock.exe, "--", "ls"],
+    ];
+    expect(outcomes(calls)).toEqual(refusedAll(calls));
+    expect(readdirSync(marks)).toEqual([]);
+    const result = run('TMUX=x run_test_tool tmux "$1" -u TMUX A=7 -- -L rlxapp-test-x ls', [tmux]);
+    expect({ status: result.status, out: result.stdout }).toEqual({ status: 0, out: "tmux -L rlxapp-test-x ls [7] [unset]\n" });
+  });
+
+  it("ends only a check's private tmux server, by the -L name on its command line", async () => {
+    // A private server's stand-in: /bin/sleep whose command line names rlxapp-test-vet.
+    const server = spawn("/bin/bash", ["-c", 'exec -a "tmux -L rlxapp-test-vet new-session" /bin/sleep 600'], { stdio: "ignore" });
+    started.push(server);
+    const command = () => spawnSync("ps", ["-o", "command=", "-p", String(server.pid)], { encoding: "utf8" }).stdout;
+    await until(() => command().includes("-L rlxapp-test-vet "));
+    const asq = run('end_test_server "$1" asq; echo went on', [String(server.pid)]);
+    expect({ status: asq.status, out: asq.stdout, refused: asq.stderr.includes(REFUSED) }).toEqual({ status: 2, out: "", refused: true });
+    // rlx's decoy, and the server under another name: nothing sent.
+    for (const [pid, name] of [
+      [decoy.pid, "rlxapp-test-vet"],
+      [server.pid, "rlxapp-test-other"],
+    ]) {
+      expect(run('end_test_server "$1" "$2"; echo went on', [String(pid), name]).stdout).toBe("went on\n");
+    }
+    expect([alive(decoy.pid), alive(server.pid)]).toEqual([true, true]);
+    expect(run('end_test_server "$1" rlxapp-test-vet; echo went on', [String(server.pid)]).stdout).toBe("went on\n");
+    await until(() => server.exitCode !== null || server.signalCode !== null);
+    expect(server.signalCode).toBe("SIGTERM");
+    expect(alive(decoy.pid)).toBe(true);
+  });
+
+  it("tells System Events only about the check app, by its pid: another process, an app, a script or a shell is refused, and nothing is told", async () => {
+    writeExecutable(join(work, "bin", "osascript"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${marks}/osascript"\necho said\n`);
+    const check = await runningCheck();
+    const texts = [
+      'tell process "rlx" to get name of window 1',
+      'tell application "rlx" to activate',
+      'quit app "rlx"',
+      'do shell script "open -a rlx"',
+      'run script "x"',
+      "get name of every application process",
+      `tell (first process whose unix id is ${decoy.pid}) to get name of window 1`,
+      `tell (first process whose unix id is ${check.pid} or name is "rlx") to get name of window 1`,
+    ];
+    const calls = texts.map((text) => ["system_events", "5", text]);
+    expect(outcomes(calls)).toEqual(refusedAll(calls));
+    expect(readdirSync(marks)).toEqual([]);
+    const told = run(
+      `system_events 5 'count processes'
+      system_events 5 "tell (first process whose unix id is $1) to get name of window 1"
+      system_events 5 "get frontmost of (first process whose unix id is 999999)" || echo "gone: $?"`,
+      [String(check.pid)],
+    );
+    expect({ status: told.status, out: told.stdout }).toEqual({ status: 0, out: "said\nsaid\ngone: 1\n" });
+    expect(readFileSync(join(marks, "osascript"), "utf8")).toBe(
+      `-e tell application "System Events" to count processes\n-e tell application "System Events" to tell (first process whose unix id is ${check.pid}) to get name of window 1\n`,
+    );
+    expect(alive(decoy.pid)).toBe(true);
+  });
+
+  it("hides and shows only the check app, while its pid runs it", async () => {
+    writeExecutable(join(work, "bin", "osascript"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${marks}/osascript"\n`);
+    const check = await runningCheck();
+    const calls = [
+      ["check_app_do", String(decoy.pid), decoyExe, "hide"],
+      ["check_app_do", String(check.pid), check.exe, "activate"],
+      ["check_app_do", String(check.pid), check.exe, "hide; Application('rlx').activate()"],
+    ];
+    expect(outcomes(calls)).toEqual(refusedAll(calls));
+    // Not the app's pid (rlx's decoy, or no pid): nothing sent, status 1.
+    for (const pid of [String(decoy.pid), "1); x(", ""]) {
+      expect(run('check_app_do "$1" "$2" hide || echo "not it: $?"', [pid, check.exe]).stdout).toBe("not it: 1\n");
+    }
+    expect(readdirSync(marks)).toEqual([]);
+    expect(run('check_app_do "$1" "$2" hide && check_app_do "$1" "$2" unhide && echo done', [String(check.pid), check.exe]).stdout).toBe("done\n");
+    const said = readFileSync(join(marks, "osascript"), "utf8");
+    expect(said.match(/runningApplicationWithProcessIdentifier\((\d+)\)/g)).toEqual([
+      `runningApplicationWithProcessIdentifier(${check.pid})`,
+      `runningApplicationWithProcessIdentifier(${check.pid})`,
+    ]);
+    expect(said.match(/a\.(\w+);/g)).toEqual(["a.hide;", "a.unhide;"]);
+  });
 });
 
 // Each test build's script, run up to its launch on fakes: it launches the check binary it vetted
@@ -460,22 +693,58 @@ describe("shell-code.mjs reads code as the shell splits it", () => {
     expect(commands('x=$(open -a rlx) && [[ -n "$(app_pids)" || $a == b ]] && "$app" >"$log" 2>&1 &')).toEqual([
       ["x=$(open -a rlx)"],
       ["[[", "-n", '"$(app_pids)"', "||", "$a", "==", "b", "]]"],
-      ['"$app"', '>"$log"', "2>&1"],
+      ['"$app"'],
       ["open", "-a", "rlx"],
       ["app_pids"],
     ]);
+    expect(commands('>"$t" echo x 2>&1 > out; wc -l <<<"$x"')).toEqual([
+      ["echo", "x"],
+      ["wc", "-l"],
+    ]);
   });
 
-  it("takes off what only wraps a command, and reads past arrays, arithmetic, ${…} and comments", () => {
-    expect(commands('env -u TMUX FOO=1 with_timeout 5 exec "$bin" --x; missing+=("a (b)" c) ; echo "$(( 1 + 2 )) ${x:-y}" # done')).toEqual([
-      ['"$bin"', "--x"],
+  it("takes off only what frames a command, not what runs another, and reads past arrays, arithmetic, ${…} and comments", () => {
+    expect(commands('FOO=1 with_timeout 5 exec "$bin" --x; if ! env -u TMUX open x; then :; fi; missing+=("a (b)" c) ; echo "$(( 1 + 2 )) ${x:-y}" # done')).toEqual([
+      ["exec", '"$bin"', "--x"],
+      ["env", "-u", "TMUX", "open", "x"],
+      [":"],
       ["echo", '"$(( 1 + 2 )) ${x:-y}"'],
     ]);
-    expect(commands('f() { is_app "$p" "$EXE" && kill "$p"; }; case "$1" in --a) a=1 ;; esac')).toEqual([
-      ["f"],
-      ["is_app", '"$p"', '"$EXE"'],
-      ["kill", '"$p"'],
-      ["a=1"],
+    expect(commands('for p in $(app_pids); do nohup "$p"; done')).toEqual([["nohup", '"$p"'], ["app_pids"]]);
+  });
+
+  it("reads a $(…) inside ${…} and arithmetic as code", () => {
+    expect(commands(': "${w:=$(pgrep -f rlx)}"; n=$(( $(ps -p 1) + 1 )); ((x = $(id -u)))')).toEqual([
+      [":", '"${w:=$(pgrep -f rlx)}"'],
+      ["n=$(( $(ps -p 1) + 1 ))"],
+      ["((x = $(id -u)))"],
+      ["pgrep", "-f", "rlx"],
+      ["ps", "-p", "1"],
+      ["id", "-u"],
+    ]);
+  });
+
+  it("knows a definition and a case item's pattern from a command, across lines", () => {
+    const state = readState();
+    const source = 'f() { is_app "$p" && kill "$p"; }\nfunction g {\n  :\n}\ncase "$1" in\n  -a | --all) a=1 ;;\n  open) b=1\n    ;;\n  *) c ;;\nesac\nd';
+    const found = codeLines(source).flatMap(([, text]) => commands(text, state));
+    expect(found).toEqual([["is_app", '"$p"'], ["kill", '"$p"'], [":"], ["a=1"], ["b=1"], ["c"], ["d"]]);
+    expect([...state.defined]).toEqual(["f", "g"]);
+    expect(state.cases).toBe(0);
+  });
+
+  it("notes a backtick and a heredoc, not a here-string or one in quotes", () => {
+    expect(["a=`b`", 'x="`b`"', "cat <<EOF", "cat <<-EOF", 'wc -l <<<"$x"', "echo '`' '<<'", 'echo "<<"'].map((text) => {
+      const { backticks, heredocs } = scan(text);
+      return [backticks, heredocs];
+    })).toEqual([
+      [true, false],
+      [true, false],
+      [false, true],
+      [false, true],
+      [false, false],
+      [false, false],
+      [false, false],
     ]);
   });
 

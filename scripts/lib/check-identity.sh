@@ -70,6 +70,16 @@ refuse_app() {
   echo "$1: $2." >&2
   echo "A check runs only the check build ($CHECK_NAME, $CHECK_ID), never rlx itself ($STOCK_ID): macOS and WebKit keep the owner's app data under rlx's identifier." >&2
   echo "Build it with --config $CHECK_CONFIG (the script's --build does)." >&2
+  end_script
+}
+# refuse <who> <why>: the same end for a call the functions below don't make: an option, a tool
+# or a text that could reach another app than the check build.
+refuse() {
+  echo "$1: $2." >&2
+  echo "A check launches, finds, drives and signals only its check build ($CHECK_NAME, $CHECK_ID) and its own test tools, never rlx itself ($STOCK_ID) or another app." >&2
+  end_script
+}
+end_script() {
   # The whole script ends, also when the refusal comes inside $( ): its subshell sends the
   # script ($$, the same in a subshell) USR1, which ends it with 2 once the $( ) returns.
   kill -USR1 "$$" 2>/dev/null || true
@@ -77,25 +87,69 @@ refuse_app() {
 }
 trap 'exit 2' USR1
 
-# The only ways a script launches, finds or signals the app. Each vets the exact path it is
-# given (require_check_app), every time, so a path of rlx's is refused however a script came by
-# it, and nothing is launched, found or signalled.
+# The only ways a script launches, finds, drives or signals the app. Each vets the exact path it
+# is given (require_check_app), every time, so a path of rlx's is refused however a script came by
+# it, and nothing is launched, found or signalled. The words they pass on are only those listed:
+# any other (another app or file, an option that picks the app, a command) is refused too.
 
-# open_check_app <app.app> [open options…]: opens the bundle through LaunchServices.
+# open_check_app <app.app> [-n | -F | --env NAME=value]…: opens the bundle through LaunchServices
+# with those options, and nothing else.
 open_check_app() {
-  local bundle=$1
+  local bundle=$1 options=()
   require_check_app open_check_app "$bundle"
   shift
-  open "$@" "$bundle"
+  while (($#)); do
+    case "$1" in
+      -n | -F) options+=("$1"); shift ;;
+      --env)
+        if [[ $# -lt 2 || ! "$2" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then refuse open_check_app "--env takes NAME=value, not '${2-}'"; fi
+        options+=("$1" "$2")
+        shift 2
+        ;;
+      *) refuse open_check_app "'$1' isn't an option it passes on (-n, -F, --env NAME=value)" ;;
+    esac
+  done
+  # A path open can't read as an option.
+  [[ "$bundle" == /* ]] || bundle="./$bundle"
+  open ${options[@]+"${options[@]}"} "$bundle"
 }
 
-# start_check_app <binary> <log> [env arguments…]: runs the binary in the background under
-# `env` with those arguments (-u NAME, NAME=value), its output to <log>. Sets CHECK_APP_PID.
+# env_args <who> <arguments…>: the leading -u NAME and NAME=value words, into ENV_ARGS; how many
+# words they took, into ENV_TAKEN. A caller refuses what follows when it expects none.
+env_args() {
+  local who=$1
+  shift
+  ENV_ARGS=()
+  ENV_TAKEN=0
+  while (($#)); do
+    if [[ "$1" == -u && $# -ge 2 && "$2" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+      ENV_ARGS+=("$1" "$2")
+      ENV_TAKEN=$((ENV_TAKEN + 2))
+      shift 2
+    elif [[ "$1" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+      ENV_ARGS+=("$1")
+      ENV_TAKEN=$((ENV_TAKEN + 1))
+      shift
+    else
+      return 0
+    fi
+  done
+}
+
+# start_check_app <binary> <log> [-u NAME | NAME=value]…: runs the binary in the background under
+# `env` with those arguments, its output to <log>. Sets CHECK_APP_PID. Any other word (a command
+# env would run instead, an option) is refused.
 start_check_app() {
   local bin=$1 log=$2
   require_check_app start_check_app "$bin"
   shift 2
-  env "$@" "$bin" >"$log" 2>&1 &
+  env_args start_check_app "$@"
+  shift "$ENV_TAKEN"
+  if (($#)); then refuse start_check_app "'$1' isn't an env argument (-u NAME, NAME=value)"; fi
+  # A path env runs as given: not looked up on PATH, and not read as NAME=value.
+  [[ "$bin" == */* ]] || bin="./$bin"
+  if [[ "$bin" == *=* ]]; then refuse start_check_app "env would read $bin as NAME=value"; fi
+  env ${ENV_ARGS[@]+"${ENV_ARGS[@]}"} "$bin" >"$log" 2>&1 &
   CHECK_APP_PID=$!
 }
 
@@ -122,6 +176,92 @@ stop_check_app() {
 end_check_app() {
   require_check_app end_check_app "$2"
   end_app_pid "$@"
+}
+
+# check_app_do <pid> <binary> <hide | unhide>: hides or shows the check app, through
+# NSRunningApplication (no permission needed), only while the pid runs the binary.
+check_app_do() {
+  local pid=$1 bin=$2 what=$3
+  require_check_app check_app_do "$bin"
+  case "$what" in hide | unhide) ;; *) refuse check_app_do "'$what' isn't hide or unhide" ;; esac
+  if [[ ! "$pid" =~ ^[0-9]+$ ]] || ! is_app "$pid" "$bin"; then return 1; fi
+  osascript -l JavaScript -e "ObjC.import('AppKit');
+    const a = \$.NSRunningApplication.runningApplicationWithProcessIdentifier($pid);
+    a.$what; ''" >/dev/null
+}
+
+# system_events <seconds> <text>: tells System Events <text> (osascript), with a time limit
+# (with_timeout); osascript's own messages are dropped. The text may name a process only as
+# "(first process whose unix id is <pid>)", and that pid must run a check build (one that has
+# exited: nothing is told, status 1). Any other mention of a process or an application, and any
+# script or shell it would run, is refused. "count processes" alone is the permission probe's.
+system_events() {
+  local seconds=$1 text=$2 rest exe
+  local by_pid='\(first process whose unix id is ([0-9]+)\)'
+  rest=$text
+  while [[ "$rest" =~ $by_pid ]]; do
+    exe=$(ps -o comm= -p "${BASH_REMATCH[1]}" 2>/dev/null || true)
+    [[ -n "$exe" ]] || return 1
+    require_check_app system_events "$exe"
+    rest=${rest/"${BASH_REMATCH[0]}"/}
+  done
+  if [[ "$rest" != "count processes" ]] && printf '%s' "$rest" | LC_ALL=C grep -qiE '(^|[^a-z])(process|processes|app|apps|application|applications|script|shell)([^a-z]|$)'; then
+    refuse system_events "'$text' names an app or a process other than a check build's by pid, or runs a script"
+  fi
+  with_timeout "$seconds" osascript -e "tell application \"System Events\" to $text" 2>/dev/null
+}
+
+# A check's own tools: never an app, and never the owner's.
+
+# run_test_tool <tmux | rlxd> <binary> [-u NAME | NAME=value]… -- [arguments…]: runs the private
+# tmux server's tmux, or the private rlxd, under `env` with those arguments. The binary must be
+# named tmux or rlxd and lie outside any app bundle, so no app runs through it.
+run_test_tool() {
+  local kind=$1 bin=$2
+  case "$kind" in tmux | rlxd) ;; *) refuse run_test_tool "'$kind' isn't a test tool (tmux, rlxd)" ;; esac
+  if [[ "$bin" != */"$kind" || "$bin" == *.app/* || ! -f "$bin" ]]; then
+    refuse run_test_tool "$bin isn't a $kind outside any app bundle"
+  fi
+  shift 2
+  env_args run_test_tool "$@"
+  shift "$ENV_TAKEN"
+  if [[ "${1-}" != -- ]]; then refuse run_test_tool "'${1-}' isn't an env argument (-u NAME, NAME=value) or --"; fi
+  shift
+  env ${ENV_ARGS[@]+"${ENV_ARGS[@]}"} "$bin" "$@"
+}
+
+# end_test_server <pid> <server name>: SIGTERM to a check's private tmux server (rlxapp-test-*),
+# only while the pid's command line names it (-L <name>): never another process.
+end_test_server() {
+  local pid=$1 name=$2
+  if [[ "$name" != rlxapp-test-* ]]; then refuse end_test_server "$name isn't a check's private server (rlxapp-test-*)"; fi
+  if [[ -n "$pid" ]] && ps -o command= -p "$pid" 2>/dev/null | grep -qF -- "-L $name "; then
+    kill "$pid" 2>/dev/null || true
+  fi
+}
+
+# with_timeout <seconds> <command…>: runs the command with a time limit, so a permission prompt or
+# a stuck menu can't hang the run.
+with_timeout() {
+  local seconds=$1; shift
+  "$@" &
+  local job=$!
+  # Which process it is: its parent (this shell, which may be a subshell, $( ) or a call run
+  # with &, where $$ is still the script's, and bash 3.2 has no $BASHPID) and its start time.
+  # A command that ends at once may already be reaped here (bash reaps its jobs as they end):
+  # then `started` is empty, the watchdog sends nothing, and under set -e the caller goes on.
+  local started
+  started=$(ps -o ppid=,lstart= -p "$job" 2>/dev/null) || true
+  # Killed only while that pid is still that process: once reaped, its pid may be another's. The
+  # watchdog keeps none of the caller's output open: its sleep, left behind when the command ends
+  # first, would hold a $( ) open until the limit.
+  ( sleep "$seconds"; [[ -n "$started" && "$(ps -o ppid=,lstart= -p "$job" 2>/dev/null)" == "$started" ]] && kill "$job" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
+  local watchdog=$!
+  local status=0
+  wait "$job" || status=$?
+  kill "$watchdog" 2>/dev/null || true
+  wait "$watchdog" 2>/dev/null || true
+  return "$status"
 }
 
 # The kill rules these use.

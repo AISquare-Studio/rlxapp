@@ -1,18 +1,21 @@
 // A test helper: reads a bash script as the shell would split it, enough for the tests to check
-// what each scripts/mac-*.sh runs, finds and ends (check-identity.test.mjs). Not a full parser:
-// it knows quotes, $(…), ${…}, $((…)), [[ … ]], (( … )), comments, continued lines and the
-// separators of a command list. No heredocs and no backticks in code: the scripts use neither,
-// and the tests check that.
+// what each scripts/mac-*.sh runs (check-identity.test.mjs). Not a full parser: it knows quotes,
+// $(…) (in ${…} and arithmetic too), ${…}, $((…)), [[ … ]], (( … )), comments, continued lines,
+// case items, function definitions, redirections and the separators of a command list. It
+// reports backticks and heredocs rather than reading them: the tests allow neither.
 
 /**
  * Scans `text` as code. Returns the text with everything that isn't code structure blanked to
  * "_" (quoted text, ${…}, arithmetic, each $(…) as a whole, the inside of [[ … ]]), so its
- * separators are the shell's; the text of each $(…) at this level; and whether a quote or a
- * substitution was still open at the end (the command goes on to the next line).
+ * separators are the shell's; the text of each $(…) at this level, those inside ${…} and
+ * arithmetic included; whether a quote or a substitution was still open at the end (the command
+ * goes on to the next line); and whether it holds a backtick or a heredoc.
  */
 export function scan(text) {
   let i = 0;
   let open = false;
+  let backticks = false;
+  let heredocs = false;
   const subs = [];
   const at = (s) => text.startsWith(s, i);
   const wordStart = () => i === 0 || /[\s;|&(){}]/.test(text[i - 1]);
@@ -37,9 +40,10 @@ export function scan(text) {
         i += 2;
       } else if (c === "'") out += single();
       else if (c === '"') out += double(collect);
-      else if (at("$((") || (at("((") && wordStart())) out += arith();
+      else if (c === "`") out += backtick();
+      else if (at("$((") || (at("((") && wordStart())) out += arith(collect);
       else if (at("$(")) out += sub(collect);
-      else if (at("${")) out += braced();
+      else if (at("${")) out += braced(collect, false);
       else if (c === "#" && wordStart()) {
         while (i < text.length && text[i] !== "\n") {
           out += "#";
@@ -54,6 +58,8 @@ export function scan(text) {
         out += "]]";
         i += 2;
       } else {
+        // << and <<-, not a here-string's <<<.
+        if (!test && at("<<") && !at("<<<") && text[i - 1] !== "<") heredocs = true;
         // Inside [[ … ]], && || ( ) < > are the test's own, not the command list's.
         out += test && "|&()<>".includes(c) ? "_" : c;
         i++;
@@ -83,9 +89,10 @@ export function scan(text) {
       if (text[i] === "\\") {
         out += "__".slice(0, Math.min(2, text.length - i));
         i += 2;
-      } else if (at("$((")) out += arith();
+      } else if (text[i] === "`") out += backtick();
+      else if (at("$((")) out += arith(collect);
       else if (at("$(")) out += sub(collect);
-      else if (at("${")) out += braced();
+      else if (at("${")) out += braced(collect, true);
       else {
         out += text[i] === "$" ? "$" : "_";
         i++;
@@ -98,6 +105,16 @@ export function scan(text) {
     }
     return out;
   }
+  /** A `…`: noted, and blanked to its closing backtick. */
+  function backtick() {
+    const start = i;
+    backticks = true;
+    i++;
+    while (i < text.length && text[i] !== "`") i += text[i] === "\\" ? 2 : 1;
+    if (i >= text.length) open = true;
+    else i++;
+    return "_".repeat(i - start);
+  }
   /** A $(…): blanked here as a whole; its text kept for the commands in it. */
   function sub(collect) {
     const start = i;
@@ -107,33 +124,53 @@ export function scan(text) {
     if (i < text.length) i++;
     return "_".repeat(i - start);
   }
-  function braced() {
+  /** A ${…}: blanked as a whole; a $(…) in it is code all the same. */
+  function braced(collect, quoted) {
     const start = i;
-    let depth = 0;
-    while (i < text.length) {
-      if (text[i] === "{") depth++;
-      else if (text[i] === "}" && --depth === 0) break;
-      i++;
+    let depth = 1;
+    i += 2;
+    while (i < text.length && depth > 0) {
+      const c = text[i];
+      if (c === "\\") i += 2;
+      else if (c === '"') double(collect);
+      // In "…", a ' inside ${…} is a plain character.
+      else if (c === "'" && !quoted) single();
+      else if (c === "`") backtick();
+      else if (at("$((")) arith(collect);
+      else if (at("$(")) sub(collect);
+      else if (at("${")) braced(collect, quoted);
+      else {
+        if (c === "{") depth++;
+        else if (c === "}") depth--;
+        i++;
+      }
     }
-    if (i >= text.length) open = true;
-    else i++;
-    return "_".repeat(i - start);
+    if (depth > 0) open = true;
+    return "_".repeat(Math.min(i, text.length) - start);
   }
-  function arith() {
+  /** $((…)) and ((…)): blanked as a whole; a $(…) in it is code all the same. */
+  function arith(collect) {
     const start = i;
+    if (text[i] === "$") i++;
     let depth = 0;
     while (i < text.length) {
-      if (text[i] === "(") depth++;
-      else if (text[i] === ")" && --depth === 0) break;
-      i++;
+      const c = text[i];
+      if (at("$(") && !at("$((")) sub(collect);
+      else if (at("${")) braced(collect, false);
+      else if (c === "`") backtick();
+      else {
+        if (c === "(") depth++;
+        else if (c === ")") depth--;
+        i++;
+        if (depth === 0) break;
+      }
     }
-    if (i >= text.length) open = true;
-    else i++;
-    return "_".repeat(i - start);
+    if (depth > 0) open = true;
+    return "_".repeat(Math.min(i, text.length) - start);
   }
 
   const blanked = code(null, true);
-  return { blanked, subs, open };
+  return { blanked, subs, open, backticks, heredocs };
 }
 
 /**
@@ -161,51 +198,125 @@ export function codeLines(source) {
   return out;
 }
 
-const KEYWORDS = new Set(["if", "then", "else", "elif", "fi", "do", "done", "while", "until", "for", "esac", "in", "!", "time"]);
+const KEYWORDS = new Set(["if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "time"]);
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=/;
+// A redirection word: >file, 2>&1, &>file, <<<"$x", or a bare operator whose target is the next word.
+const REDIRECTION = /^(\d*(>>?|<<?<?|>&|<&|<>)|&>>?)/;
+const BARE_REDIRECTION = /^(\d*(>>?|<<<|>&|<&|<>)|&>>?)$/;
 
-/** A simple command's words with what only wraps the command taken off: keywords, leading assignments, exec/env/… */
+/** The state a script's command lines share: the case items being read, the functions defined. */
+export function readState() {
+  return { cases: 0, pattern: false, patternWords: 0, defined: new Set() };
+}
+
+/** A simple command's words with what only frames it taken off: keywords, leading assignments, with_timeout N. */
 function unwrap(words) {
   let w = words;
   for (;;) {
     const [first] = w;
     if (first === undefined) return w;
-    // case WORD in, and name=( … ): no command.
-    if (first === "case" || /^[A-Za-z_][A-Za-z0-9_]*\+?=\(/.test(first)) return [];
+    // for NAME in …, and name=( … ): no command.
+    if (first === "for" || first === "select" || /^[A-Za-z_][A-Za-z0-9_]*\+?=\(/.test(first)) return [];
     if (KEYWORDS.has(first)) w = w.slice(1);
-    else if (/^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=/.test(first) && w.length > 1) w = w.slice(1);
-    else if (["exec", "nohup", "command", "builtin"].includes(first)) w = w.slice(1);
+    else if (ASSIGNMENT.test(first) && w.length > 1) w = w.slice(1);
+    // The lib's with_timeout runs the command it is given.
     else if (first === "with_timeout") w = w.slice(2);
-    else if (first === "env") {
-      w = w.slice(1);
-      while (w.length > 0 && (/^-[iv]$/.test(w[0]) || w[0] === "-u" || /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0]))) w = w.slice(w[0] === "-u" ? 2 : 1);
-    } else return w;
+    else return w;
   }
 }
 
+/** The words without redirections (and their targets). */
+function withoutRedirections(words) {
+  const out = [];
+  for (let k = 0; k < words.length; k++) {
+    if (BARE_REDIRECTION.test(words[k])) k++;
+    else if (!REDIRECTION.test(words[k])) out.push(words[k]);
+  }
+  return out;
+}
+
 /**
- * Every simple command in a command line, nested $(…) ones included: its words (as written,
- * quotes kept), wrappers and leading assignments taken off. Redirections stay as words.
+ * Every simple command in a command line, nested $(…) ones included: its words as written
+ * (quotes kept), redirections, keywords, leading assignments and with_timeout N taken off. A
+ * case item's pattern is no command, and a function definition's name goes to state.defined.
+ * Pass one state (readState) for all of a script's lines, so a case or a definition that spans
+ * lines reads right.
  */
-export function commands(text) {
+export function commands(text, state = readState()) {
   const { blanked, subs } = scan(text);
   const out = [];
-  let start = 0;
-  for (let i = 0; i <= blanked.length; i++) {
+  const isOperator = (k) => {
+    const c = blanked[k];
+    if (c === "&") return blanked[k - 1] !== ">" && blanked[k - 1] !== "<" && blanked[k + 1] !== ">";
+    return ";|(){}\n".includes(c);
+  };
+  const tokens = [];
+  for (let i = 0; i < blanked.length; ) {
     const c = blanked[i];
-    const ends =
-      i === blanked.length ||
-      ";|(){}\n".includes(c) ||
-      // & ends a command, but not in a redirection (2>&1, &>file).
-      (c === "&" && blanked[i - 1] !== ">" && blanked[i - 1] !== "<" && blanked[i + 1] !== ">");
-    if (!ends) continue;
-    const words = [];
-    const re = /[^\s#]\S*/g;
-    const part = blanked.slice(start, i);
-    for (let m = re.exec(part); m; m = re.exec(part)) words.push(text.slice(start + m.index, start + m.index + m[0].length));
+    if (c === " " || c === "\t") i++;
+    else if (c === "#") while (i < blanked.length && blanked[i] !== "\n") i++;
+    else if (isOperator(i)) {
+      const op = [";;&", ";;", ";&", "||", "&&", "|&"].find((o) => blanked.startsWith(o, i)) ?? c;
+      tokens.push({ op });
+      i += op.length;
+    } else {
+      const start = i;
+      while (i < blanked.length && !/\s/.test(blanked[i]) && !isOperator(i)) i++;
+      tokens.push({ word: text.slice(start, i) });
+    }
+  }
+
+  let current = [];
+  const flush = () => {
+    const words = withoutRedirections(current);
+    current = [];
+    if (words[0] === "function") {
+      if (words[1]) state.defined.add(words[1].replace(/\(\)$/, ""));
+      return;
+    }
+    if (words[0] === "esac") {
+      state.cases--;
+      return;
+    }
     const command = unwrap(words);
     if (command.length > 0) out.push(command);
-    start = i + 1;
+  };
+  for (let k = 0; k < tokens.length; k++) {
+    const { word, op } = tokens[k];
+    if (state.pattern) {
+      // A case item's pattern, up to its ")"; or the esac that ends the case.
+      if (word === "esac" && state.patternWords === 0) {
+        state.cases--;
+        state.pattern = false;
+      } else if (op === ")") {
+        state.pattern = false;
+        state.patternWords = 0;
+      } else if (op !== "\n" && !(op === "(" && state.patternWords === 0)) state.patternWords++;
+      continue;
+    }
+    if (word !== undefined) {
+      if (word === "in" && current.length === 2 && current[0] === "case") {
+        current = [];
+        state.cases++;
+        state.pattern = true;
+        state.patternWords = 0;
+      } else current.push(word);
+      continue;
+    }
+    // name() { …: a definition.
+    if (op === "(" && current.length === 1 && tokens[k + 1]?.op === ")") {
+      state.defined.add(current[0]);
+      current = [];
+      k++;
+      continue;
+    }
+    flush();
+    if ((op === ";;" || op === ";&" || op === ";;&") && state.cases > 0) {
+      state.pattern = true;
+      state.patternWords = 0;
+    }
   }
-  for (const sub of subs) out.push(...commands(sub));
+  flush();
+  for (const sub of subs) out.push(...commands(sub, { ...readState(), defined: state.defined }));
   return out;
 }

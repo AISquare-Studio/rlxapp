@@ -168,10 +168,12 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: the run, on
 
     // npm "builds" the bundle $NPM_BUILDS names (check or stock) where the real build puts it.
     exec(join(bin, "npm"), `#!/bin/sh\necho "npm $*" >> "${marks}/npm"\nmkdir -p "$(dirname "${built}")"\ncp -R "${work}/$NPM_BUILDS.app" "${built}"\n`);
-    // LaunchServices: start the bundle's executable with the --env variables, unless it runs.
+    // LaunchServices: start the bundle's executable with the --env variables, unless it runs. It
+    // opens only the check build, with only -n, -F and --env: any other word (another app or file,
+    // -a, -b, …) is marked, and nothing is opened.
     exec(
       join(bin, "open"),
-      `#!/bin/bash\nenvs=(); app=""\nwhile [ $# -gt 0 ]; do case "$1" in --env) envs+=("$2"); shift ;; -*) ;; *) app=$1 ;; esac; shift; done\n` +
+      `#!/bin/bash\nenvs=(); app=""\nwhile [ $# -gt 0 ]; do case "$1" in --env) envs+=("$2"); shift ;; -n | -F) ;; "${built}") app=$1 ;; *) echo "$1" >> "${marks}/open-other"; exit 1 ;; esac; shift; done\n` +
         `echo "$app" >> "${marks}/open"\nexe="$app/Contents/MacOS/rlxapp"\n/usr/bin/pgrep -f "^$exe" >/dev/null && exit 0\n` +
         `env "\${envs[@]}" SCRIPT_PID=$PPID "$exe" </dev/null >/dev/null 2>&1 &\nexit 0\n`,
     );
@@ -258,6 +260,7 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: the run, on
     // Launched once, by its path, on the private server's socket, with the stand-in rlx first
     // on its PATH and no login shell.
     expect(readFileSync(join(marks, "open"), "utf8")).toBe(`${built}\n`);
+    expect(marked("open-other")).toBe(false);
     expect(app.socket).toBe(`${work}/rlxapp-test-fake`);
     expect(app.shell).toBe("");
     expect(app.path).toMatch(/rlxapp-native-check.*\/bin$/);
@@ -273,6 +276,7 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: the run, on
     expect({ signal: result.signal, refused: result.stderr.includes("never rlx itself") }).toEqual({ signal: "SIGTERM", refused: false });
     const runs = appRuns();
     expect(runs.map((r) => r.id)).toEqual([CHECK_ID]);
+    expect(marked("open-other")).toBe(false);
     for (let i = 0; i < 100 && alive(runs[0].pid); i++) await new Promise((r) => setTimeout(r, 20));
     expect(alive(runs[0].pid)).toBe(false);
     expect(alive(decoy.pid)).toBe(true);
@@ -280,11 +284,11 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: the run, on
   });
 });
 
-// with_timeout, as the script has it, under macOS's own bash (3.2, with no $BASHPID): a stuck
-// command is stopped at its limit however it is called. The script calls it directly, inside
-// $( ) (se), and with & (the menu click a prompt may block).
-describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: with_timeout", () => {
-  const withTimeout = readFileSync(script, "utf8").match(/^with_timeout\(\) \{\n[\s\S]*?\n\}\n/m)?.[0];
+// with_timeout, as the lib has it (scripts/lib/check-identity.sh), under macOS's own bash (3.2,
+// with no $BASHPID): a stuck command is stopped at its limit however it is called. The script
+// calls it directly, inside $( ) (system_events), and with & (the menu click a prompt may block).
+describe.skipIf(process.platform !== "darwin")("check-identity.sh: with_timeout", () => {
+  const withTimeout = readFileSync(resolve(__dirname, "lib", "check-identity.sh"), "utf8").match(/^with_timeout\(\) \{\n[\s\S]*?\n\}\n/m)?.[0];
 
   /** Runs `body` after with_timeout's definition; its exit status and how long it took. */
   function time(body) {
@@ -293,7 +297,7 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: with_timeou
     return { status: result.status, seconds: (Date.now() - start) / 1000, stdout: result.stdout };
   }
 
-  it("is found in the script", () => {
+  it("is found in the lib", () => {
     expect(withTimeout).toContain("with_timeout() {");
   });
 

@@ -155,29 +155,6 @@ skipped() { [[ "$skips" == *" $1 "* ]] && { printf 'SKIP  %s (--skip %s)\n' "$1"
 wanted() { [[ "$skips" != *" $1 "* ]]; }
 any_wanted() { local c; for c in "$@"; do wanted "$c" && return 0; done; return 1; }
 
-# Runs a command with a time limit, so a permission prompt or a stuck menu can't hang the run.
-with_timeout() {
-  local seconds=$1; shift
-  "$@" &
-  local job=$!
-  # Which process it is: its parent (this shell, which may be a subshell, $( ) or a call run
-  # with &, where $$ is still the script's, and bash 3.2 has no $BASHPID) and its start time.
-  # A command that ends at once may already be reaped here (bash reaps its jobs as they end):
-  # then `started` is empty, the watchdog sends nothing, and under set -e the caller goes on.
-  local started
-  started=$(ps -o ppid=,lstart= -p "$job" 2>/dev/null) || true
-  # Killed only while that pid is still that process: once reaped, its pid may be another's. The
-  # watchdog keeps none of the caller's output open: its sleep, left behind when the command ends
-  # first, would hold a $( ) open until the limit.
-  ( sleep "$seconds"; [[ -n "$started" && "$(ps -o ppid=,lstart= -p "$job" 2>/dev/null)" == "$started" ]] && kill "$job" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
-  local watchdog=$!
-  local status=0
-  wait "$job" || status=$?
-  kill "$watchdog" 2>/dev/null || true
-  wait "$watchdog" 2>/dev/null || true
-  return "$status"
-}
-
 json_get() { node -e 'const v = JSON.parse(process.argv[1]); const k = process.argv[2]; console.log(v[k]);' "$1" "$2"; }
 
 # --- 0. Permissions, for the checks that run --------------------------------------------
@@ -198,7 +175,7 @@ if any_wanted "${UI_CHECKS[@]}"; then
   if [[ "$(json_get "$preflight" accessibility)" != true ]]; then
     missing+=("Accessibility: System Settings > Privacy & Security > Accessibility > turn on $terminal_name")
   fi
-  if ! with_timeout 10 osascript -e 'tell application "System Events" to count processes' >/dev/null 2>&1; then
+  if ! system_events 10 'count processes' >/dev/null; then
     missing+=("Automation: System Settings > Privacy & Security > Automation > $terminal_name > turn on System Events")
   fi
 fi
@@ -244,7 +221,7 @@ TMUX_BIN=$(command -v tmux || true)
 socket_path=""
 server_pid=""
 APP_PID=""
-T() { env -u TMUX -u TMUX_PANE "$TMUX_BIN" -L "$SERVER" -f /dev/null "$@"; }
+T() { run_test_tool tmux "$TMUX_BIN" -u TMUX -u TMUX_PANE -- -L "$SERVER" -f /dev/null "$@"; }
 cleanup() {
   # The check app only, and each pid only while it still runs the app: once it has exited, the
   # pid may be another's.
@@ -254,9 +231,7 @@ cleanup() {
   done
   if [[ -n "$TMUX_BIN" ]]; then T kill-server 2>/dev/null || true; fi
   # Only ever this run's own server: its command line names its private socket.
-  if [[ -n "$server_pid" ]] && ps -o command= -p "$server_pid" 2>/dev/null | grep -qF -- "-L $SERVER "; then
-    kill "$server_pid" 2>/dev/null || true
-  fi
+  end_test_server "$server_pid" "$SERVER"
   [[ -n "$socket_path" && "$(basename "$socket_path")" == rlxapp-test-* ]] && rm -f "$socket_path"
   rm -rf "$work"
 }
@@ -315,7 +290,6 @@ shoot() { # shoot <window id> <name>
     return 1
   fi
 }
-se() { with_timeout 10 osascript -e "tell application \"System Events\" to $1" 2>/dev/null; }
 
 main_id=$(wait_window 30)
 # The page's first paint (the startup probe's first_paint line), so the shot shows the screen
@@ -336,7 +310,7 @@ fi
 layer0=$(windows | node -e 'const ws = JSON.parse(require("fs").readFileSync(0, "utf8")).filter((w) => w.layer === 0); console.log(ws.map((w) => `${w.id} ${w.width}x${w.height}${w.onScreen ? "" : " (off screen)"}`).join(", "))')
 info "the app's layer-0 windows: $layer0"
 if ! skipped window; then
-  title=$(se "get name of window 1 of ($SE_PROCESS)" || true)
+  title=$(system_events 10 "get name of window 1 of ($SE_PROCESS)" || true)
   if [[ -z "$main_id" ]]; then
     fail window "no on-screen window for pid $APP_PID"
   elif [[ -z "$painted" ]]; then
@@ -353,7 +327,7 @@ if ! skipped second-launch; then
   open_check_app "$APP_BUNDLE"
   sleep 2
   count=$(app_pids | wc -l | tr -d ' ')
-  front=$(se "get frontmost of ($SE_PROCESS)" || true)
+  front=$(system_events 10 "get frontmost of ($SE_PROCESS)" || true)
   if [[ "$count" != 1 ]]; then
     fail second-launch "$count $CHECK_NAME processes after a second launch"
   elif [[ -z "$(window_id '== 0')" || "$front" != true ]]; then
@@ -367,11 +341,11 @@ fi
 # Its name is the product name: rlx-check here, rlx in a release.
 QUIT_ITEM="Quit $CHECK_NAME"
 if ! skipped menu; then
-  se "set frontmost of ($SE_PROCESS) to true" >/dev/null || true
+  system_events 10 "set frontmost of ($SE_PROCESS) to true" >/dev/null || true
   sleep 0.5
   # Clicking a menu-bar item blocks osascript until the menu closes, so click in the
   # background, shoot the menu's window, then close it with Escape.
-  with_timeout 20 osascript -e "tell application \"System Events\" to tell ($SE_PROCESS) to click menu bar item 2 of menu bar 1" >/dev/null 2>&1 &
+  system_events 20 "tell ($SE_PROCESS) to click menu bar item 2 of menu bar 1" >/dev/null &
   clicker=$!
   menu_id=""
   for _ in $(seq 1 20); do
@@ -379,7 +353,7 @@ if ! skipped menu; then
     menu_id=$(window_id '> 0')
     [[ -n "$menu_id" ]] && break
   done
-  items=$(se "tell ($SE_PROCESS) to get name of menu items of menu 1 of menu bar item 2 of menu bar 1" || true)
+  items=$(system_events 10 "tell ($SE_PROCESS) to get name of menu items of menu 1 of menu bar item 2 of menu bar 1" || true)
   if [[ -z "$menu_id" ]]; then
     fail menu "the app menu didn't open (no menu window for pid $APP_PID)"
   elif [[ "$items" != *"$QUIT_ITEM"* ]]; then
@@ -388,7 +362,7 @@ if ! skipped menu; then
   elif shoot "$menu_id" app-menu; then
     pass menu "window $menu_id; items: $items"
   fi
-  with_timeout 5 osascript -e 'tell application "System Events" to key code 53' >/dev/null 2>&1 || true
+  system_events 5 'key code 53' >/dev/null || true
   wait "$clicker" 2>/dev/null || true
 fi
 
@@ -396,7 +370,7 @@ fi
 # The tray belongs to the rlx service (rlxd), not the app.
 if ! skipped no-tray; then
   status_id=$(window_id '== 25')
-  extras=$(se "tell ($SE_PROCESS) to count menu bar items of menu bar 2" || echo 0)
+  extras=$(system_events 10 "tell ($SE_PROCESS) to count menu bar items of menu bar 2" || echo 0)
   if [[ -n "$status_id" || "${extras:-0}" -gt 0 ]]; then
     if [[ -n "$status_id" ]]; then shoot "$status_id" unexpected-menu-bar-item || true; fi
     fail no-tray "the app put an item in the menu bar (window ${status_id:-none}, $extras through System Events)"
@@ -407,7 +381,7 @@ fi
 if ! skipped no-login-item; then
   # The app's own: a login item by its name, or a launch agent under its identifier (or rlx's
   # own, studio.aisquare.rlx.plist). The rlx service's (studio.aisquare.rlx.service) is rlx's.
-  login_items=$(se "get the name of every login item" || true)
+  login_items=$(system_events 10 "get the name of every login item" || true)
   agents=$(ls "$HOME/Library/LaunchAgents" 2>/dev/null | grep -E "^(${CHECK_ID//./\\.}.*|${STOCK_ID//./\\.})\.plist$" || true)
   if [[ ",${login_items// /}," == *",$CHECK_NAME,"* || ",${login_items// /}," == *",rlx,"* || -n "$agents" ]]; then
     fail no-login-item "found a login item (${login_items:-none}) or launch agent (${agents:-none})"
@@ -418,7 +392,7 @@ fi
 
 # --- 6. Close the window, then reopen it ------------------------------------------------
 if ! skipped close; then
-  se "tell ($SE_PROCESS) to click (first button of window 1 whose subrole is \"AXCloseButton\")" >/dev/null || true
+  system_events 10 "tell ($SE_PROCESS) to click (first button of window 1 whose subrole is \"AXCloseButton\")" >/dev/null || true
   sleep 2
   if ! kill -0 "$APP_PID" 2>/dev/null; then
     fail close "closing the window quit the app"
@@ -445,8 +419,8 @@ fi
 # --- 7. Quit through the app menu ------------------------------------------------------
 if ! skipped quit; then
   if kill -0 "$APP_PID" 2>/dev/null; then
-    se "set frontmost of ($SE_PROCESS) to true" >/dev/null || true
-    se "tell ($SE_PROCESS) to click menu item \"$QUIT_ITEM\" of menu 1 of menu bar item 2 of menu bar 1" >/dev/null || true
+    system_events 10 "set frontmost of ($SE_PROCESS) to true" >/dev/null || true
+    system_events 10 "tell ($SE_PROCESS) to click menu item \"$QUIT_ITEM\" of menu 1 of menu bar item 2 of menu bar 1" >/dev/null || true
     for _ in $(seq 1 40); do kill -0 "$APP_PID" 2>/dev/null || break; sleep 0.25; done
     if kill -0 "$APP_PID" 2>/dev/null; then
       fail quit "$CHECK_NAME → $QUIT_ITEM didn't end the process"

@@ -84,16 +84,14 @@ socket_path=""
 app_pid=""
 server_pid=""
 
-T() { env -u TMUX -u TMUX_PANE "$TMUX_BIN" -L "$SERVER" -f /dev/null "$@"; }
+T() { run_test_tool tmux "$TMUX_BIN" -u TMUX -u TMUX_PANE -- -L "$SERVER" -f /dev/null "$@"; }
 
 cleanup() {
   # The app only while its pid still runs it: once it has exited, the pid may be another's.
   stop_check_app "$app_pid" "$app"
   T kill-server 2>/dev/null || true
   # Only ever this run's own server: its command line names its private socket.
-  if [[ -n "$server_pid" ]] && ps -o command= -p "$server_pid" 2>/dev/null | grep -qF -- "-L $SERVER "; then
-    kill "$server_pid" 2>/dev/null || true
-  fi
+  end_test_server "$server_pid" "$SERVER"
   [[ -n "$socket_path" && "$(basename "$socket_path")" == rlxapp-test-* ]] && rm -f "$socket_path"
   rm -rf "$work"
 }
@@ -141,12 +139,6 @@ done
 grep -q "^ready idle " "$notes" || die "the dashboard never showed"
 say "Main shows $(sed -n 's/^ready idle //p' "$notes") tiles"
 
-# The app, by pid: no permission is needed to activate, hide or unhide another app.
-app_do() {
-  osascript -l JavaScript -e "ObjC.import('AppKit');
-    const a = \$.NSRunningApplication.runningApplicationWithProcessIdentifier($app_pid);
-    a.$1; ''" >/dev/null
-}
 
 seconds() { awk -F: '{ s = 0; for (i = 1; i <= NF; i++) s = s * 60 + $i; printf "%.2f", s }'; }
 cpu_of() {
@@ -174,7 +166,7 @@ footprint_of() {
 }
 pct() { awk -v a="$1" -v b="$2" -v s="$idle" 'BEGIN { printf "%.2f", (b - a) / s * 100 }'; }
 mb() { awk -v b="$1" 'BEGIN { printf "%.1f", b / 1e6 }'; }
-now_ms() { python3 -c 'import time; print(int(time.time() * 1000))'; }
+now_ms() { node -e 'console.log(Date.now())'; }
 
 samples="$work/samples.txt"
 : >"$samples"
@@ -201,9 +193,9 @@ sample() {
 
 sleep 5 # start-up work settles
 sample focused
-app_do hide
+check_app_do "$app_pid" "$app" hide
 sample hidden
-app_do unhide
+check_app_do "$app_pid" "$app" unhide
 sample background
 
 : >"$notes.report"
