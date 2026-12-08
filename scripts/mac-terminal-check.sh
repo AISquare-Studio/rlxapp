@@ -270,10 +270,13 @@ for shot in dark dark-dom light light-dom; do
 done
 for _ in $(seq 1 40); do grep -qx done "$notes" && break; sleep 0.25; done
 
-# Quit: the app goes (as Cmd+Q or a crash would end it), the server and every pane stay.
-kill -TERM "$app_pid" 2>/dev/null || true
-for _ in $(seq 1 40); do kill -0 "$app_pid" 2>/dev/null || break; sleep 0.25; done
-kill -0 "$app_pid" 2>/dev/null && die "the app didn't exit"
+# Quit: the app goes (as Cmd+Q or a crash would end it), the server and every pane stay. The
+# SIGTERM goes only while the pid still runs the app (end_app_pid): one that already exited may
+# have left its pid to another process.
+ended=0
+end_app_pid "$app_pid" "$app" || ended=$?
+((ended != 2)) || die "the app exited before the quit check (log: $(tail -5 "$work/app.log"))"
+((ended == 0)) || die "the app didn't exit"
 app_pid=""
 sleep 1
 panes_after=$(T list-panes -a -F '#{pane_id} #{pane_pid} #{pane_dead}' | sort)
@@ -384,9 +387,11 @@ rlxd_part() {
   done
   for _ in $(seq 1 40); do grep -qx done "$notes" && break; sleep 0.25; done
 
-  kill -TERM "$app_pid" 2>/dev/null || true
-  for _ in $(seq 1 40); do kill -0 "$app_pid" 2>/dev/null || break; sleep 0.25; done
-  kill -0 "$app_pid" 2>/dev/null && die "the app didn't exit"
+  # As the tmux part's quit: the SIGTERM only while the pid still runs the app.
+  local ended=0
+  end_app_pid "$app_pid" "$app" || ended=$?
+  ((ended != 2)) || die "the app exited before the quit check (log: $(tail -5 "$work/app-rlxd.log"))"
+  ((ended == 0)) || die "the app didn't exit"
   app_pid=""
   sleep 1
   ptys_after=$(rlxd_ptys)

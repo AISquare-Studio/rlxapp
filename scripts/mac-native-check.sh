@@ -112,8 +112,15 @@ with_timeout() {
   local seconds=$1; shift
   "$@" &
   local pid=$!
-  # Only while it is still this script's child: once it has ended, its pid may be another's.
-  ( sleep "$seconds"; [[ "$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')" == "$$" ]] && kill "$pid" 2>/dev/null ) &
+  # The shell it is a child of: this one, which may be a subshell ($( ), or a call run with &),
+  # where $$ is still the script's (and bash 3.2 has no $BASHPID). Read now, while it can't have
+  # been reaped: it stays this shell's child, ended or not, until the wait below.
+  local parent
+  parent=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
+  # Killed only while it is still that shell's child: once reaped, its pid may be another's. The
+  # watchdog keeps none of the caller's output open: its sleep, left behind when the command ends
+  # first, would hold a $( ) open until the limit.
+  ( sleep "$seconds"; [[ -n "$parent" && "$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')" == "$parent" ]] && kill "$pid" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
   local watchdog=$!
   local status=0
   wait "$pid" || status=$?

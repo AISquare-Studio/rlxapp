@@ -22,13 +22,18 @@ async function until(what, check, ms = 5_000) {
 }
 
 /**
- * quit_app_pid <pid> <bin> <tenths>, as the scripts call it; its exit status. Run without
+ * `fn <pid> <bin> <tenths>` from the lib, as the scripts call it; its exit status. Run without
  * blocking, so this process reaps its own children as they end, as launchd reaps the app.
  */
-function quit(pid, bin, tenths) {
-  const run = spawn("bash", ["-c", 'source "$1"; quit_app_pid "$2" "$3" "$4"', "quit", lib, String(pid), bin, String(tenths)], { stdio: "ignore" });
+function call(fn, pid, bin, tenths) {
+  const run = spawn("bash", ["-c", 'source "$1"; "$2" "$3" "$4" "$5"', fn, lib, fn, String(pid), bin, String(tenths)], { stdio: "ignore" });
   return new Promise((r) => run.once("exit", (code) => r(code)));
 }
+
+/** quit_app_pid: SIGTERM, then SIGKILL (measure-budgets.sh). */
+const quit = (pid, bin, tenths) => call("quit_app_pid", pid, bin, tenths);
+/** end_app_pid: SIGTERM only, its status the quit check's (mac-terminal-check.sh). */
+const end = (pid, bin, tenths) => call("end_app_pid", pid, bin, tenths);
 
 describe.skipIf(process.platform !== "darwin")("quit-app.sh: the app by its pid, and nothing else", () => {
   let work;
@@ -97,14 +102,47 @@ describe.skipIf(process.platform !== "darwin")("quit-app.sh: the app by its pid,
     expect(await quit(pid, bin, 5)).toBe(0);
     expect(await running()).toBe(true);
   });
+
+  it("the quit check: an app that exits on SIGTERM passes (0); one that doesn't fails (1) and gets no SIGKILL", async () => {
+    const bin = app("/bin/sleep");
+    const exits = await start([bin, "600"], bin);
+    expect(await end(exits.pid, bin, 50)).toBe(0);
+    expect(await exits.ended).toBe("SIGTERM");
+    const stays = await start(["/bin/bash", "-c", 'trap "" TERM; exec "$0" 600', bin], bin);
+    expect(await end(stays.pid, bin, 5)).toBe(1);
+    expect(await stays.running()).toBe(true);
+  });
+
+  it("the quit check sends nothing to a pid that no longer runs the app, and says so (2)", async () => {
+    // The app left its pid before the check: here it becomes /bin/sleep in the same pid, as
+    // another process given that pid would be.
+    const bin = app("/bin/bash");
+    const { pid, running } = await start([bin, "-c", "sleep 0.5; exec /bin/sleep 600"], bin);
+    await until("the pid to run /bin/sleep", () => runs(pid) === "/bin/sleep");
+    expect(await end(pid, bin, 5)).toBe(2);
+    expect(await running()).toBe(true);
+  });
 });
 
 describe("the scripts that end the app", () => {
+  const scripts = resolve(__dirname, "..");
+  const files = readdirSync(scripts).filter((f) => f.endsWith(".sh")).map((f) => join(scripts, f));
+
   it("send SIGKILL only through quit_app_pid", () => {
-    const scripts = resolve(__dirname, "..");
-    const files = readdirSync(scripts).filter((f) => f.endsWith(".sh")).map((f) => join(scripts, f));
     const kills = files.filter((file) => /kill\s+-(9|KILL|SIGKILL)\b/.test(readFileSync(file, "utf8")));
     expect(files.length).toBeGreaterThan(0);
     expect(kills).toEqual([]);
+  });
+
+  it("signal the app's remembered pid only behind is_app (or through end_app_pid and quit_app_pid)", () => {
+    // A line that sends a signal (any kill but `kill -0`) to $app_pid or $APP_PID.
+    const signals = /\bkill\b(?!\s+-0\b)[^\n]*\$\{?(app_pid|APP_PID)\b/;
+    const unguarded = files.flatMap((file) =>
+      readFileSync(file, "utf8")
+        .split("\n")
+        .map((line, i) => [`${file}:${i + 1}`, line])
+        .filter(([, line]) => signals.test(line) && !line.includes("is_app ")),
+    );
+    expect(unguarded).toEqual([]);
   });
 });

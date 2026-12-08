@@ -359,6 +359,23 @@ describe("New agents start in (fleet.host)", () => {
     expect(asked).toHaveBeenCalledTimes(2);
   });
 
+  it("a set's answer counts as the last answer: focus within 10 s of it asks nothing", async () => {
+    const at = fakeClock();
+    const { field, services } = await hostField({ host: { state: "set", value: "tmux" } });
+    at(60_000);
+    await act(async () => {
+      fireEvent.click(within(field).getByLabelText("rlxd"));
+    });
+    await waitFor(() => expect((within(field).getByLabelText("rlxd") as HTMLInputElement).checked).toBe(true));
+    const asked = vi.spyOn(services.fleet, "host");
+    at(69_999);
+    await focus();
+    expect(asked).not.toHaveBeenCalled();
+    at(70_000);
+    await focus();
+    expect(asked).toHaveBeenCalledTimes(1);
+  });
+
   it("a set rlx couldn't do asks rlx again, so the choice isn't stuck", async () => {
     const { field, services } = await hostField({ host: { state: "set", value: "tmux" } });
     vi.spyOn(services.fleet, "setHost").mockRejectedValue(new Error("rlx config set failed"));
