@@ -240,6 +240,47 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_sandbox_that_is_a_link_counts_by_its_target() {
+        let home = FakeHome::new("sandbox-link");
+        let user = &home.0;
+        let sandbox = user.join(".rlx-sandbox");
+        fs::create_dir_all(user.join(home::HOME_NAME)).unwrap();
+        // Linked to either of rlx's folders, it is that folder: refused, by default and by
+        // name, and a shell that names it doesn't make it the sandbox.
+        for real in [home::HOME_NAME, home::OLD_HOME_NAME] {
+            let _ = fs::remove_file(&sandbox);
+            std::os::unix::fs::symlink(user.join(real), &sandbox).unwrap();
+            let named = no_vars().with(home::HOME_VAR, sandbox.clone().into_os_string());
+            for env in [no_vars(), named] {
+                for configured in [None, Some("~/.rlx-sandbox")] {
+                    assert_eq!(
+                        resolve_engine_home(configured, user, &env),
+                        Err(HomeError::RealHome),
+                        "linked to {real}: {configured:?}"
+                    );
+                }
+            }
+        }
+        // Linked anywhere else, it is that folder too.
+        let elsewhere = user.join("projects").join("sandbox");
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::remove_file(&sandbox).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &sandbox).unwrap();
+        assert_eq!(
+            resolve_engine_home(None, user, &no_vars()),
+            Ok(elsewhere.canonicalize().unwrap())
+        );
+        // A shell that names that folder, not the link, names the sandbox all the same: the
+        // exemption compares where each leads, not how it is spelled.
+        let named = no_vars().with(home::HOME_VAR, elsewhere.clone().into_os_string());
+        assert_eq!(
+            resolve_engine_home(None, user, &named),
+            Ok(elsewhere.canonicalize().unwrap())
+        );
+    }
+
     #[test]
     fn allows_a_sandbox_and_refuses_relative_paths() {
         let home = FakeHome::new("allow");

@@ -270,6 +270,32 @@ describe("PolledFleetSource: no rlx call more often than the rules allow", () =>
     source.dispose();
   });
 
+  // Each `started` guard alone (the one in onNotice, the one in read): with either one gone,
+  // the test above still passes, as the other stops the same read later on.
+  it("stopped, the watcher's last notice asks nothing, so starting again is one read (onNotice's guard)", async () => {
+    const { clock, fake, source } = rig();
+    source.start("focused");
+    await clock.advance(0);
+    source.stop();
+    // The watcher's last notice lands while it is stopped; then React starts it again.
+    await clock.advance(0);
+    source.start("focused");
+    await clock.advance(REFRESH.focusedMs - 1);
+    expect(fake.reads.map((r) => r.at)).toEqual([0, 0]);
+    source.dispose();
+  });
+
+  it("stopped while a read is in flight, what was asked meanwhile isn't read when it ends (read's guard)", async () => {
+    const { clock, fake, source } = rig();
+    source.start("focused");
+    // The first read is in flight: an action asks for its project, then the window's provider unmounts.
+    source.changed("app");
+    source.stop();
+    await clock.advance(10 * MINUTE);
+    expect(fake.reads).toHaveLength(1);
+    source.dispose();
+  });
+
   it("a burst of window notices is one read, and notices never read closer than 5 s apart", async () => {
     const { clock, fake, source } = rig();
     source.start("background");

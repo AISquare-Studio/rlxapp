@@ -35,7 +35,8 @@ export function AppProvider({ core, engine, fleet, platform, now = Date.now, dem
     toastCounter += 1;
     const id = `toast-${toastCounter}`;
     dispatch({ type: "toast", toast: { id, text, tone } });
-    setTimeout(() => dispatch({ type: "toast-dismiss", id }), 4500);
+    // An error stays until it is dismissed: it often says what to do (rlx's hint), too much to read in 4.5 s.
+    if (tone !== "error") setTimeout(() => dispatch({ type: "toast-dismiss", id }), 4500);
   }, []);
 
   const value = useMemo<AppContextValue>(

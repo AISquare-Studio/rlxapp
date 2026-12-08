@@ -304,6 +304,59 @@ fn a_view_opened_after_its_program_set_modes_takes_them_on() {
     backend.close(view);
 }
 
+/// A program that asks for every mouse move (1003) in SGR form (1006), and no other mode.
+const MOVES: &str = "stty -echo; printf '\\033[?1003h\\033[?1006hready'; exec sleep 600";
+
+#[test]
+fn a_view_opened_after_its_program_asked_for_every_move_reports_moves_and_no_less() {
+    let Some(rlxd) = TestRlxd::start() else {
+        return;
+    };
+    let pty = rlxd.spawn_sized(MOVES, 40, 10);
+    printed(&rlxd, &pty, "ready");
+    let set = rlxd
+        .screen_with_modes(&pty, true)
+        .modes
+        .expect("rlxd says the modes");
+    // rlxd's mouse.any is 1003 alone: clicks (1000) and drags (1002) were never asked for.
+    let mouse = set.mouse;
+    assert!(
+        mouse.any && mouse.sgr && !mouse.standard && !mouse.button,
+        "{mouse:?}"
+    );
+
+    // Opened fresh, after the program asked: the view's first screen asks xterm.js for every
+    // move (1003, its #{mouse_all_flag}) in SGR form, and not for clicks or drags alone.
+    let backend = rlxd.backend();
+    let (sink, rx) = recorder();
+    let view = backend.open(&pty, sink).unwrap();
+    let mut shown = Shown::default();
+    shown.until(&rx, LIMIT, |s| !s.screens.is_empty());
+    let first = shown.screens[0].2.clone();
+    assert!(
+        first.contains("\x1b[?1003h") && first.contains("\x1b[?1006h"),
+        "{first:?}"
+    );
+    assert!(
+        !first.contains("\x1b[?1000h") && !first.contains("\x1b[?1002h"),
+        "{first:?}"
+    );
+    // It is what a tmux view of the same program at the same size is sent.
+    if let Some(tmux) = tmux_first_screen(MOVES, 40, 10, "ready") {
+        assert_eq!(first, tmux);
+    }
+
+    // A fresh terminal written what the view was sent is in the agent's modes: every move.
+    let replay = rlxd.replay(&view_bytes(&shown), 40, 10);
+    shows_the_same(&rlxd, &replay, &pty);
+    let drawn = rlxd.screen_with_modes(&replay, false).modes.unwrap().mouse;
+    assert!(
+        drawn.any && drawn.sgr && !drawn.standard && !drawn.button,
+        "{drawn:?}"
+    );
+    backend.close(view);
+}
+
 /// A shell-like program that draws its main screen, then a full-screen one on the alternate
 /// screen (`?1049h`, which saves the cursor), and on a line read leaves it and goes on where
 /// it was.

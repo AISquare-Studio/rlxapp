@@ -4,8 +4,9 @@
 //! the app's code. No test reads ~/.rlx.
 //!
 //! The rlxd binary is named by `RLXAPP_TEST_RLXD` (built from rlx at ci.yml's `RLXD_REV`, the
-//! rev Cargo.lock pins rlxd-client to: CI builds it, .github/workflows/ci.yml). Without it the rlxd tests are skipped, unless
-//! `RLXAPP_REQUIRE_RLXD` is set, as it is in CI's macOS and Linux jobs: then they fail.
+//! rev Cargo.lock pins rlxd-client to: CI builds it, .github/workflows/ci.yml). Without it the
+//! rlxd tests are skipped, unless `RLXAPP_REQUIRE_RLXD` is set, as it is in CI's macOS and
+//! Linux jobs: then they fail.
 
 use crate::terminal::backend::{PtyId, PtyTarget};
 use crate::terminal::rlxd::RlxdBackend;

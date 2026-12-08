@@ -150,15 +150,14 @@ app_pid() {
   app_pids | head -n 1
 }
 
+# shellcheck source=lib/quit-app.sh
+source "$ROOT/scripts/lib/quit-app.sh"
+
+# SIGTERM, then SIGKILL after 10 s, each only while the pid still runs $BIN (quit_app_pid).
 quit_app() {
   local pid
   for pid in $(app_pids); do
-    kill "$pid" 2>/dev/null || true
-    for _ in $(seq 1 100); do
-      kill -0 "$pid" 2>/dev/null || break
-      sleep 0.1
-    done
-    kill -9 "$pid" 2>/dev/null || true
+    quit_app_pid "$pid" "$BIN"
   done
 }
 
