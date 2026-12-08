@@ -258,9 +258,10 @@ mod tests {
             "~/projects/../.rlx/./sub".to_owned(),
             user.join(".rlx").display().to_string(),
         ];
+        // rlx's rename leaves one folder a link to the other; a link reaches either.
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(user.join(".rlx"), user.join("to-rlx")).unwrap();
         if cfg!(unix) {
-            // rlx's rename leaves one folder a link to the other; a link reaches either.
-            std::os::unix::fs::symlink(user.join(".rlx"), user.join("to-rlx")).unwrap();
             refused.push("~/to-rlx".to_owned());
             refused.push("~/to-rlx/sub".to_owned());
         }
