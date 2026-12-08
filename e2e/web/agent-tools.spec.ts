@@ -105,10 +105,14 @@ for (const theme of ["dark", "light"] as const) {
       const agents = page.getByRole("region", { name: "Agents" });
       await agents.scrollIntoViewIfNeeded();
       await expect(agents.getByTestId("mcp-command")).toHaveText(/^claude mcp add --scope user rlx-dashboards -- '.+' mcp$/);
-      // A narrow window wraps it only between words: every line after the first starts a word.
+      // A narrow window wraps it between words, or in the path after a '/': every line after the
+      // first starts a word or a path's piece. Nothing in it scrolls (the path is wider than the
+      // box at 480 px), and its text is the command exactly.
       const { text, starts } = await agents.getByTestId("mcp-command").evaluate(lineStarts);
       if (width === 480) expect(starts.length, "it wraps at 480 px").toBeGreaterThan(1);
-      for (const at of starts.slice(1)) expect(text[at - 1], `a line starts inside a word: …${text.slice(at - 6, at)}|${text.slice(at, at + 6)}…`).toBe(" ");
+      for (const at of starts.slice(1)) expect([" ", "/"], `a line starts inside a word: …${text.slice(at - 6, at)}|${text.slice(at, at + 6)}…`).toContain(text[at - 1]);
+      const fits = await agents.getByTestId("mcp-command").evaluate((code) => ({ scroll: code.scrollWidth, client: code.clientWidth }));
+      expect(fits.scroll, "the command scrolls in its box").toBeLessThanOrEqual(fits.client);
       await expect(agents.getByRole("button", { name: "Copy the command" })).toBeVisible();
       await noOverflow(page, width, "Settings › Agents");
       await shot("87-settings-agents");

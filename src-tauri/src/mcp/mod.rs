@@ -6,7 +6,9 @@
 //!
 //! It opens the dashboards store the app uses (the same dir, by the same rules: [`store_dir`])
 //! and writes it as that agent, under the store's lock, so the app and any number of these
-//! servers can write at once and nothing is lost. The app notices the writes and shows them.
+//! servers can write at once and nothing is lost. The app notices the writes and shows them. It
+//! never makes the store's file or its dir: only the app does, and while there is none, every
+//! call that reads or writes the store is refused.
 //!
 //! The protocol is the official Rust MCP SDK's (rmcp), over stdio.
 
@@ -163,7 +165,7 @@ pub fn main() -> i32 {
         eprintln!("rlx mcp: no app data dir on this system");
         return 1;
     };
-    // Never sets an unreadable file aside: that, and saying so, is the app's.
+    // Never sets an unreadable file aside, and never makes the file: both are the app's.
     let store = Dashboards::open_for_tools(dir, Box::new(store::unix_ms));
     let server = Server::new(Tools::new(store, identity::Identity::from_env()));
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()

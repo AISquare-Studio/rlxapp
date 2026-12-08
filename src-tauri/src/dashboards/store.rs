@@ -16,6 +16,9 @@
 //!   file again under the lock, applies the op to what it read and writes it back, so no change
 //!   is ever lost. The file counts its writes (`rev`), whoever made them. [`Dashboards::sync`]
 //!   notices another process's write (the app's watcher calls it) and announces it.
+//! - **Only the app makes the file.** It makes it when it opens, and puts it back at once when it
+//!   finds it gone. A tool server that finds no file refuses ([`NOT_THERE`]) and makes nothing: a
+//!   store it made would hold only its own change, and the app would then take that in.
 
 use super::catalog;
 use super::spec::{self, SpecError, error_line, is_control, js_trim};
@@ -87,8 +90,13 @@ pub const NOT_PUSHED: &str = "Only a widget whose source is pushed takes pushed 
 pub const NOT_CREATOR: &str = "Only the agent that made this widget can push its data.";
 pub const DATA_TOO_LARGE: &str = "That data is over 64 KB, so it wasn't saved.";
 pub const DATA_TOO_DEEP: &str = "That data nests deeper than 32 levels (arrays and objects inside each other), so it wasn't saved.";
-/// The file this process last read or wrote is gone (another program moved or deleted it).
-pub const VANISHED: &str = "Your dashboards file was moved or deleted outside rlx. rlx still shows what it had, and your next change saves it again.";
+/// The app found the file gone (another program moved or deleted it) and wrote what it had back.
+pub const PUT_BACK: &str = "Your dashboards file was moved or deleted outside rlx, so rlx saved your dashboards to it again. To start fresh, quit rlx before you remove it.";
+/// The app found the file gone and couldn't write it back yet: it keeps what it had, and tries
+/// again at its next look and the next change (which waits until it can).
+pub const VANISHED: &str = "Your dashboards file was moved or deleted outside rlx, and rlx couldn't put it back yet. It still shows your dashboards and will try again.";
+/// The tool server found no file: only the app makes one, so it refuses and writes nothing.
+pub const NOT_THERE: &str = "Your dashboards file isn't there. Open rlx and it will put it back.";
 /// The last check before a write: what would be written must read back.
 pub const WOULD_NOT_READ_BACK: &str =
     "That change would leave a dashboards file rlx can't read back, so it wasn't made.";
@@ -270,7 +278,8 @@ impl Default for StoreFile {
 pub struct View {
     pub version: u32,
     /// Higher for every change this process sees, its own or another's: the file's write count,
-    /// plus one, plus the notices acknowledged this launch (an ack writes nothing).
+    /// plus one, plus each change to the notice this launch (said, cleared or OK'd: none writes
+    /// anything).
     pub rev: u64,
     pub migrated: bool,
     pub dashboards: Vec<Dashboard>,
@@ -621,18 +630,9 @@ struct Inner {
     /// and every change is refused with this sentence.
     read_only: Option<&'static str>,
     /// The file's size, time and identity when it was last read or written: the watcher's cheap
-    /// test for another process's write ([`Dashboards::sync`]).
+    /// test for another process's write ([`Dashboards::sync`]). None while there is no file: the
+    /// app then tries to put it back at each look.
     seen: Option<Signature>,
-    /// The file went away after this process saw it ([`VANISHED`]): what it had is kept, not
-    /// taken as empty, until a file is read or written again.
-    kept: bool,
-    /// When the tool server last found the file unreadable ([`CHANGED_UNREADABLE`]), in ms since
-    /// the epoch. If it then goes away and the app's set-aside is beside it, named at or after
-    /// then ([`set_aside_since`]), the app set it aside and started fresh: what the tool server
-    /// had from before is stale. Without one, it was moved or deleted outside rlx. Never set in
-    /// the app, which sets a file aside only when it opens: there a file that goes is always
-    /// moved or deleted outside rlx.
-    found_unreadable: Option<u64>,
 }
 
 /// What opening the store does with a file this rlx can't read.
@@ -651,8 +651,9 @@ enum OnUnreadable {
 /// agent's tool server has its own on the same file.
 pub struct Dashboards {
     path: PathBuf,
-    /// The app's store, which sets a file it can't read aside when it opens (and only then); the
-    /// tool server's never does.
+    /// The app's store, which makes the file (when it opens, and again at once when it finds it
+    /// gone) and sets a file it can't read aside when it opens (and only then); the tool server's
+    /// does neither.
     set_aside: bool,
     /// How long a write waits for the lock ([`LOCK_WAIT`]).
     lock_wait: Duration,
@@ -703,19 +704,38 @@ thread_local! {
 struct FileLock(#[allow(dead_code)] std::fs::File);
 
 /// Takes the lock beside `path`: exclusive for a write, shared for a read. Waits up to `wait`
-/// for other processes' writes to finish (each holds it for one write: milliseconds).
-fn lock_beside(path: &Path, exclusive: bool, wait: Duration) -> Result<FileLock, String> {
+/// for other processes' writes to finish (each holds it for one write: milliseconds). When the
+/// dir is gone, the app (`make_dir`) makes it again; the tool server never does: [`NOT_THERE`].
+fn lock_beside(
+    path: &Path,
+    exclusive: bool,
+    wait: Duration,
+    make_dir: bool,
+) -> Result<FileLock, String> {
     let failed = |e: std::io::Error| {
         let what = if exclusive { "save" } else { "read" };
         format!("rlx couldn't {what} your dashboards: {e}")
     };
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path.with_file_name(LOCK_NAME))
-        .map_err(failed)?;
+    let open = || {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path.with_file_name(LOCK_NAME))
+    };
+    let file = match open() {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !make_dir => {
+            return Err(NOT_THERE.into());
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let dir = path.parent().unwrap_or(Path::new("."));
+            std::fs::create_dir_all(dir).map_err(failed)?;
+            open().map_err(failed)?
+        }
+        Err(e) => return Err(failed(e)),
+    };
     let start = Instant::now();
     let mut pause = Duration::from_millis(1);
     loop {
@@ -744,25 +764,6 @@ fn read_file(path: &Path) -> Result<Option<StoreFile>, &'static str> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(_) => Err(UNREADABLE),
     }
-}
-
-/// Whether the app set the file at `path` aside at or after `since` (ms since the epoch): a
-/// `dashboards.json.bad-<ms>` beside it ([`load`] names it when the app opens) with `<ms>` at or
-/// after then.
-fn set_aside_since(path: &Path, since: u64) -> bool {
-    let Some(Ok(entries)) = path.parent().map(std::fs::read_dir) else {
-        return false;
-    };
-    let prefix = format!("{FILE_NAME}.bad-");
-    entries.flatten().any(|entry| {
-        entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.strip_prefix(&prefix))
-            .and_then(|rest| rest.split('-').next())
-            .and_then(|ms| ms.parse::<u64>().ok())
-            .is_some_and(|ms| ms >= since)
-    })
 }
 
 /// Sets the notice. A change raises the view's rev ([`Inner::notice_changes`]); true when it
@@ -806,26 +807,31 @@ fn parse(bytes: &[u8]) -> Option<StoreFile> {
 
 impl Dashboards {
     /// Opens (or starts) the store in `dir`, as the app: a file this rlx can't read is set
-    /// aside, with a notice. `now` gives milliseconds since the epoch; `on_change` hears every
-    /// change, whoever made it, after it is written.
+    /// aside, with a notice, and a file that isn't there is made (an empty store), so an agent's
+    /// tool server always finds one. `now` gives milliseconds since the epoch; `on_change` hears
+    /// every change, whoever made it, after it is written.
     pub fn open(dir: PathBuf, now: Clock, on_change: Option<OnChange>) -> Self {
         Self::open_as(dir, now, on_change, true)
     }
 
     /// Opens the store as the agents' tool server: a file this rlx can't read is never set
     /// aside or written over (setting it aside, and saying so, is the app's), so every read and
-    /// write is refused until it reads again.
+    /// write is refused until it reads again. It never makes the file, its dir or a temp file:
+    /// while there is none, every read and write is refused ([`NOT_THERE`]) until the app puts
+    /// it back.
     pub fn open_for_tools(dir: PathBuf, now: Clock) -> Self {
         Self::open_as(dir, now, None, false)
     }
 
     fn open_as(dir: PathBuf, now: Clock, on_change: Option<OnChange>, set_aside: bool) -> Self {
-        let _ = std::fs::create_dir_all(&dir);
+        if set_aside {
+            let _ = std::fs::create_dir_all(&dir);
+        }
         let path = dir.join(FILE_NAME);
         // Tried once, never waited for: the app's window waits on this. Under the lock no other
         // process is writing, so a temp file is a crashed write's; while another holds it, the
         // temp files and an unreadable file are left for the next open.
-        let lock = lock_beside(&path, true, Duration::ZERO);
+        let lock = lock_beside(&path, true, Duration::ZERO, set_aside);
         let busy = matches!(&lock, Err(why) if why == BUSY);
         if lock.is_ok() {
             remove_temps(&dir);
@@ -845,9 +851,20 @@ impl Dashboards {
         if let Some(write) = AFTER_OPEN_READ.take() {
             write(&path);
         }
-        let seen = seen_first.unwrap_or_else(|| signature(&path));
-        drop(lock);
+        let mut seen = seen_first.unwrap_or_else(|| signature(&path));
         tidy(&mut file);
+        // The app, holding the lock, with no file (a first run, or one it just set aside): it
+        // makes one now, before its window shows. While another process holds the lock, its first
+        // look does ([`Dashboards::sync`]).
+        if set_aside
+            && lock.is_ok()
+            && read_only.is_none()
+            && seen.is_none()
+            && write_file(&path, &file).is_ok()
+        {
+            seen = signature(&path);
+        }
+        drop(lock);
         let problems = problems(&file);
         Self {
             path,
@@ -862,8 +879,6 @@ impl Dashboards {
                 notice,
                 read_only,
                 seen,
-                kept: false,
-                found_unreadable: None,
             }),
         }
     }
@@ -890,10 +905,12 @@ impl Dashboards {
 
     /// Reads the file again if another process wrote it since this one last read or wrote it
     /// (its size, time or inode changed: one stat), and announces the change. True when there
-    /// was one. A file this rlx can't read now is left for the next write to refuse.
+    /// was one. A file this rlx can't read now is left for the next write to refuse. In the app,
+    /// a file that isn't there is put back ([`Self::read_fresh`]), and tried again at each call
+    /// until it is.
     pub fn sync(&self) -> bool {
         let now = signature(&self.path);
-        if self.lock().seen == now {
+        if self.lock().seen == now && !(self.set_aside && now.is_none()) {
             return false;
         }
         self.reload()
@@ -905,65 +922,70 @@ impl Dashboards {
         self.read_fresh().unwrap_or(false)
     }
 
-    /// [`Self::reload`], saying why when the file can't be read now (the lock held too long, or
-    /// a file this rlx can't read). The agents' tools read so before they answer, and refuse
-    /// rather than answer from an old or empty copy.
+    /// [`Self::reload`], saying why when the file can't be read now (the lock held too long, a
+    /// file this rlx can't read, or none at all in the tool server). The agents' tools read so
+    /// before they answer, and refuse rather than answer from an old or empty copy. The tool
+    /// server reads under the shared lock; the app under the exclusive one, since a read that
+    /// finds the file gone writes it back.
     pub fn read_fresh(&self) -> Result<bool, String> {
-        let view = {
+        let (read, view) = {
             let mut inner = self.lock();
             if let Some(why) = inner.read_only {
                 return Err(why.into());
             }
-            let _lock = lock_beside(&self.path, false, self.lock_wait)?;
-            if !self.reread(&mut inner)? {
-                return Ok(false);
-            }
-            view_of(&inner)
+            let _lock = lock_beside(&self.path, self.set_aside, self.lock_wait, self.set_aside)?;
+            let notices = inner.notice_changes;
+            let read = self.reread(&mut inner);
+            // A notice that changed is announced even when the read is refused.
+            let changed = read == Ok(true) || inner.notice_changes != notices;
+            (read, changed.then(|| view_of(&inner)))
         };
-        if let Some(on_change) = &self.on_change {
-            on_change(&view);
+        if let (Some(view), Some(on_change)) = (&view, &self.on_change) {
+            on_change(view);
         }
-        Ok(true)
+        read.map_err(Into::into)
     }
 
-    /// Takes in the file as it is on disk (under the lock). True when it differs from what this
-    /// process had. Its rev never goes back: a file whose count is lower (edited by hand, or
-    /// written by an rlx before the count) gets a higher one.
+    /// Takes in the file as it is on disk (under the lock; the exclusive one in the app). True
+    /// when the view changed. Its rev never goes back: a file whose count is lower (edited by
+    /// hand, or written by an rlx before the count) gets a higher one. A file that isn't there is
+    /// never taken as an empty store: the tool server refuses ([`NOT_THERE`]), and the app puts
+    /// back what it has ([`Self::put_back`]).
     fn reread(&self, inner: &mut Inner) -> Result<bool, &'static str> {
-        let had_file = inner.seen.is_some() || inner.kept;
         inner.seen = signature(&self.path);
         let read = read_file(&self.path);
-        if !self.set_aside && matches!(read, Err(CHANGED_UNREADABLE)) {
-            inner.found_unreadable = Some((self.now)());
+        // The app said it couldn't put the file back and would try again, but a file this rlx
+        // can't read is there now: it says that instead (it won't write over it).
+        if read == Err(CHANGED_UNREADABLE) && inner.notice.as_deref() == Some(VANISHED) {
+            set_notice(inner, Some(CHANGED_UNREADABLE.into()));
         }
         let read = read?;
         // It reads again, or it's gone: either way the notice that it couldn't be read goes.
         let unsaid = inner.notice.as_deref() == Some(CHANGED_UNREADABLE) && set_notice(inner, None);
         let Some(mut file) = read else {
-            // Gone since this process saw it: never taken as an empty store. What it had stays,
-            // the app says so once, and the next write saves it again. Gone after the tool server
-            // found it unreadable, with the app's set-aside beside it, the app started fresh: the
-            // fresh store is taken in, never the stale copy.
-            let set_aside = inner
-                .found_unreadable
-                .take()
-                .is_some_and(|since| set_aside_since(&self.path, since));
-            if had_file && !set_aside && inner.file != StoreFile::default() {
-                if inner.kept {
-                    return Ok(unsaid);
-                }
-                inner.kept = true;
-                let said = self.set_aside && set_notice(inner, Some(VANISHED.into()));
-                return Ok(said || unsaid);
+            if !self.set_aside {
+                return Err(NOT_THERE);
             }
-            return Ok(self.take_in(inner, StoreFile::default())? || unsaid);
+            return Ok(self.put_back(inner) || unsaid);
         };
-        inner.kept = false;
-        inner.found_unreadable = None;
-        // It's back: the notice that it went no longer holds.
+        // A file is there again: the notice that rlx couldn't put it back no longer holds.
         let back = inner.notice.as_deref() == Some(VANISHED) && set_notice(inner, None);
         tidy(&mut file);
         Ok(self.take_in(inner, file)? || unsaid || back)
+    }
+
+    /// The app, under the exclusive lock, found no file: another program moved or deleted it
+    /// (or this is a first run whose open couldn't take the lock). It writes what it has back at
+    /// once, and says so once if that was anything (an empty store is made quietly). If it can't
+    /// yet, what it has stays, it says that ([`VANISHED`]), and it tries again at the next look
+    /// and the next change. True when the view changed.
+    fn put_back(&self, inner: &mut Inner) -> bool {
+        let saved = write_file(&self.path, &inner.file).is_ok();
+        if saved {
+            inner.seen = signature(&self.path);
+        }
+        let notice = if saved { PUT_BACK } else { VANISHED };
+        inner.file != StoreFile::default() && set_notice(inner, Some(notice.into()))
     }
 
     fn take_in(&self, inner: &mut Inner, mut file: StoreFile) -> Result<bool, &'static str> {
@@ -1038,11 +1060,20 @@ impl Dashboards {
         if let Some(why) = inner.read_only {
             return Err(why.into());
         }
-        let _lock = lock_beside(&self.path, true, self.lock_wait)?;
+        let _lock = lock_beside(&self.path, true, self.lock_wait, self.set_aside)?;
         // Another process's write since this one last looked is taken in (and announced, even
-        // if the op is then refused), so the op applies to the file as it is.
-        if self.reread(inner)? {
+        // if the op is then refused), so the op applies to the file as it is. In the app, a file
+        // that's gone is put back first, whatever the op then does.
+        let notices = inner.notice_changes;
+        let read = self.reread(inner);
+        if read == Ok(true) || inner.notice_changes != notices {
             *announce = Some(view_of(inner));
+        }
+        read?;
+        // The app couldn't put the file back ([`VANISHED`]): the change would go to the same
+        // place, so it waits too, and the person reads why.
+        if self.set_aside && inner.seen.is_none() && inner.file != StoreFile::default() {
+            return Err(VANISHED.into());
         }
         let ops = build(&inner.file)?;
         if actor.is_agent() && ops.iter().any(|op| !AGENT_OPS.contains(&op.name())) {
@@ -1083,11 +1114,6 @@ impl Dashboards {
             .map_err(|e| format!("rlx couldn't save your dashboards: {e}"))?;
         // Still under the lock: no other write can come between the rename and this stat.
         inner.seen = signature(&self.path);
-        inner.kept = false;
-        // Saved again, as the notice that it went said: that notice is done.
-        if inner.notice.as_deref() == Some(VANISHED) {
-            set_notice(inner, None);
-        }
         inner.problems = problems(&file);
         inner.file = file;
         let view = view_of(inner);
@@ -1258,6 +1284,12 @@ fn remove_temps(dir: &Path) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
+}
+
+/// Writes `file` as it is (its rev too): the app making the file, or putting it back.
+fn write_file(path: &Path, file: &StoreFile) -> Result<(), String> {
+    let bytes = encode(file)?;
+    write_atomically(path, &bytes).map_err(|e| format!("rlx couldn't save your dashboards: {e}"))
 }
 
 /// Writes `bytes` to `path` whole or not at all: a temp file in the same dir, synced, then

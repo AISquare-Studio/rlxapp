@@ -428,4 +428,27 @@ describe("a command to copy", () => {
       vi.useRealTimers();
     }
   });
+
+  it("may break a path after each '/', and nowhere else in a word, and copies it exactly", async () => {
+    const command = "claude mcp add --scope user rlx-dashboards -- '/Applications/rlx.app/Contents/MacOS/rlxapp' mcp";
+    const writeText = vi.fn<(text: string) => Promise<void>>(() => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    try {
+      const { container } = render(<CopyCommand command={command} testId="mcp-command" />);
+      const code = container.querySelector("code") as HTMLElement;
+      expect(code.textContent, "a <wbr> adds no text").toBe(command);
+      // A break opportunity after each '/' of the path: the piece before it ends with one.
+      const breaks = [...code.querySelectorAll("wbr")];
+      expect(breaks.map((wbr) => wbr.previousElementSibling?.textContent)).toEqual(["'/", "Applications/", "rlx.app/", "Contents/", "MacOS/"]);
+      // Every piece stays whole (it doesn't wrap inside): the words, and the path's pieces.
+      const pieces = [...code.querySelectorAll(".copy-command__piece")].map((piece) => piece.textContent);
+      expect(pieces).toEqual(["claude", "mcp", "add", "--scope", "user", "rlx-dashboards", "--", "'/", "Applications/", "rlx.app/", "Contents/", "MacOS/", "rlxapp'", "mcp"]);
+      await act(async () => {
+        fireEvent.click(within(container).getByRole("button", { name: "Copy the command" }));
+      });
+      expect(writeText).toHaveBeenCalledWith(command);
+    } finally {
+      Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+    }
+  });
 });

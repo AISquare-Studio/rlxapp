@@ -1,18 +1,22 @@
 //! The agents' tool server as an agent meets it: the built binary started with `mcp`, spoken to
 //! over stdin and stdout (MCP's JSON-RPC lines), on a temp store dir (RLXAPP_DASHBOARDS_DIR, which
 //! the debug build honours), with a fake rlx for the identity lookup. Never the app's data dir,
-//! never a real rlx. The fake rlx is a shell script, so the tests that need a fleet agent run on
+//! never a real rlx. As on a person's machine, the app has run first and made the store's file
+//! (only the app makes it). The fake rlx is a shell script, so the tests that need a fleet agent run on
 //! Unix; the rest run everywhere.
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 use rlxapp_lib::dashboards::store::{
-    AGENT_REFUSED, Actor, Dashboards, Op, PendingAction, StoreFile,
+    AGENT_REFUSED, Actor, Dashboards, NOT_THERE, Op, PUT_BACK, PendingAction, StoreFile,
 };
+use rlxapp_lib::dashboards::{WATCH_EVERY, Watcher};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// The documented tools (docs/architecture.md "Agent tools"), and no others.
 const TOOLS: [&str; 16] = [
@@ -42,7 +46,15 @@ const ACTOR: &str = "agent:prj_one.coder-1";
 struct TempDir(PathBuf);
 
 impl TempDir {
+    /// A temp dir whose store the app has made (an empty store, as at a first run).
     fn new(name: &str) -> Self {
+        let dir = Self::bare(name);
+        drop(app(&dir));
+        dir
+    }
+
+    /// A temp dir with no store: the app has never run there.
+    fn bare(name: &str) -> Self {
         static COUNT: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
             "rlxapp-mcp-{name}-{}-{}",
@@ -50,7 +62,6 @@ impl TempDir {
             COUNT.fetch_add(1, Ordering::Relaxed)
         ));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("store")).expect("temp dir");
         std::fs::create_dir_all(dir.join("bin")).expect("temp dir");
         Self(dir)
     }
@@ -62,6 +73,20 @@ impl TempDir {
     fn file(&self) -> StoreFile {
         let bytes = std::fs::read(self.store().join("dashboards.json")).expect("the store file");
         serde_json::from_slice(&bytes).expect("the store file parses")
+    }
+
+    /// The store dir's entries, sorted.
+    fn entries(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(self.store())
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
     }
 
     /// The rlx calls the fake rlx saw, one per line.
@@ -78,6 +103,15 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// The app's store on `dir`'s store dir, as the app opens it (it makes the file).
+fn app(dir: &TempDir) -> Dashboards {
+    Dashboards::open(
+        dir.store(),
+        Box::new(rlxapp_lib::dashboards::store::unix_ms),
+        None,
+    )
 }
 
 /// A stand-in rlx: logs each call and prints the listings (rlx 0.10.2.1's shapes, trimmed).
@@ -330,16 +364,14 @@ fn writes_need_a_fleet_agent_and_reads_do_not() {
             .map(Vec::len),
         Some(5)
     );
+    let rev = dir.file().rev;
     let (code, text) = client.refused("dashboard_create", json!({ "name": "Ops" }));
     assert_eq!(code, "not_a_fleet_agent");
     assert!(
         text.starts_with("Run this from an rlx fleet agent"),
         "{text}"
     );
-    assert!(
-        !dir.store().join("dashboards.json").exists(),
-        "nothing written"
-    );
+    assert_eq!(dir.file().rev, rev, "nothing written");
     assert!(dir.rlx_calls().is_empty(), "no rlx call without a row id");
 }
 
@@ -1004,11 +1036,161 @@ fn the_server_uses_the_dir_the_app_uses() {
     // The debug build honours RLXAPP_DASHBOARDS_DIR as the app does (dir_override, one function
     // for both); the release resolver is held to Tauri's app_data_dir in the unit tests.
     let dir = TempDir::new("dir");
+    app(&dir)
+        .apply(
+            Op::CreateDashboard {
+                name: "Made in the app".into(),
+            },
+            &Actor::User,
+        )
+        .expect("the app's");
     let mut client = Client::start(&dir, None);
-    client.ok("dashboards_list", json!({}));
-    drop(client);
-    assert!(
-        Path::new(&dir.store().join("dashboards.json.lock")).exists(),
-        "the store's lock, in the temp dir"
+    assert_eq!(
+        client.ok("dashboards_list", json!({}))["dashboards"][0]["name"],
+        "Made in the app"
     );
+}
+
+/// Only the app makes the store's file. Before the app has ever run (no dir, no file), the
+/// server refuses every read and write with one calm sentence and makes nothing: no dir, no file,
+/// no lock, no temp file.
+#[cfg(unix)]
+#[test]
+fn before_the_app_has_run_the_server_refuses_and_makes_nothing() {
+    let dir = TempDir::bare("no-store");
+    fake_rlx(&dir, false);
+    let mut client = Client::start(&dir, Some(ROW));
+    for (name, args) in [
+        ("dashboards_list", json!({})),
+        ("dashboard_get", json!({ "id": "d_x" })),
+        ("dashboard_create", json!({ "name": "Agent made" })),
+    ] {
+        let (code, text) = client.refused(name, args);
+        assert_eq!(
+            (code.as_str(), text.as_str()),
+            ("refused", NOT_THERE),
+            "{name}"
+        );
+    }
+    // What doesn't touch the store still works.
+    client.ok("catalog_search", json!({}));
+    drop(client);
+    assert!(!dir.store().exists(), "no dir: the app makes it");
+}
+
+/// The window shows (`dashboards::window_shown`): the watcher looks again, and reads at once.
+fn show(watcher: &Watcher, app: &Dashboards) {
+    watcher.set_shown(true);
+    app.sync();
+}
+
+/// Waits up to `limit` for the store's file; how long it took.
+fn file_back(dir: &TempDir, limit: Duration) -> Duration {
+    let start = Instant::now();
+    while !dir.store().join("dashboards.json").exists() {
+        assert!(
+            start.elapsed() < limit,
+            "not put back in {limit:?}: {:?}",
+            dir.entries()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    start.elapsed()
+}
+
+/// The file is removed outside rlx while the app runs, with Main and Mine. An agent's tool server
+/// started after that (it never saw the file) tries a create: refused, and nothing is written.
+/// The app puts the file back with what it had, within one look of its watcher while the window
+/// shows, or as soon as the window shows; the agent's retry then works, and the file and the app
+/// end with Main, Mine and the agent's dashboard. Real tool server processes; the app's store and
+/// watcher as the app wires them (`dashboards::install`), at the app's own interval.
+#[cfg(unix)]
+#[test]
+fn a_file_removed_outside_rlx_is_put_back_by_the_app_and_never_made_by_a_tool_server() {
+    let dir = TempDir::bare("put-back");
+    fake_rlx(&dir, false);
+    let shown = Arc::new(Mutex::new((0_usize, Vec::<String>::new())));
+    let s = shown.clone();
+    let app = Arc::new(Dashboards::open(
+        dir.store(),
+        Box::new(rlxapp_lib::dashboards::store::unix_ms),
+        Some(Box::new(move |view: &rlxapp_lib::dashboards::View| {
+            let mut shown = s.lock().expect("shown");
+            shown.0 += 1;
+            shown.1 = view.dashboards.iter().map(|d| d.name.clone()).collect();
+        })),
+    ));
+    let watched = app.clone();
+    let watcher = Watcher::start(WATCH_EVERY, move || {
+        watched.sync();
+    });
+    show(&watcher, &app);
+    for name in ["Main", "Mine"] {
+        app.apply(Op::CreateDashboard { name: name.into() }, &Actor::User)
+            .expect("the person's");
+    }
+    let names = |file: &StoreFile| -> Vec<String> {
+        file.dashboards.iter().map(|d| d.name.clone()).collect()
+    };
+    let mut expected = vec!["Main".to_owned(), "Mine".to_owned()];
+    for (hidden, made) in [(false, "Agent made"), (true, "Made while hidden")] {
+        if hidden {
+            watcher.set_shown(false);
+        }
+        std::fs::remove_file(dir.store().join("dashboards.json")).expect("removed outside rlx");
+        let entries = dir.entries();
+        let mut client = Client::start(&dir, Some(ROW));
+        let (code, text) = client.refused("dashboard_create", json!({ "name": made }));
+        assert_eq!((code.as_str(), text.as_str()), ("refused", NOT_THERE));
+        assert_eq!(dir.entries(), entries, "nothing written");
+        if hidden {
+            // Hidden, the app doesn't look: however long, the agent is refused and nothing is
+            // written.
+            let looks = watcher.looks();
+            std::thread::sleep(WATCH_EVERY * 2);
+            let (_, text) = client.refused("dashboard_create", json!({ "name": made }));
+            assert_eq!(text, NOT_THERE);
+            assert_eq!(dir.entries(), entries, "nothing written while hidden");
+            assert_eq!(watcher.looks(), looks, "no look while hidden");
+            show(&watcher, &app);
+            assert!(
+                dir.store().join("dashboards.json").exists(),
+                "put back as the window shows"
+            );
+        } else {
+            let took = file_back(&dir, WATCH_EVERY * 2);
+            assert!(took <= WATCH_EVERY + Duration::from_millis(500), "{took:?}");
+        }
+        assert_eq!(
+            names(&dir.file()),
+            expected,
+            "put back with what the app had"
+        );
+        assert_eq!(app.view().notice.as_deref(), Some(PUT_BACK));
+        // The agent's retry adds to it.
+        client.ok("dashboard_create", json!({ "name": made }));
+        expected.push(made.to_owned());
+        assert_eq!(names(&dir.file()), expected);
+        app.sync();
+        let in_app: Vec<String> = app
+            .view()
+            .dashboards
+            .iter()
+            .map(|d| d.name.clone())
+            .collect();
+        assert_eq!(in_app, expected);
+        assert_eq!(shown.lock().expect("shown").1, expected, "the app shows it");
+        app.apply(Op::AckNotice, &Actor::User).expect("OK");
+    }
+    let file = dir.file();
+    assert_eq!(
+        names(&file),
+        ["Main", "Mine", "Agent made", "Made while hidden"]
+    );
+    let tmp: Vec<String> = dir
+        .entries()
+        .into_iter()
+        .filter(|n| n.contains(".tmp-"))
+        .collect();
+    assert!(tmp.is_empty(), "{tmp:?}");
 }

@@ -16,11 +16,16 @@ import { NO_FLEET } from "../terminal/types.ts";
 /** How long the copy button says the command was copied. */
 export const COPIED_MS = 2000;
 
+/** A word's pieces, each ending at a '/': a path may break after one, and nowhere else. */
+function wordPieces(word: string): string[] {
+  return word.split(/(?<=\/)/);
+}
+
 /**
- * A command to copy: the text, and one button that copies it. A narrow window wraps it only
- * between its words, never inside one (a word wider than the box scrolls in it). Once copied,
- * the button shows a check for a moment (and says so to a screen reader): nothing is added
- * beside it, so the command's box keeps its width.
+ * A command to copy: the text, and one button that copies it. A narrow window wraps it between
+ * its words, or in a path after a '/' (`<wbr>`, which adds no text), never elsewhere in a word;
+ * what is copied is the command exactly. Once copied, the button shows a check for a moment (and
+ * says so to a screen reader): nothing is added beside it, so the command's box keeps its width.
  */
 export function CopyCommand({ command, testId = "start-command" }: { command: string; testId?: string }) {
   // Each copy counts, so copying again shows the check for its own full moment.
@@ -36,7 +41,12 @@ export function CopyCommand({ command, testId = "start-command" }: { command: st
         {command.split(" ").map((word, i) => (
           <Fragment key={i}>
             {i > 0 ? " " : null}
-            <span className="copy-command__word">{word}</span>
+            {wordPieces(word).map((piece, j) => (
+              <Fragment key={j}>
+                {j > 0 ? <wbr /> : null}
+                <span className="copy-command__piece">{piece}</span>
+              </Fragment>
+            ))}
           </Fragment>
         ))}
       </code>
