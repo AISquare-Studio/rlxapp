@@ -26,6 +26,11 @@ export interface FleetContextValue {
   hostSetting: HostSetting | null;
   /** Asks rlx for fleet.host again. */
   readHost(): Promise<HostSetting | null>;
+  /**
+   * Asks rlx for fleet.host again, unless it was asked (or answered) within the fleet source's
+   * focus staleness (REFRESH.focusStaleMs, 10 s): what the window coming back does.
+   */
+  readHostIfStale(): void;
   setHost(value: string): Promise<HostSetting | null>;
   /** Runs an action through rlx: a toast with what it did (or rlx's hint), then a read. */
   act(action: FleetAction, done: string): Promise<ActionOutcome>;

@@ -112,7 +112,16 @@ with_timeout() {
   local seconds=$1; shift
   "$@" &
   local pid=$!
-  ( sleep "$seconds"; kill "$pid" 2>/dev/null ) &
+  # Which process it is: its parent (this shell, which may be a subshell, $( ) or a call run
+  # with &, where $$ is still the script's, and bash 3.2 has no $BASHPID) and its start time.
+  # A command that ends at once may already be reaped here (bash reaps its jobs as they end):
+  # then `started` is empty, the watchdog sends nothing, and under set -e the caller goes on.
+  local started
+  started=$(ps -o ppid=,lstart= -p "$pid" 2>/dev/null) || true
+  # Killed only while that pid is still that process: once reaped, its pid may be another's. The
+  # watchdog keeps none of the caller's output open: its sleep, left behind when the command ends
+  # first, would hold a $( ) open until the limit.
+  ( sleep "$seconds"; [[ -n "$started" && "$(ps -o ppid=,lstart= -p "$pid" 2>/dev/null)" == "$started" ]] && kill "$pid" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
   local watchdog=$!
   local status=0
   wait "$pid" || status=$?

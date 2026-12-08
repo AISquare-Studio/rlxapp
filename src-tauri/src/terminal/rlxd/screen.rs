@@ -185,6 +185,73 @@ mod tests {
         );
     }
 
+    /// A fresh terminal's modes for `rows` rows, but for `key` (dotted, as `mouse.sgr`), which
+    /// has its other value: every bool rlxd says, one at a time.
+    fn one_hot(rows: u16, key: &str) -> serde_json::Value {
+        let mut fresh = modes([0, rows - 1], false, false);
+        let value = fresh
+            .pointer_mut(&format!("/{}", key.replace('.', "/")))
+            .unwrap_or_else(|| panic!("no {key} in rlxd's modes"));
+        *value = serde_json::Value::Bool(!value.as_bool().unwrap());
+        fresh
+    }
+
+    #[test]
+    fn each_of_rlxd_s_modes_alone_is_its_own_fact_and_sets_only_its_own_mode() {
+        // Each bool rlxd says, set alone (wrap is on in a fresh terminal: alone, it is off): its
+        // facts are what list-panes says of a pane with only that format's flag flipped, and
+        // the seed sets that mode and no other. The modes with no format set nothing.
+        let cases = [
+            ("wrap", Some(("#{wrap_flag}", "\x1b[?7l"))),
+            ("insert", Some(("#{insert_flag}", "\x1b[4h"))),
+            ("origin", Some(("#{origin_flag}", "\x1b[?6h"))),
+            (
+                "cursor_keys_app",
+                Some(("#{keypad_cursor_flag}", "\x1b[?1h")),
+            ),
+            ("keypad_app", Some(("#{keypad_flag}", "\x1b="))),
+            (
+                "mouse.standard",
+                Some(("#{mouse_standard_flag}", "\x1b[?1000h")),
+            ),
+            (
+                "mouse.button",
+                Some(("#{mouse_button_flag}", "\x1b[?1002h")),
+            ),
+            ("mouse.any", Some(("#{mouse_all_flag}", "\x1b[?1003h"))),
+            ("mouse.sgr", Some(("#{mouse_sgr_flag}", "\x1b[?1006h"))),
+            ("mouse.utf8", Some(("#{mouse_utf8_flag}", "\x1b[?1005h"))),
+            ("bracketed_paste", None),
+            ("focus_events", None),
+        ];
+        let codes: Vec<&str> = cases.iter().filter_map(|c| c.1.map(|f| f.1)).collect();
+        let s = screen("a\nb\nc\nd\n", 4, false, true);
+        // A pane in a fresh terminal's state, as list-panes gives it (FACTS_FORMAT's order).
+        let fresh: Vec<&str> = "%3 @2 10 4 4 1 1 0 2 0 0 0 1 0 0 3 0 0 0 0 0"
+            .split(' ')
+            .collect();
+        let format: Vec<&str> = tmux::screen::FACTS_FORMAT.split(' ').collect();
+        for (key, fact) in cases {
+            let alone = with(
+                &s,
+                serde_json::json!({"modes": one_hot(4, key), "main_screen": null}),
+            );
+            let mut row = fresh.clone();
+            if let Some((flag, _)) = fact {
+                let at = format.iter().position(|f| *f == flag).unwrap();
+                row[at] = if row[at] == "1" { "0" } else { "1" };
+            }
+            let mut want = Facts::parse(&row.join(" ")).unwrap();
+            (want.pane_id, want.window_id) = Default::default();
+            assert_eq!(facts(&alone), want, "{key} alone");
+            let out = seed(&alone);
+            for code in &codes {
+                let own = fact.is_some_and(|f| f.1 == *code);
+                assert_eq!(out.contains(code), own, "{key} alone, {code:?}: {out:?}");
+            }
+        }
+    }
+
     #[test]
     fn mouse_any_is_1003_alone() {
         // rlxd's mouse.any is 1003 (every move), tmux's #{mouse_all_flag}: clicks (1000) and

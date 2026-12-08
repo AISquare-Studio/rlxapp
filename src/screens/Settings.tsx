@@ -215,19 +215,19 @@ const HOSTS = [
  * 0.11.0 has no such key: tmux then, unchangeable.
  */
 function FleetHostField() {
-  const { hostSetting, readHost, setHost, host } = useFleet();
+  const { hostSetting, readHost, readHostIfStale, setHost, host } = useFleet();
   const { toast } = useApp();
   const [saving, setSaving] = useState(false);
   useEffect(() => {
     if (hostSetting === null) void readHost();
   }, [hostSetting, readHost]);
-  // Read again whenever the window comes back, so an answer rlx couldn't give (or a change made
-  // in a terminal) doesn't stay for the session.
+  // Read again when the window comes back, so an answer rlx couldn't give (or a change made in a
+  // terminal) doesn't stay for the session: once the last answer is 10 s old, as the fleet's own
+  // focus read (each read is an rlx process).
   useEffect(() => {
-    const again = () => void readHost();
-    window.addEventListener("focus", again);
-    return () => window.removeEventListener("focus", again);
-  }, [readHost]);
+    window.addEventListener("focus", readHostIfStale);
+    return () => window.removeEventListener("focus", readHostIfStale);
+  }, [readHostIfStale]);
   const unsupported = hostSetting?.state === "unsupported";
   const unknown = hostSetting?.state === "unknown" ? hostSetting.detail : null;
   const value = hostSetting?.state === "set" ? hostSetting.value : host.value;

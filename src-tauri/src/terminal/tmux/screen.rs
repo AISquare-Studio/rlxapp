@@ -186,7 +186,10 @@ pub fn seed<S: AsRef<str>>(facts: &Facts, lines: &[S], saved: &[S]) -> String {
         }
         out.push_str("\x1b[0m");
         // `?1049h` saves the cursor where it is, and leaving the alternate screen puts it back.
-        if let Some((x, y)) = facts.saved_cursor {
+        // Its place counts from the screen's top, which is `saved`'s first row only when
+        // `saved` has exactly the screen's rows. After a resize it may have more or fewer: the
+        // cursor then stays at the end of its last row, as when the place isn't known.
+        if let Some((x, y)) = facts.saved_cursor.filter(|_| saved.len() == rows) {
             out.push_str(&format!("\x1b[{};{}H", y + 1, x + 1));
         }
         out.push_str("\x1b[?1049h\x1b[H\x1b[2J");
@@ -334,5 +337,25 @@ mod tests {
         // Known: it is put there first, so leaving the alternate screen puts it back there.
         f.saved_cursor = Some((2, 0));
         assert!(seed(&f, &lines, &saved).contains("m3\x1b[0m\x1b[1;3H\x1b[?1049h"));
+    }
+
+    #[test]
+    fn an_alternate_screen_up_after_a_resize_puts_the_cursor_after_the_main_screen() {
+        // The pane is 3 rows now; the main screen under the alternate one has 4 (it shrank) or
+        // 2 (it grew). Its saved place counts from a top row the view's screen doesn't start
+        // at, so the cursor stays after the main screen's last row, as when it isn't known.
+        let lines: Vec<String> = ["h1", "a1", "a2", "a3"].map(String::from).to_vec();
+        let mut f = facts(true);
+        f.saved_cursor = Some((2, 1));
+        for saved in [vec!["m1", "m2", "m3", "m4"], vec!["m1", "m2"]] {
+            let saved: Vec<String> = saved.into_iter().map(String::from).collect();
+            let last = saved.last().unwrap().clone();
+            let out = seed(&f, &lines, &saved);
+            assert!(
+                out.contains(&format!("{last}\x1b[0m\x1b[?1049h")),
+                "{} main rows: {out:?}",
+                saved.len()
+            );
+        }
     }
 }

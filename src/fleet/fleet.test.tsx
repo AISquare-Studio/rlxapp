@@ -5,7 +5,7 @@
  * (offered only with its host running; rlx's hint shown as written), fleet.host, and no fleet.
  */
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App.tsx";
 import { browserPlatform } from "../platform/index.ts";
 import { fakeServices } from "../test/fakeServices.ts";
@@ -174,6 +174,42 @@ describe("an agent's actions", () => {
     expect(acts).toHaveBeenCalledWith({ kind: "restart", project: APP, label: "reviewer" });
     expect(await acts.mock.results[0]!.value).toMatchObject({ ok: true });
   });
+
+  it("an error's toast (Restart's host_unavailable hint) stays until it is dismissed; any other goes after 4.5 s", async () => {
+    const hint = "tmux isn't installed: install it, or stop the agent and spawn it on rlxd.";
+    const { nav } = await open({ restartHint: hint });
+    await openAgent(nav, "coder-login");
+    const toasts = () => [...document.querySelectorAll(".toast")].map((t) => [t.className, t.textContent]);
+    // The toasts' timers, faked from here on: they run only as the test moves the clock.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Tell…" }));
+      fireEvent.change(within(screen.getByRole("dialog", { name: "Tell coder-login" })).getByRole("textbox"), { target: { value: "go on" } });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      });
+      menu("coder-login actions", "Restart…");
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Restart coder-login" }));
+      });
+      expect(toasts()).toEqual([
+        ["toast toast--success", "Told coder-login"],
+        ["toast toast--error", hint],
+      ]);
+      await act(async () => {
+        vi.advanceTimersByTime(4_500);
+      });
+      expect(toasts()).toEqual([["toast toast--error", hint]]);
+      await act(async () => {
+        vi.advanceTimersByTime(60_000);
+      });
+      expect(toasts()).toEqual([["toast toast--error", hint]]);
+      fireEvent.click(within(screen.getByText(hint).closest(".toast") as HTMLElement).getByRole("button", { name: "Dismiss" }));
+      expect(toasts()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("Spawn", () => {
@@ -273,14 +309,71 @@ describe("New agents start in (fleet.host)", () => {
     expect((within(field).getByLabelText("rlxd") as HTMLInputElement).disabled).toBe(true);
   });
 
-  it("an unknown answer isn't for the session: focusing the window asks rlx again", async () => {
-    const { field, services } = await hostField({ host: { state: "unknown", detail: "rlx config get failed" } });
-    const asked = vi.spyOn(services.fleet, "host").mockResolvedValue({ state: "set", value: "tmux" });
+  /** The window's clock (Date, which AppProvider's `now` reads), faked: it moves only when set, to `ms` after it was faked. */
+  function fakeClock() {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.parse("2026-12-08T10:00:00Z");
+    vi.setSystemTime(start);
+    return (ms: number) => vi.setSystemTime(start + ms);
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function focus() {
     await act(async () => {
       fireEvent.focus(window);
     });
+  }
+
+  it("an unknown answer isn't for the session: focusing the window asks rlx again", async () => {
+    const at = fakeClock();
+    const { field, services } = await hostField({ host: { state: "unknown", detail: "rlx config get failed" } });
+    const asked = vi.spyOn(services.fleet, "host").mockResolvedValue({ state: "set", value: "tmux" });
+    at(10_000);
+    await focus();
     expect(asked).toHaveBeenCalledTimes(1);
     await waitFor(() => expect((within(field).getByLabelText("rlxd") as HTMLInputElement).disabled).toBe(false));
+  });
+
+  it("focus asks rlx again only once its last answer is 10 s old, as the fleet's own focus read", async () => {
+    const at = fakeClock();
+    const { services } = await hostField({ host: { state: "unknown", detail: "rlx config get failed" } });
+    const asked = vi.spyOn(services.fleet, "host");
+    // Switching windows back and forth: rlx answered under 10 s ago, so nothing is asked.
+    for (const ms of [0, 5_000, 9_999]) {
+      at(ms);
+      await focus();
+    }
+    expect(asked).not.toHaveBeenCalled();
+    at(10_000);
+    await focus();
+    expect(asked).toHaveBeenCalledTimes(1);
+    // That answer is the last now: the next focus waits 10 s from it.
+    at(19_999);
+    await focus();
+    expect(asked).toHaveBeenCalledTimes(1);
+    at(20_000);
+    await focus();
+    expect(asked).toHaveBeenCalledTimes(2);
+  });
+
+  it("a set's answer counts as the last answer: focus within 10 s of it asks nothing", async () => {
+    const at = fakeClock();
+    const { field, services } = await hostField({ host: { state: "set", value: "tmux" } });
+    at(60_000);
+    await act(async () => {
+      fireEvent.click(within(field).getByLabelText("rlxd"));
+    });
+    await waitFor(() => expect((within(field).getByLabelText("rlxd") as HTMLInputElement).checked).toBe(true));
+    const asked = vi.spyOn(services.fleet, "host");
+    at(69_999);
+    await focus();
+    expect(asked).not.toHaveBeenCalled();
+    at(70_000);
+    await focus();
+    expect(asked).toHaveBeenCalledTimes(1);
   });
 
   it("a set rlx couldn't do asks rlx again, so the choice isn't stuck", async () => {
