@@ -115,7 +115,8 @@ app_pid=""
 T() { run_test_tool tmux "$TMUX_BIN" -u TMUX -u TMUX_PANE -- -L "$SERVER" -f /dev/null "$@"; }
 
 # The rlxd part's own: an rlxd on a temp home, and a tmux server named asq under a temp
-# TMUX_TMPDIR. Each refuses to run without its temp folder, so neither can reach a real one.
+# TMUX_TMPDIR, where the app looks for it. The script reaches it by its socket's path there.
+# Each refuses to run without its temp folder, so neither can reach a real one.
 rlxd_home=""
 tmux_dir=""
 R() {
@@ -124,7 +125,7 @@ R() {
 }
 T2() {
   [[ "$tmux_dir" == /tmp/rlxapp-tmux.* ]] || die "no private TMUX_TMPDIR"
-  run_test_tool tmux "$TMUX_BIN" -u TMUX -u TMUX_PANE TMUX_TMPDIR="$tmux_dir" -- -L asq -f /dev/null "$@"
+  run_test_tool tmux "$TMUX_BIN" -u TMUX -u TMUX_PANE TMUX_TMPDIR="$tmux_dir" -- -S "$tmux_dir/tmux-$UID/asq" -f /dev/null "$@"
 }
 
 server_pid=""
@@ -327,6 +328,8 @@ rlxd_ptys() { R call pty.list | json data.ptys | node -e 'for (const p of JSON.p
 rlxd_part() {
   rlxd_home=$(mktemp -d /tmp/rlxapp-rlxd.XXXXXX)
   tmux_dir=$(mktemp -d /tmp/rlxapp-tmux.XXXXXX)
+  # Where tmux -L asq looks under that TMUX_TMPDIR; tmux makes it only for -L, not for -S.
+  mkdir -m 700 "$tmux_dir/tmux-$UID"
   local bin="$work/bin" listing="$work/listing.json" drive="$work/drive-rlxd.js" pty pane ptys_before ptys_after
   R serve --detach >/dev/null || die "rlxd serve on its temp home failed"
   rlxd_pid=$(R status --json | json data.pid)

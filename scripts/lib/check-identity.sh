@@ -221,9 +221,9 @@ system_events() {
 # run_test_tool <tmux | rlxd> <binary> [-u NAME | NAME=value]… -- [arguments…]: runs the private
 # tmux server's tmux, or the private rlxd, under `env` with those arguments. The binary must be
 # named tmux or rlxd and lie outside any app bundle, so no app runs through it. And it must reach
-# only a private one: tmux's arguments start with -L rlxapp-test-*, or -L <name> under a
-# TMUX_TMPDIR=/tmp/rlxapp-tmux.* (never the owner's server); rlxd runs with AISQUARE_HOME unset
-# and RLX_HOME=/tmp/rlxapp-rlxd.* (never the owner's rlx home).
+# only a private one: tmux's arguments start with -L rlxapp-test-<name>, or -S with a socket
+# under a /tmp/rlxapp-tmux.* folder (never the owner's server, asq or another); rlxd runs with
+# AISQUARE_HOME unset and RLX_HOME=/tmp/rlxapp-rlxd.* (never the owner's rlx home).
 run_test_tool() {
   local kind=$1 bin=$2
   case "$kind" in tmux | rlxd) ;; *) refuse run_test_tool "'$kind' isn't a test tool (tmux, rlxd)" ;; esac
@@ -235,18 +235,19 @@ run_test_tool() {
   shift "$ENV_TAKEN"
   if [[ "${1-}" != -- ]]; then refuse run_test_tool "'${1-}' isn't an env argument (-u NAME, NAME=value) or --"; fi
   shift
-  local arg tmpdir="" home="" unset_home=0
+  local arg home="" unset_home=0
   for arg in ${ENV_ARGS[@]+"${ENV_ARGS[@]}"}; do
     case "$arg" in
-      TMUX_TMPDIR=*) tmpdir=${arg#*=} ;;
       RLX_HOME=*) home=${arg#*=} ;;
       # env_args takes a bare NAME only after -u.
       AISQUARE_HOME) unset_home=1 ;;
     esac
   done
-  local tmux_dir='^/tmp/rlxapp-tmux\.[A-Za-z0-9]+$' rlxd_home='^/tmp/rlxapp-rlxd\.[A-Za-z0-9]+$'
-  if [[ "$kind" == tmux ]] && ! [[ "${1-}" == -L && ("${2-}" == rlxapp-test-* || "$tmpdir" =~ $tmux_dir) ]]; then
-    refuse run_test_tool "tmux reaches only a private server: -L rlxapp-test-*, or -L <name> under TMUX_TMPDIR=/tmp/rlxapp-tmux.*"
+  # A socket's path: no . or .. among its parts, so it stays in the folder.
+  local name='^rlxapp-test-[A-Za-z0-9_-]+$' socket='^/tmp/rlxapp-tmux\.[A-Za-z0-9]+(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)+$'
+  local rlxd_home='^/tmp/rlxapp-rlxd\.[A-Za-z0-9]+$'
+  if [[ "$kind" == tmux ]] && ! [[ ("${1-}" == -L && "${2-}" =~ $name) || ("${1-}" == -S && "${2-}" =~ $socket) ]]; then
+    refuse run_test_tool "tmux reaches only a private server: -L rlxapp-test-<name>, or -S <socket under /tmp/rlxapp-tmux.*>"
   fi
   if [[ "$kind" == rlxd ]] && ! [[ $unset_home == 1 && "$home" =~ $rlxd_home ]]; then
     refuse run_test_tool "rlxd runs only on a private home: -u AISQUARE_HOME and RLX_HOME=/tmp/rlxapp-rlxd.*"

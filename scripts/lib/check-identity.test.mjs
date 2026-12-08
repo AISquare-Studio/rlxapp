@@ -274,13 +274,13 @@ const FORMS = {
     return a.length >= 1;
   },
   start_check_app: (a) => a.length >= 2 && envWords(a, 2),
-  // A private server or home only: tmux -L "$SERVER", or -L under the run's own TMUX_TMPDIR;
-  // rlxd with AISQUARE_HOME unset and its own RLX_HOME.
+  // A private server or home only: tmux -L "$SERVER", or -S with a socket in the run's own
+  // "$tmux_dir"; rlxd with AISQUARE_HOME unset and its own RLX_HOME.
   run_test_tool: (a) => {
     const end = a.indexOf("--");
     if (!["tmux", "rlxd"].includes(a[0]) || end < 2 || !envWords(a, 2, end)) return false;
     const envs = a.slice(2, end);
-    if (a[0] === "tmux") return a[end + 1] === "-L" && (a[end + 2] === '"$SERVER"' || envs.some((w) => /^"?TMUX_TMPDIR=/.test(w)));
+    if (a[0] === "tmux") return (a[end + 1] === "-L" && a[end + 2] === '"$SERVER"') || (a[end + 1] === "-S" && /^"\$tmux_dir\/[^"]+"$/.test(a[end + 2] ?? ""));
     return envs.join(" ").includes("-u AISQUARE_HOME") && envs.some((w) => /^"?RLX_HOME=/.test(w));
   },
   system_events: (a) => {
@@ -401,7 +401,9 @@ describe("every scripts/mac-*.sh launches, finds, drives and signals the app onl
     ["a click at a point", "mac-native-check.sh", ...add(FRONT, "  system_events 10 'click at {10, 10}' || true")],
     // The owner's tmux server or rlx home.
     ["tmux without -L", "mac-dashboard-idle.sh", '-- -L "$SERVER" -f /dev/null "$@"; }', '-- -f /dev/null "$@"; }'],
-    ["tmux on asq without its own TMUX_TMPDIR", "mac-terminal-check.sh", ' TMUX_TMPDIR="$tmux_dir" -- -L asq', " -- -L asq"],
+    ["tmux on -L asq, even under its own TMUX_TMPDIR", "mac-terminal-check.sh", '-- -S "$tmux_dir/tmux-$UID/asq"', "-- -L asq"],
+    ["tmux on a socket outside the run's folder", "mac-terminal-check.sh", '-- -S "$tmux_dir/tmux-$UID/asq"', '-- -S "/tmp/tmux-$UID/default"'],
+    ["tmux on another named server", "mac-native-check.sh", '-- -L "$SERVER" -f', "-- -L default -f"],
     ["rlxd on the owner's home", "mac-terminal-check.sh", 'run_test_tool rlxd "$rlxd_bin" -u AISQUARE_HOME RLX_HOME="$rlxd_home"', 'run_test_tool rlxd "$rlxd_bin" RLX_HOME="$rlxd_home"'],
   ];
 
@@ -603,9 +605,14 @@ describe.skipIf(process.platform !== "darwin")("check-identity.sh launches, find
       ["run_test_tool", "tmux", tmux, "-u", "TMUX", stock.exe, "--", "ls"],
       // Not a private server, or home: the owner's.
       ["run_test_tool", "tmux", tmux, "--", "-L", "asq", "kill-server"],
+      ["run_test_tool", "tmux", tmux, "TMUX_TMPDIR=/tmp/rlxapp-tmux.Ab12Cd", "--", "-L", "asq", "ls"],
       ["run_test_tool", "tmux", tmux, "--", "kill-server"],
-      ["run_test_tool", "tmux", tmux, "TMUX_TMPDIR=/tmp/x", "--", "-L", "asq", "ls"],
-      ["run_test_tool", "tmux", tmux, "TMUX_TMPDIR=/tmp/rlxapp-tmux.a/../b", "--", "-L", "asq", "ls"],
+      ["run_test_tool", "tmux", tmux, "--", "-L", "default", "ls"],
+      ["run_test_tool", "tmux", tmux, "--", "-L", "rlxapp-test-x/../../asq", "ls"],
+      ["run_test_tool", "tmux", tmux, "--", "-f", "/dev/null", "-L", "rlxapp-test-x", "ls"],
+      ["run_test_tool", "tmux", tmux, "--", "-S", "/tmp/tmux-501/default", "ls"],
+      ["run_test_tool", "tmux", tmux, "--", "-S", "/tmp/rlxapp-tmux.Ab12Cd/../tmux-501/default", "ls"],
+      ["run_test_tool", "tmux", tmux, "--", "-S", "/tmp/rlxapp-tmux.Ab12Cd", "ls"],
       ["run_test_tool", "rlxd", rlxd, "RLX_HOME=/tmp/rlxapp-rlxd.Ab12Cd", "--", "status"],
       ["run_test_tool", "rlxd", rlxd, "-u", "AISQUARE_HOME", `RLX_HOME=${work}/.rlx`, "--", "status"],
       ["run_test_tool", "rlxd", rlxd, "-u", "AISQUARE_HOME", "--", "status"],
@@ -614,13 +621,13 @@ describe.skipIf(process.platform !== "darwin")("check-identity.sh launches, find
     expect(readdirSync(marks)).toEqual([]);
     const result = run(
       `TMUX=x run_test_tool tmux "$1" -u TMUX A=7 -- -L rlxapp-test-x ls
-      run_test_tool tmux "$1" -u TMUX TMUX_TMPDIR=/tmp/rlxapp-tmux.Ab12Cd A=8 -- -L asq ls
+      run_test_tool tmux "$1" -u TMUX A=8 -- -S /tmp/rlxapp-tmux.Ab12Cd/tmux-501/asq ls
       AISQUARE_HOME=y run_test_tool rlxd "$2" -u AISQUARE_HOME RLX_HOME=/tmp/rlxapp-rlxd.Ab12Cd -- status`,
       [tmux, rlxd],
     );
     expect({ status: result.status, out: result.stdout }).toEqual({
       status: 0,
-      out: "tmux -L rlxapp-test-x ls [7] [unset]\ntmux -L asq ls [8] [unset]\nrlxd status [/tmp/rlxapp-rlxd.Ab12Cd] [unset]\n",
+      out: "tmux -L rlxapp-test-x ls [7] [unset]\ntmux -S /tmp/rlxapp-tmux.Ab12Cd/tmux-501/asq ls [8] [unset]\nrlxd status [/tmp/rlxapp-rlxd.Ab12Cd] [unset]\n",
     });
   });
 
