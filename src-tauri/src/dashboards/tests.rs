@@ -2511,6 +2511,112 @@ fn opening_never_waits_for_another_processs_lock_and_leaves_what_it_guards_alone
     assert!(!temp.exists(), "now it is, and it goes");
 }
 
+/// Another process holding the store's lock, until the file is dropped.
+fn hold_lock(dir: &TempDir) -> std::fs::File {
+    let lock = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.0.join(LOCK_NAME))
+        .expect("the lock file");
+    lock.lock().expect("held by another process");
+    lock
+}
+
+fn dashboard_names(store: &Dashboards) -> Vec<String> {
+    store
+        .view()
+        .dashboards
+        .iter()
+        .map(|d| d.name.clone())
+        .collect()
+}
+
+#[test]
+fn the_notice_that_the_file_cant_be_read_goes_when_the_file_does() {
+    let dir = TempDir::new("notice-gone");
+    std::fs::write(dir.file(), b"{ mid-edit").expect("unreadable");
+    let lock = hold_lock(&dir);
+    let app = open(&dir);
+    assert_eq!(app.view().notice.as_deref(), Some(CHANGED_UNREADABLE));
+    drop(lock);
+    // The person moves the bad file away: there's nothing left to set aside, so the notice goes.
+    std::fs::rename(dir.file(), dir.0.join("moved.json")).expect("moved away");
+    assert!(app.sync(), "the view changed");
+    assert_eq!(app.view().notice, None);
+    assert!(app.view().dashboards.is_empty());
+    // It stays gone through a change, and the moved file is left as it was.
+    create(&app, "Main");
+    assert_eq!(app.view().notice, None);
+    assert_eq!(dashboard_names(&open(&dir)), ["Main"]);
+    assert_eq!(read(&dir.0.join("moved.json")), b"{ mid-edit");
+}
+
+#[test]
+fn in_the_app_a_file_that_turned_unreadable_then_vanished_went_outside_rlx() {
+    let dir = TempDir::new("app-unreadable-gone");
+    let app = open(&dir);
+    create(&app, "Mine");
+    // Another program writes a file this rlx can't read: the app still shows what it had.
+    std::fs::write(dir.file(), b"{ hand-edited").expect("unreadable");
+    assert!(!app.sync());
+    assert_eq!(dashboard_names(&app), ["Mine"]);
+    // Then it removes it. The app sets a file aside only when it opens, so this went outside
+    // rlx: what the app had stays, it says so, and the next change saves it again.
+    std::fs::remove_file(dir.file()).expect("removed");
+    assert!(app.sync());
+    assert_eq!(dashboard_names(&app), ["Mine"]);
+    assert_eq!(app.view().notice.as_deref(), Some(VANISHED));
+    create(&app, "Ops");
+    assert_eq!(dashboard_names(&open(&dir)), ["Mine", "Ops"]);
+}
+
+#[test]
+fn in_the_tool_server_a_file_that_read_again_then_vanished_is_kept_not_taken_as_a_set_aside() {
+    let dir = TempDir::new("tools-unreadable-good-gone");
+    create(&open(&dir), "Mine");
+    let good = read(&dir.file());
+    let tools = Dashboards::open_for_tools(dir.0.clone(), Box::new(|| NOW));
+    // Unreadable for a moment (another program mid-edit), then good again.
+    std::fs::write(dir.file(), b"{ mid-edit").expect("unreadable");
+    assert_eq!(tools.read_fresh().expect_err("refused"), CHANGED_UNREADABLE);
+    std::fs::write(dir.file(), &good).expect("good again");
+    tools.read_fresh().expect("it reads");
+    // Then it goes. It read since it was unreadable, so this isn't the app's set-aside: what
+    // the tool server had stays.
+    std::fs::remove_file(dir.file()).expect("removed");
+    assert_eq!(tools.read_fresh(), Ok(true));
+    assert_eq!(dashboard_names(&tools), ["Mine"]);
+    assert_eq!(tools.view().notice.as_deref(), Some(VANISHED));
+}
+
+#[test]
+fn a_write_that_lands_while_an_open_without_the_lock_reads_is_seen_at_the_next_sync() {
+    let dir = TempDir::new("open-race");
+    create(&open(&dir), "Old");
+    // Another process's newer file, renamed over the old one as every write is.
+    let mut newer: Value = serde_json::from_slice(&read(&dir.file())).expect("json");
+    newer["dashboards"][0]["name"] = json!("Newer one");
+    newer["rev"] = json!(2);
+    std::fs::write(
+        dir.0.join("newer.json"),
+        serde_json::to_vec_pretty(&newer).expect("bytes"),
+    )
+    .expect("staged");
+    fn land(path: &Path) {
+        std::fs::rename(path.with_file_name("newer.json"), path).expect("renamed over");
+    }
+    let lock = hold_lock(&dir);
+    // It lands just after open reads the file.
+    AFTER_OPEN_READ.set(Some(land));
+    let app = open(&dir);
+    assert_eq!(dashboard_names(&app), ["Old"], "read before the write");
+    drop(lock);
+    assert!(app.sync(), "the write is a change");
+    assert_eq!(dashboard_names(&app), ["Newer one"]);
+}
+
 // ---- the app's watcher -----------------------------------------------------------------------
 
 #[test]

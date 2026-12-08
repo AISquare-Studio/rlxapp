@@ -433,6 +433,8 @@ describe("Settings › Agents", () => {
     expect(fold?.open).toBe(false);
     expect(fold?.textContent).toContain(why);
     expect(within(section).queryByText("More than one Claude account")).toBeNull();
+    // With nothing to run, nothing says to run it.
+    expect(section.textContent).not.toContain("Run this once in a terminal");
   });
 
   it("on a writable external drive, the app says it stays, and the command shows", async () => {

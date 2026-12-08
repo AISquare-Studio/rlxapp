@@ -191,13 +191,13 @@ function AgentsSection() {
       <h2 id="agents-title">Agents</h2>
       <div className="field" data-testid="agents-dashboards">
         <span>Let your fleet agents use dashboards</span>
-        <p className="muted">Run this once in a terminal. Agents started after it can make and arrange dashboards; a delete always waits for you to confirm.</p>
         {!where?.exe ? (
           <p className="muted">Asking the app where it is…</p>
         ) : where.temporary ? (
           <TemporaryAdvice os={where.os} />
         ) : (
           <>
+            <p className="muted">Run this once in a terminal. Agents started after it can make and arrange dashboards; a delete always waits for you to confirm.</p>
             <CopyCommand command={registerCommand(where.exe, where.os)} testId="mcp-command" />
             <details className="fold">
               <summary>More than one Claude account</summary>

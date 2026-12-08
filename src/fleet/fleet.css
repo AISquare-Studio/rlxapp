@@ -347,9 +347,14 @@
 
 .copy-command code {
   min-width: 0;
-  overflow-wrap: anywhere;
+  overflow-x: auto;
   user-select: all;
   -webkit-user-select: all;
+}
+
+/* A command wraps only between its words: a word stays whole, and one wider than the box scrolls. */
+.copy-command__word {
+  white-space: nowrap;
 }
 
 code {

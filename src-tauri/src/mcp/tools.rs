@@ -454,6 +454,19 @@ struct Validate {
     spec: Value,
 }
 
+/// A place on a dashboard, as the schema says: 0 (first) or more. Past the end is last.
+fn place(key: &str, at: i64) -> Result<(), Refusal> {
+    if at < 0 {
+        return Err(Refusal::new(
+            "invalid_input",
+            format!(
+                "That tool's input isn't valid: {key} is a place on the dashboard, 0 (first) or more."
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn input<T: serde::de::DeserializeOwned>(args: &Map<String, Value>) -> Result<T, Refusal> {
     serde_json::from_value(Value::Object(args.clone())).map_err(|e| {
         Refusal::new(
@@ -533,6 +546,9 @@ impl Tools {
             "widget_create" => self.widget_create(args),
             "widget_update" => self.widget_update(args),
             "widget_place" => input::<Place>(args).and_then(|i| {
+                if let Some(order) = i.order {
+                    place("order", order)?;
+                }
                 let at = json!({ "widget_id": i.widget_id, "dashboard_id": i.dashboard_id });
                 self.write(None, |_| {
                     let mut ops = vec![Op::PlaceWidget {
@@ -552,6 +568,7 @@ impl Tools {
                 .map(|(_, rev)| with_rev(at, rev))
             }),
             "widget_move" => input::<Move>(args).and_then(|i| {
+                place("to", i.to)?;
                 let at = json!({ "widget_id": i.widget_id, "dashboard_id": i.dashboard_id });
                 self.write(None, |_| {
                     Ok(vec![Op::MoveWidget {

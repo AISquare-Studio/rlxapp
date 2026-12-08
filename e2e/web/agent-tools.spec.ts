@@ -48,6 +48,30 @@ function seed() {
   };
 }
 
+/** Where each line of an element's text starts, as laid out: offsets into its text. */
+function lineStarts(element: Element): { text: string; starts: number[] } {
+  const starts: number[] = [];
+  let offset = 0;
+  let top = -Infinity;
+  const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const length = node.textContent?.length ?? 0;
+    for (let i = 0; i < length; i++) {
+      const range = document.createRange();
+      range.setStart(node, i);
+      range.setEnd(node, i + 1);
+      // A space where the line breaks hangs at the end of the line before, or takes no room.
+      const rect = range.getClientRects()[0];
+      if (rect && rect.width > 0 && rect.top > top + 1) {
+        starts.push(offset + i);
+        top = rect.top;
+      }
+    }
+    offset += length;
+  }
+  return { text: element.textContent ?? "", starts };
+}
+
 for (const theme of ["dark", "light"] as const) {
   for (const width of [960, 480] as const) {
     test(`a pushed widget and Settings › Agents in ${theme} at ${width} px`, async ({ page }) => {
@@ -81,6 +105,10 @@ for (const theme of ["dark", "light"] as const) {
       const agents = page.getByRole("region", { name: "Agents" });
       await agents.scrollIntoViewIfNeeded();
       await expect(agents.getByTestId("mcp-command")).toHaveText(/^claude mcp add --scope user rlx-dashboards -- '.+' mcp$/);
+      // A narrow window wraps it only between words: every line after the first starts a word.
+      const { text, starts } = await agents.getByTestId("mcp-command").evaluate(lineStarts);
+      if (width === 480) expect(starts.length, "it wraps at 480 px").toBeGreaterThan(1);
+      for (const at of starts.slice(1)) expect(text[at - 1], `a line starts inside a word: …${text.slice(at - 6, at)}|${text.slice(at, at + 6)}…`).toBe(" ");
       await expect(agents.getByRole("button", { name: "Copy the command" })).toBeVisible();
       await noOverflow(page, width, "Settings › Agents");
       await shot("87-settings-agents");

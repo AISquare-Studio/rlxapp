@@ -23,7 +23,8 @@ use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
+use tokio::sync::oneshot;
 use tools::{Refusal, TOOLS, Tools};
 
 /// The server's name, as `claude mcp add` registers it and the agent sees it.
@@ -38,17 +39,40 @@ pub fn store_dir() -> Option<PathBuf> {
     dashboards::dir_override().or_else(dashboards::data_dir)
 }
 
-/// The server: the tools, run off the protocol's thread (a write waits on the store's lock).
+/// One tool call for the worker: the tool, its input, and where its answer goes (`None`: no
+/// tool by that name).
+struct Call {
+    name: String,
+    args: Map<String, Value>,
+    answer: oneshot::Sender<Option<Result<Value, Refusal>>>,
+}
+
+/// The server. The tools run off the protocol's thread (a write waits on the store's lock), on
+/// one worker that takes the calls in the order they arrive, so calls an agent sends without
+/// waiting for each answer apply in the order it sent them.
 #[derive(Clone)]
 pub struct Server {
-    tools: Arc<Tools>,
+    calls: mpsc::Sender<Call>,
 }
 
 impl Server {
     pub fn new(tools: Tools) -> Self {
-        Self {
-            tools: Arc::new(tools),
-        }
+        let (calls, queue) = mpsc::channel::<Call>();
+        // It ends with the server (when every sender is gone). A call that panics answers nothing
+        // (the agent gets an internal error), and the worker goes on to the next.
+        let _ = std::thread::Builder::new()
+            .name("rlx-mcp-tools".into())
+            .spawn(move || {
+                for call in queue {
+                    let answered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        tools.call(&call.name, &call.args)
+                    }));
+                    if let Ok(answer) = answered {
+                        let _ = call.answer.send(answer);
+                    }
+                }
+            });
+        Self { calls }
     }
 }
 
@@ -109,12 +133,18 @@ impl ServerHandler for Server {
         request: CallToolRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let tools = self.tools.clone();
-        let name = request.name.to_string();
-        let args = request.arguments.unwrap_or_default();
-        let answer = tokio::task::spawn_blocking(move || tools.call(&name, &args))
-            .await
-            .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        // Queued before anything here waits: rmcp starts one task per request in the order the
+        // requests arrive, and this one-thread runtime first runs them in that order, so the
+        // worker takes the calls in arrival order.
+        let (answer, answered) = oneshot::channel();
+        let call = Call {
+            name: request.name.to_string(),
+            args: request.arguments.unwrap_or_default(),
+            answer,
+        };
+        let stopped = || ErrorData::internal_error("The dashboard tools stopped.", None);
+        self.calls.send(call).map_err(|_| stopped())?;
+        let answer = answered.await.map_err(|_| stopped())?;
         match answer {
             Some(answer) => Ok(result(answer).into()),
             None => Err(ErrorData::invalid_params(

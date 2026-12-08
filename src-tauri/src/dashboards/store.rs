@@ -624,8 +624,10 @@ struct Inner {
     /// The file went away after this process saw it ([`VANISHED`]): what it had is kept, not
     /// taken as empty, until a file is read or written again.
     kept: bool,
-    /// The file was last found unreadable ([`CHANGED_UNREADABLE`]). If it then goes away, that is
-    /// the app setting it aside and starting fresh: what this process had from before is stale.
+    /// The tool server last found the file unreadable ([`CHANGED_UNREADABLE`]). If it then goes
+    /// away, that is the app setting it aside and starting fresh: what the tool server had from
+    /// before is stale. Never set in the app, which sets a file aside only when it opens: there a
+    /// file that goes is always moved or deleted outside rlx.
     found_unreadable: bool,
 }
 
@@ -645,6 +647,9 @@ enum OnUnreadable {
 /// agent's tool server has its own on the same file.
 pub struct Dashboards {
     path: PathBuf,
+    /// The app's store, which sets a file it can't read aside when it opens (and only then); the
+    /// tool server's never does.
+    set_aside: bool,
     /// How long a write waits for the lock ([`LOCK_WAIT`]).
     lock_wait: Duration,
     now: Clock,
@@ -680,6 +685,14 @@ fn signature(path: &Path) -> Option<Signature> {
         #[cfg(unix)]
         inode: std::os::unix::fs::MetadataExt::ino(&meta),
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The tests' way in between open's read and its stat, where another process's write can
+    /// land.
+    pub(super) static AFTER_OPEN_READ: std::cell::Cell<Option<fn(&Path)>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// The advisory lock on [`LOCK_NAME`], held until dropped (closing the file releases it).
@@ -786,17 +799,23 @@ impl Dashboards {
             (true, true) => OnUnreadable::Say,
             (true, false) => OnUnreadable::SetAside,
         };
+        // Without the lock, another process can rename its write over the file between the read
+        // and a stat: the stat comes first then, so that write reads as a change at the next sync
+        // rather than as what this process already has. (With the lock it comes after: the app
+        // may have set the file aside.)
+        let seen_first = lock.is_err().then(|| signature(&path));
         let (mut file, notice, read_only) = load(&path, now(), on_unreadable);
-        // Left unreadable (only ever with an empty start, so a normal open reads the file once).
-        let found_unreadable = on_unreadable != OnUnreadable::SetAside
-            && file == StoreFile::default()
-            && matches!(read_file(&path), Err(CHANGED_UNREADABLE));
-        let seen = signature(&path);
+        #[cfg(test)]
+        if let Some(write) = AFTER_OPEN_READ.take() {
+            write(&path);
+        }
+        let seen = seen_first.unwrap_or_else(|| signature(&path));
         drop(lock);
         tidy(&mut file);
         let problems = problems(&file);
         Self {
             path,
+            set_aside,
             lock_wait: LOCK_WAIT,
             now,
             on_change,
@@ -808,7 +827,7 @@ impl Dashboards {
                 read_only,
                 seen,
                 kept: false,
-                found_unreadable,
+                found_unreadable: false,
             }),
         }
     }
@@ -878,31 +897,33 @@ impl Dashboards {
         let had_file = inner.seen.is_some() || inner.kept;
         inner.seen = signature(&self.path);
         let read = read_file(&self.path);
-        if matches!(read, Err(CHANGED_UNREADABLE)) {
+        if !self.set_aside && matches!(read, Err(CHANGED_UNREADABLE)) {
             inner.found_unreadable = true;
         }
-        let Some(mut file) = read? else {
+        let read = read?;
+        // It reads again, or it's gone: either way the notice that it couldn't be read goes.
+        let unsaid = inner.notice.as_deref() == Some(CHANGED_UNREADABLE) && {
+            inner.notice = None;
+            true
+        };
+        let Some(mut file) = read else {
             // Gone since this process saw it: never taken as an empty store. What it had stays
-            // (said once), and the next write saves it again. Gone after it was found unreadable,
-            // it is the app's set-aside: the fresh store is taken in, never the stale copy.
+            // (said once), and the next write saves it again. Gone after the tool server found it
+            // unreadable, it is the app's set-aside: the fresh store is taken in, never the stale
+            // copy.
             let set_aside = std::mem::take(&mut inner.found_unreadable);
             if had_file && !set_aside && inner.file != StoreFile::default() {
                 if inner.kept {
-                    return Ok(false);
+                    return Ok(unsaid);
                 }
                 inner.kept = true;
                 inner.notice = Some(VANISHED.into());
                 return Ok(true);
             }
-            return self.take_in(inner, StoreFile::default());
+            return Ok(self.take_in(inner, StoreFile::default())? || unsaid);
         };
         inner.kept = false;
         inner.found_unreadable = false;
-        // It reads again: the notice that it couldn't goes.
-        let unsaid = inner.notice.as_deref() == Some(CHANGED_UNREADABLE) && {
-            inner.notice = None;
-            true
-        };
         tidy(&mut file);
         Ok(self.take_in(inner, file)? || unsaid)
     }
