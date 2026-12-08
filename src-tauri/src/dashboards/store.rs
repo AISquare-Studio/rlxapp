@@ -1118,7 +1118,7 @@ fn run(file: &mut StoreFile, op: Op, actor: &Actor, now: &str) -> Result<Outcome
                     error_line(&errors)
                 ));
             }
-            *current = (!state.is_null()).then_some(state);
+            *current = (!state.is_null()).then(|| catalog::normalized(state));
             Ok(Outcome::Write(None))
         }
         Op::DiscardWidget { id } => {

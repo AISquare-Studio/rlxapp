@@ -1923,18 +1923,29 @@ fn a_config_edit_keeps_a_running_timer_an_alarms_switch_and_a_pomodoros_count() 
         state_of(&store, &pomodoro),
         Some(json!({ "phase": "focus", "endsAt": null, "remainingSec": 2400, "done": 3 }))
     );
-    // A count written 4.0 (by hand) is the same count.
+    // A state written with 4.0 is kept as 4, as a config is (JS has one number type).
     ok(
         &store,
-        json!({ "op": "set_widget_state", "id": pomodoro, "state": { "phase": "break", "endsAt": null, "remainingSec": 100, "done": 4.0 } }),
+        json!({ "op": "set_widget_state", "id": pomodoro, "state": { "phase": "break", "endsAt": null, "remainingSec": 100.0, "done": 4.0 } }),
     );
+    assert_eq!(
+        state_of(&store, &pomodoro),
+        Some(json!({ "phase": "break", "endsAt": null, "remainingSec": 100, "done": 4 }))
+    );
+    // A count edited to 3.0 by hand in the file is the same count on a config edit, as in the TS
+    // store.
+    drop(store);
+    let text = String::from_utf8(read(&dir.file())).expect("utf-8");
+    assert_eq!(text.matches("\"done\": 4").count(), 1);
+    std::fs::write(dir.file(), text.replace("\"done\": 4", "\"done\": 3.0")).expect("edit");
+    let store = open(&dir);
     ok(
         &store,
         json!({ "op": "update_widget", "id": pomodoro, "config": { "workMinutes": 30, "breakMinutes": 5 } }),
     );
     assert_eq!(
         state_of(&store, &pomodoro),
-        Some(json!({ "phase": "focus", "endsAt": null, "remainingSec": 1800, "done": 4 }))
+        Some(json!({ "phase": "focus", "endsAt": null, "remainingSec": 1800, "done": 3 }))
     );
 }
 

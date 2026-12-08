@@ -307,8 +307,9 @@ pub fn check_schema(value: &Value, schema: &Value, path: &str) -> Vec<SpecError>
     errors
 }
 
-/// Integer-valued numbers as integers, all the way down: 10.0 is kept as 10.
-fn normalized(value: Value) -> Value {
+/// Integer-valued numbers as integers, all the way down: 10.0 is kept as 10. A config is kept
+/// so, and a state written by set_widget_state too (JS has one number type: 3.0 is 3 there).
+pub(crate) fn normalized(value: Value) -> Value {
     match value {
         Value::Number(n) => match n.as_f64() {
             Some(f)
