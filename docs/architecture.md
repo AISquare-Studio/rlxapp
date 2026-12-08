@@ -547,15 +547,15 @@ Spawn, Restart and Resume start a process, so both the UI and the core refuse th
 
 **Settings › Appearance** has the terminal's font family and size (9 to 20 px, 13 by default). The size is a view's largest: a view still shrinks its font, down to 7 px, to fit the pane (§19). Both apply live to every open view.
 
-**Measured** (2026-12-07, Apple M4 Pro, macOS 27.2.1). scripts/mac-fleet-idle.sh runs the release test build on a private tmux server with ten stand-in agents. The app is on the Fleet screen with no terminal view open. Each state is sampled for 120 s. CPU is a % of one core, summed over the app, its WebKit processes, the watcher's tmux client and the tmux server. Memory is the phys_footprint of the app, WebKit and the client.
+**Measured** (2026-12-07, Apple M4 Pro, macOS 27.2.1, rebased onto PR 31). scripts/mac-fleet-idle.sh runs the release test build on a private tmux server with ten stand-in agents. The app is on the Fleet screen with no terminal view open. Each state is sampled for 120 s. CPU is a % of one core, summed over the app, its WebKit processes, the watcher's tmux client and the tmux server. Memory is the phys_footprint of the app, WebKit and the client.
 
 | State | CPU % | Memory MB | Reads in 120 s | Watcher |
 |---|---|---|---|---|
-| Focused | 0.33 | 87.3 | 4 (every 30 s) | attached |
-| Background (shown, another app active) | 0.18 | 93.2 | 2 (every 60 s) | attached |
-| Hidden (⌘H) | 0.24 | 93.8 | 0 | detached |
+| Focused | 0.42 | 88.1 | 4 (every 30 s) | attached |
+| Background (shown, another app active) | 0.33 | 94.0 | 2 (every 60 s) | attached |
+| Hidden (⌘H) | 0.19 | 84.5 | 0 | detached |
 
-All three are within the targets: ≤1% visible and ≤0.3% hidden. Hidden shows no gain over background because what is left is WebKit's and the app's floor, not the fleet's. The run also caught a second read when the window showed again; that is fixed, and source.test.ts covers it with a slow fake rlx.
+All three are within the targets: ≤1% visible and ≤0.3% hidden. What is left while hidden is the app's floor (0.19% for the app process, 0.00% for WebKit, the watcher and the tmux server). An earlier run (0.33 / 0.18 / 0.24) caught a second read when the window showed again; that is fixed, and source.test.ts covers it with a slow fake rlx. The spread between the two runs is noise in WebKit and the app: both made only the reads in the table.
 
 With the real fleet, rlx's CPU comes on top of the app's, about 0.34 s per `fleet ls`:
 - *Quiet fleet* (no pane printed since its last read): no rlx call, except that each live project is read once every 5 min. That is about 0.11% of a core per live project while the window shows.

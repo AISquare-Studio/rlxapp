@@ -303,9 +303,11 @@ rlxd_sample() {
     "$(mb "$(footprint_of "$tmux_server")")" "$(mb "$(footprint_of "$rlxd_pid")")" "$(R status --json | json data.clients.tui)" >>"$rlxd_table"
   say "rlxd part, $view: $(tail -1 "$rlxd_table")"
 }
-asq_clients() { # whether the private asq server has $1 clients within 5 s (a closed view's detaches)
+# Whether the private asq server has $1 view clients within 5 s (a closed view's detaches). A view
+# attaches with pause-after; the fleet shell's watcher, also a client there, doesn't.
+asq_clients() {
   for _ in $(seq 1 20); do
-    [[ "$(T2 list-clients -F '#{client_pid}' | wc -l | tr -d ' ')" == "$1" ]] && return 0
+    [[ "$(T2 list-clients -F '#{client_flags}' | grep -c 'pause-after=' || true)" == "$1" ]] && return 0
     sleep 0.25
   done
   return 1
