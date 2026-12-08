@@ -6,7 +6,8 @@ import { dashboardList, noOverflow, openShell, toTree, tree, watchErrors } from 
 // the app's Rust store): make, rename, clone both ways and delete one; add each built-in from the
 // catalog with its settings; search it; reorder tiles by keyboard and by drag and resize them;
 // Newly created with Add to… and Discard; an agent's request to delete, done only by Delete.
-// Nothing overflows on any dashboards screen at 960 and 480 px, dark and light. With GALLERY=1
+// Nothing overflows on any dashboards screen at 960 and 480 px, dark and light, and a ringing
+// alarm's notice covers none of a request's buttons. With GALLERY=1
 // it also writes the PR's shots to docs/gallery/.
 
 const gallery = !!process.env.GALLERY;
@@ -255,6 +256,10 @@ test("Newly created: Add to… places an agent's new widget, Discard asks first,
   const fresh = page.getByRole("list", { name: "Newly created widgets" });
   await expect(fresh.getByTestId("unplaced-widget")).toHaveCount(1);
   await expect(fresh).toContainText("Open pull requests");
+  // Its details show on hover, on the title's line: the title sits level with Add to….
+  const title = await fresh.getByText("Open pull requests", { exact: true }).boundingBox();
+  const addTo = await fresh.getByRole("button", { name: "Add Open pull requests to" }).boundingBox();
+  expect(title && addTo && Math.abs(title.y + title.height / 2 - (addTo.y + addTo.height / 2))).toBeLessThan(3);
   // The older one is behind the fold.
   await expect(page.getByRole("list", { name: "Unplaced widgets" })).toBeHidden();
   await page.getByText("Unplaced (1)").click();
@@ -307,3 +312,40 @@ test("a running timer and stopwatch keep going across a dashboard switch and a r
   expect(seconds((await page.getByTestId("stopwatch-display").textContent()) ?? "")).toBeGreaterThanOrEqual(2);
   expect(seconds((await page.getByTestId("timer-display").textContent()) ?? "")).toBeLessThanOrEqual(25 * 60 - 2);
 });
+
+type Box = { x: number; y: number; width: number; height: number } | null;
+const overlap = (a: Box, b: Box) => !!a && !!b && a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+
+for (const [width, height] of [
+  [960, 640],
+  [480, 640],
+] as const) {
+  test(`a ringing alarm's notice covers none of a request's buttons, at ${width}x${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const errors = watchErrors(page);
+    // 08:59:50 here; Ops shows an alarm at 09:00, under an agent's request to delete Ops.
+    await page.clock.install({ time: new Date(2026, 11, 8, 8, 59, 50) });
+    const store = seed();
+    const at = iso(Date.now() - 3 * 24 * HOUR);
+    const alarm = { id: "w_tea2345abcd", kind: "builtin", type: "alarm", config: { time: "09:00", label: "Tea", days: [], sound: false }, state: { on: true, lastFiredAt: null }, created_at: at, created_by: "user" };
+    const [main, ops] = store.dashboards;
+    await openShell(page, {
+      dashboards: { ...store, widgets: [...store.widgets, alarm], dashboards: [main, { ...ops, placements: [{ widget_id: alarm.id, order: 0, size: "s" }] }] },
+    });
+    await go(page, "Ops", width < 720);
+    const request = page.getByRole("list", { name: "Waiting for you" }).getByRole("listitem");
+    await expect(request).toContainText("tidy-up asks to delete Ops");
+    await page.clock.fastForward("00:20");
+    const notice = page.getByRole("alert", { name: "Notification: Tea" });
+    await expect(notice).toBeVisible();
+    for (const name of ["Keep", "Delete"]) {
+      const button = request.getByRole("button", { name });
+      await expect(button).toBeVisible();
+      expect(overlap(await notice.boundingBox(), await button.boundingBox()), `the notice covers ${name}`).toBe(false);
+    }
+    await notice.getByRole("button", { name: "Dismiss" }).click();
+    await expect(notice).toHaveCount(0);
+    await noOverflow(page, width, "a dashboard with a notice");
+    expect(errors).toEqual([]);
+  });
+}

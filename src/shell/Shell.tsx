@@ -80,10 +80,11 @@ export function Shell({ children, fill = false }: { children: ReactNode; fill?: 
           </>
         )}
         <main className={`main${fill ? " main--fill" : ""}`} id="main" aria-label={screenTitle(screen)} data-pane="centre">
+          {fill ? null : <Notices inline />}
           {children}
         </main>
       </div>
-      <Notices />
+      {fill ? <Notices /> : null}
       <Toasts />
       {state.aboutOpen ? <AboutDialog /> : null}
     </div>
@@ -125,8 +126,12 @@ function TitleBar() {
   );
 }
 
-/** Mock system notifications, as a loud widget or a timer fires them. */
-function Notices() {
+/**
+ * Mock system notifications, as a loud widget or a timer fires them. On a page that scrolls they
+ * take room at its top (and stay in view as it scrolls), so one that stays until dismissed (an
+ * alarm) never covers the page's own buttons; over a terminal, which fills its pane, they float.
+ */
+function Notices({ inline = false }: { inline?: boolean }) {
   const { state, core, navigate } = useApp();
   // Open goes to the dashboard that shows the widget (the first one, if none does any more).
   const open = (widgetId?: string) => {
@@ -135,7 +140,7 @@ function Notices() {
   };
   if (!state.notices.length) return null;
   return (
-    <div className="notices" aria-live="assertive">
+    <div className={inline ? "notices notices--inline" : "notices"} aria-live="assertive">
       {state.notices.map((n) => (
         <div key={n.id} className="notice" role="alert" aria-label={`Notification: ${n.title}`}>
           <div className="notice__app">

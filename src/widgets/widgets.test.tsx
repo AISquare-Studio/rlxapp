@@ -299,6 +299,8 @@ describe("the alarm", () => {
     await advance(60_000);
     const alert = screen.getByRole("alert", { name: "Notification: Stand-up" });
     expect(alert.textContent).toContain("It's 09:00.");
+    // On a dashboard it takes room at the page's top, so it covers none of the page's buttons.
+    expect(screen.getByRole("main").contains(alert)).toBe(true);
     expect(chime).toHaveBeenCalledTimes(1);
     // An hour on, it still shows, and it hasn't rung again.
     await later(60 * 60_000);
