@@ -836,9 +836,9 @@ impl Dashboards {
             (true, false) => OnUnreadable::SetAside,
         };
         // While another process holds the lock, it can rename its write over the file between
-        // the read and a stat: the stat comes first then, so that write reads as a change at the next sync
-        // rather than as what this process already has. (With the lock it comes after: the app
-        // may have set the file aside.)
+        // the read and a stat: the stat comes first then, so that write reads as a change at the
+        // next sync rather than as what this process already has. (With the lock it comes after:
+        // the app may have set the file aside.)
         let seen_first = busy.then(|| signature(&path));
         let (mut file, notice, read_only) = load(&path, now(), on_unreadable);
         #[cfg(test)]

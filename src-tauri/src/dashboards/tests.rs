@@ -2614,16 +2614,24 @@ fn in_the_app_a_file_that_turned_unreadable_then_vanished_went_outside_rlx() {
 #[test]
 fn in_the_tool_server_a_file_that_read_again_then_vanished_is_kept_not_taken_as_a_set_aside() {
     let dir = TempDir::new("tools-unreadable-good-gone");
-    create(&open(&dir), "Mine");
-    let good = read(&dir.file());
+    create(&open(&dir), "Old");
     let tools = Dashboards::open_for_tools(dir.0.clone(), Box::new(|| NOW));
-    // Unreadable for a moment (another program mid-edit), then good again.
-    std::fs::write(dir.file(), b"{ mid-edit").expect("unreadable");
+    // A newer rlx writes a file this one can't read: the tool server refuses.
+    std::fs::write(dir.file(), b"{ a newer rlx's file").expect("unreadable");
     assert_eq!(tools.read_fresh().expect_err("refused"), CHANGED_UNREADABLE);
-    std::fs::write(dir.file(), &good).expect("good again");
+    // The app restarts, sets it aside (`.bad-<ms>`, at or after that read) and starts fresh;
+    // the person makes "Mine", and the tool server reads it.
+    let app = open(&dir);
+    assert!(
+        dir.0.join(format!("{FILE_NAME}.bad-{NOW}")).exists(),
+        "set aside"
+    );
+    create(&app, "Mine");
     tools.read_fresh().expect("it reads");
-    // Then it goes. It read since it was unreadable, so this isn't the app's set-aside: what
-    // the tool server had stays (saying so is the app's), and its next write saves it again.
+    assert_eq!(dashboard_names(&tools), ["Mine"]);
+    // Then it goes. The tool server read since it was unreadable, so the set-aside beside the
+    // store is no sign of this one: it went outside rlx. What the tool server had stays (saying
+    // so is the app's), and its next write saves it again.
     std::fs::remove_file(dir.file()).expect("removed");
     tools.read_fresh().expect("a read");
     assert_eq!(dashboard_names(&tools), ["Mine"]);
@@ -2635,6 +2643,8 @@ fn in_the_tool_server_a_file_that_read_again_then_vanished_is_kept_not_taken_as_
     )
     .expect("a write");
     assert_eq!(dashboard_names(&open(&dir)), ["Mine", "Agent made"]);
+    assert!(app.sync());
+    assert_eq!(dashboard_names(&app), ["Mine", "Agent made"]);
 }
 
 #[test]
