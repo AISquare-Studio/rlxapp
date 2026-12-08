@@ -221,8 +221,9 @@ impl Terminals {
         })
     }
 
-    /// Over what `reach` reaches, in `env` (tests: a stand-in tmux and rlx on its PATH).
-    #[cfg(test)]
+    /// Over what `reach` reaches, in `env` (the rlx tests, which are Unix's: a stand-in tmux and
+    /// rlx on its PATH).
+    #[cfg(all(test, unix))]
     pub(crate) fn reaching(reach: Reach, env: env::ToolEnv) -> Self {
         let terminals = Self::default();
         let _ = terminals.ready.set(Ready::of(reach, |_| env));
