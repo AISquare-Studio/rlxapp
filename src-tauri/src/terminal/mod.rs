@@ -8,8 +8,8 @@
 //! every server, rlxd and PTY as it was; an agent's window (or PTY) is sized only when the
 //! user asks; a view opens only what the last agent list showed.
 //!
-//! The rlx home is resolved once ([`home`]): every rlx call carries it as `RLX_HOME`, and
-//! rlxd is reached at the same home.
+//! The rlx home has one resolver ([`home::of`]): rlxd is reached at its answer, and every rlx
+//! call carries it as `RLX_HOME` ([`fleet::run`], the one runner rlx calls go through).
 
 pub mod allowlist;
 pub mod backend;
@@ -24,10 +24,11 @@ pub mod tmux;
 use backend::{
     Host, Input, Sink, Socket, Status, Target, TerminalBackend, TerminalError, ViewEvent, ViewId,
 };
-use fleet::{Agent, Ptys, Rlx};
+use fleet::{Agent, Ptys};
 use rlxd::RlxdBackend;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, Runtime};
@@ -63,8 +64,8 @@ fn private_server(var: Option<OsString>) -> Result<Option<Socket>, String> {
 struct Ready {
     tmux: TmuxBackend,
     rlxd: RlxdBackend,
-    /// rlx, with the resolved home: asked who the agents are when the server is its fleet.
-    rlx: Option<Rlx>,
+    /// rlx: asked who the agents are when the server is its fleet.
+    rlx: Option<PathBuf>,
     /// The server is rlx's fleet, so rlx is asked who its panes are.
     fleet: bool,
     /// Why nothing may be shown ([`SOCKET_VAR`] set to something that isn't a socket).
@@ -105,12 +106,9 @@ impl Terminals {
                         Socket::parse(tmux::FLEET_SOCKET).expect("the fleet socket name is valid")
                     });
                     let env = env::ToolEnv::resolve();
-                    // The one home: rlx is told it, and rlxd is reached at it.
-                    let home = home::resolve(&env, std::env::home_dir().as_deref());
-                    let rlx = env
-                        .find("rlx")
-                        .zip(home.as_deref())
-                        .map(|(path, home)| Rlx::new(path, &env, home));
+                    // The one home: rlxd is reached at it, and fleet::run tells rlx it.
+                    let home = home::of(&env);
+                    let rlx = env.find("rlx");
                     Ready {
                         tmux: TmuxBackend::new(env, vec![socket]),
                         rlxd: RlxdBackend::new(home.filter(|_| fleet)),
@@ -140,7 +138,7 @@ impl Terminals {
     fn with(
         tmux: TmuxBackend,
         rlxd: RlxdBackend,
-        rlx: Option<Rlx>,
+        rlx: Option<PathBuf>,
         refused: Option<String>,
     ) -> Self {
         let terminals = Self::default();
@@ -202,7 +200,7 @@ impl Terminals {
         let listings = match (&ready.rlx, ready.fleet) {
             (Some(rlx), true) => {
                 // rlx's projects; the fleet server's session names only when rlx can't say.
-                let codenames = rlx.projects().unwrap_or_else(|| {
+                let codenames = fleet::projects(rlx, ready.tmux.env()).unwrap_or_else(|| {
                     let mut names: Vec<String> = panes
                         .iter()
                         .filter_map(|p| fleet::codename(&p.session).map(str::to_owned))
@@ -211,7 +209,7 @@ impl Terminals {
                     names.dedup();
                     names
                 });
-                rlx.listings(&codenames)
+                fleet::listings(rlx, ready.tmux.env(), &codenames)
             }
             _ => Vec::new(),
         };
@@ -490,7 +488,7 @@ mod fleet_tests {
     use tmux::testkit::{Shown, TestServer, eventually, recorder};
 
     /// A stand-in rlx in `dir`: one project, `demo`, whose `fleet ls` is `dir/listing.json`.
-    fn fake_rlx(dir: &Path, home: &Path) -> Rlx {
+    fn fake_rlx(dir: &Path) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = dir.join("rlx");
         std::fs::write(
@@ -503,7 +501,23 @@ mod fleet_tests {
         )
         .unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        Rlx::new(path, &env::ToolEnv::current(), home)
+        path
+    }
+
+    /// The tool environment as a login shell naming `home` would give it, its user home
+    /// directory a throwaway one in `dir`: rlx's runner resolves the home from this, never
+    /// from the real one.
+    fn shell(home: &Path, dir: &Path) -> env::ToolEnv {
+        let user = dir.join("user");
+        std::fs::create_dir_all(&user).unwrap();
+        env::ToolEnv::current()
+            .with("HOME", user.into_os_string())
+            .with(home::HOME_VAR, home.as_os_str().to_owned())
+    }
+
+    /// A tmux backend over `socket`, in [`shell`]'s environment.
+    fn tmux_over(socket: Socket, home: &Path, dir: &Path) -> TmuxBackend {
+        TmuxBackend::new(shell(home, dir), vec![socket])
     }
 
     fn list(dir: &Path, agents: &[serde_json::Value]) {
@@ -527,9 +541,9 @@ mod fleet_tests {
         })
     }
 
-    fn no_server() -> TmuxBackend {
+    fn no_server(home: &Path, dir: &Path) -> TmuxBackend {
         let name = format!("rlxapp-test-{}-none", std::process::id());
-        TmuxBackend::new(env::ToolEnv::current(), vec![Socket::parse(&name).unwrap()])
+        tmux_over(Socket::parse(&name).unwrap(), home, dir)
     }
 
     fn scratch(rlxd: &TestRlxd) -> PathBuf {
@@ -551,9 +565,9 @@ mod fleet_tests {
         let dir = scratch(&rlxd);
         list(&dir, &[row("coder", None, Some(pty_id.as_str()))]);
         let terminals = Terminals::with(
-            no_server(),
+            no_server(rlxd.home(), &dir),
             rlxd.backend(),
-            Some(fake_rlx(&dir, rlxd.home())),
+            Some(fake_rlx(&dir)),
             None,
         );
         let refused = |target: &Target| {
@@ -605,9 +619,9 @@ mod fleet_tests {
         // rlx's home has no rlxd: an empty temp home.
         let empty = rlxd::testkit::temp_home("empty");
         let terminals = Terminals::with(
-            no_server(),
+            no_server(&empty, &dir),
             RlxdBackend::new(Some(empty.clone())),
-            Some(fake_rlx(&dir, &empty)),
+            Some(fake_rlx(&dir)),
             None,
         );
         let agents = terminals.agents().unwrap();
@@ -643,9 +657,9 @@ mod fleet_tests {
             ],
         );
         let terminals = Terminals::with(
-            server.backend(),
+            tmux_over(server.socket.clone(), rlxd.home(), &dir),
             rlxd.backend(),
-            Some(fake_rlx(&dir, rlxd.home())),
+            Some(fake_rlx(&dir)),
             None,
         );
         assert_eq!(terminals.status(), Status::Ready);

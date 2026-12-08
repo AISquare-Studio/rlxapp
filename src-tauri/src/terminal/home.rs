@@ -8,7 +8,10 @@
 //! - Otherwise `~/.rlx` if it exists, else `~/.aisquare` if it exists, else `~/.rlx`.
 //!
 //! The variables are the login shell's ([`super::env::ToolEnv`]): an app launched from Finder
-//! has none of its own.
+//! has none of its own. The user's home directory is the one rlx sees ([`user_home`]).
+//!
+//! [`of`] is the one call: the rlxd connection is made at its answer, and every rlx call gets
+//! it as `RLX_HOME` ([`super::fleet::run`]).
 
 use super::env::ToolEnv;
 use std::ffi::OsStr;
@@ -22,6 +25,23 @@ pub const LEGACY_HOME_VAR: &str = "AISQUARE_HOME";
 pub const HOME_NAME: &str = ".rlx";
 /// The home's folder before rlx 0.10.2.
 pub const OLD_HOME_NAME: &str = ".aisquare";
+
+/// The one home, as `env` (the login shell's environment) names it: [`resolve`] for the user
+/// home directory `env` says ([`user_home`]).
+pub fn of(env: &ToolEnv) -> Option<PathBuf> {
+    resolve(env, user_home(env).as_deref())
+}
+
+/// The user's home directory as rlx (Python's `expanduser`) reads it: `HOME` (`USERPROFILE`
+/// on Windows) when `env` sets it (tests do), else this process's, which rlx inherits (the
+/// tool environment doesn't carry it).
+pub fn user_home(env: &ToolEnv) -> Option<PathBuf> {
+    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    env.get(var)
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        .or_else(std::env::home_dir)
+}
 
 /// The home `env` names, for the user whose home directory is `user_home`. `None` only when
 /// there is no user home directory and no variable names a home.
@@ -298,6 +318,21 @@ mod tests {
             of(Some(new.to_str().unwrap()), None, &user),
             Some(new.clone())
         );
+    }
+
+    #[test]
+    fn the_user_home_is_the_environment_s_home() {
+        let user = UserHome::new("env");
+        let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        let env = ToolEnv::default().with(var, user.0.clone().into_os_string());
+        assert_eq!(user_home(&env), Some(user.0.clone()));
+        // So `of` is that user's home: ~/.rlx while neither exists, then ~/.aisquare alone.
+        assert_eq!(super::of(&env), Some(user.0.join(".rlx")));
+        let old = user.make(".aisquare");
+        assert_eq!(super::of(&env), Some(old));
+        // A named home still wins.
+        let env = env.with(HOME_VAR, "/srv/a".into());
+        assert_eq!(super::of(&env), Some(PathBuf::from("/srv/a")));
     }
 
     #[test]

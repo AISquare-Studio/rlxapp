@@ -3,8 +3,8 @@
 //! `host` ("tmux" | "rlxd"; a row with none, as rlx 0.10.2.1 prints, is tmux's): a tmux agent's
 //! pane is opened on the socket rlx recorded for it, an rlxd agent's PTY by its `pty_id`.
 //!
-//! Every rlx call goes through [`Rlx`], which sets `RLX_HOME` to the one resolved home
-//! ([`super::home`]), so rlx reads the home rlxd is reached at.
+//! Every rlx call goes through [`run`], which sets `RLX_HOME` to the one resolved home
+//! ([`super::home::of`]), so rlx reads the home rlxd is reached at.
 //!
 //! The projects come from `rlx --json project list` (the ones with a fleet codename); `fleet ls`
 //! answers for one project, so it is asked once per project, in parallel. Only when rlx can't
@@ -14,10 +14,10 @@
 
 use super::backend::{Host, PaneInfo, PaneTarget, PtyId, PtyTarget, Socket, Target};
 use super::env::ToolEnv;
-use super::home::HOME_VAR;
+use super::home;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::Path;
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 /// How long one rlx listing (`project list`, `fleet ls`) may take.
@@ -246,52 +246,11 @@ pub struct Project {
     pub codename: Option<String>,
 }
 
-/// rlx, and the environment every call to it gets: the login shell's, with `RLX_HOME` set
-/// to the home resolved once ([`super::home::resolve`]).
-#[derive(Debug, Clone)]
-pub struct Rlx {
-    path: PathBuf,
-    env: ToolEnv,
-}
-
-impl Rlx {
-    pub fn new(path: PathBuf, env: &ToolEnv, home: &Path) -> Self {
-        Self {
-            path,
-            env: env.clone().with(HOME_VAR, home.as_os_str().to_owned()),
-        }
-    }
-
-    /// The one place an rlx command is made.
-    fn command(&self) -> Command {
-        self.env.command(&self.path)
-    }
-
-    /// The fleet codenames of rlx's projects (`rlx --json project list`), or None when rlx
-    /// couldn't say.
-    pub fn projects(&self) -> Option<Vec<String>> {
-        let mut command = self.command();
-        command.args(["--json", "project", "list"]);
-        let projects: Vec<Project> = run_json(command)?;
-        Some(fleet_codenames(projects))
-    }
-
-    /// `rlx --json fleet ls --all --project <codename>` for each codename, in parallel. A
-    /// project rlx can't answer for is left out (its panes are listed from tmux).
-    pub fn listings(&self, codenames: &[String]) -> Vec<FleetListing> {
-        let handles: Vec<_> = codenames
-            .iter()
-            .map(|codename| {
-                let mut command = self.command();
-                command.args(["--json", "fleet", "ls", "--all", "--project", codename]);
-                std::thread::spawn(move || run_json(command))
-            })
-            .collect();
-        handles
-            .into_iter()
-            .filter_map(|h| h.join().ok().flatten())
-            .collect()
-    }
+/// The fleet codenames of rlx's projects (`rlx --json project list`), or None when rlx
+/// couldn't say.
+pub fn projects(rlx: &Path, env: &ToolEnv) -> Option<Vec<String>> {
+    let projects: Vec<Project> = run_json(rlx, env, &["--json", "project", "list"])?;
+    Some(fleet_codenames(projects))
 }
 
 fn fleet_codenames(projects: Vec<Project>) -> Vec<String> {
@@ -305,8 +264,68 @@ fn fleet_codenames(projects: Vec<Project>) -> Vec<String> {
     codenames
 }
 
-/// Runs one rlx listing and reads its JSON, within [`RLX_LIMIT`].
-fn run_json<T: serde::de::DeserializeOwned>(mut command: Command) -> Option<T> {
+/// `rlx --json fleet ls --all --project <codename>` for each codename, in parallel. A project
+/// rlx can't answer for is left out (its panes are listed from tmux).
+pub fn listings(rlx: &Path, env: &ToolEnv, codenames: &[String]) -> Vec<FleetListing> {
+    let handles: Vec<_> = codenames
+        .iter()
+        .map(|codename| {
+            let (rlx, env) = (rlx.to_owned(), env.clone());
+            let args = ["--json", "fleet", "ls", "--all", "--project", codename].map(String::from);
+            std::thread::spawn(move || run_json(&rlx, &env, &args))
+        })
+        .collect();
+    handles
+        .into_iter()
+        .filter_map(|h| h.join().ok().flatten())
+        .collect()
+}
+
+/// Runs one rlx listing and reads its JSON, within [`RLX_LIMIT`]; None unless it succeeded.
+fn run_json<T: serde::de::DeserializeOwned, S: AsRef<std::ffi::OsStr>>(
+    rlx: &Path,
+    env: &ToolEnv,
+    args: &[S],
+) -> Option<T> {
+    let reply = run(rlx, env, args, RLX_LIMIT)?;
+    if !reply.ok() {
+        return None;
+    }
+    serde_json::from_slice(&reply.stdout).ok()
+}
+
+/// What one rlx command said: how it exited, and its stdout (its `--json` answer, an error
+/// object included). Its stderr is dropped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply {
+    /// The exit code; None when a signal ended it.
+    pub code: Option<i32>,
+    pub stdout: Vec<u8>,
+}
+
+impl Reply {
+    pub fn ok(&self) -> bool {
+        self.code == Some(0)
+    }
+}
+
+/// The one runner every rlx call goes through: `rlx <args>` with the tool environment, stdin
+/// closed, within `limit`. None when it couldn't start, or ran over: a stuck call is let go of
+/// (and reaped when it ends), never killed.
+///
+/// It sets `RLX_HOME` to the one home ([`home::of`]), so every rlx call reads the home rlxd is
+/// reached at, whatever the shell named.
+pub fn run<S: AsRef<std::ffi::OsStr>>(
+    rlx: &Path,
+    env: &ToolEnv,
+    args: &[S],
+    limit: Duration,
+) -> Option<Reply> {
+    let mut command = env.command(rlx);
+    if let Some(home) = home::of(env) {
+        command.env(home::HOME_VAR, home);
+    }
+    command.args(args);
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -319,20 +338,22 @@ fn run_json<T: serde::de::DeserializeOwned>(mut command: Command) -> Option<T> {
         std::io::Read::read_to_end(&mut stdout, &mut out).map(|_| out)
     });
     let start = Instant::now();
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(status)) if status.success() => break,
-            Ok(Some(_)) | Err(_) => return None,
-            // A stuck listing is let go of (and reaped when it ends), never killed.
-            Ok(None) if start.elapsed() > RLX_LIMIT => {
+            Ok(Some(status)) => break status,
+            Err(_) => return None,
+            Ok(None) if start.elapsed() > limit => {
                 std::thread::spawn(move || child.wait());
                 return None;
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
         }
-    }
-    let out = reader.join().ok()?.ok()?;
-    serde_json::from_slice(&out).ok()
+    };
+    let stdout = reader.join().ok()?.ok()?;
+    Some(Reply {
+        code: status.code(),
+        stdout,
+    })
 }
 
 #[cfg(test)]
@@ -566,7 +587,8 @@ mod tests {
     fn every_rlx_call_carries_the_resolved_home() {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("rlxapp-fake-rlx-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let user = dir.join("user");
+        std::fs::create_dir_all(user.join(".aisquare")).unwrap();
         let rlx = dir.join("rlx");
         let seen = dir.join("seen");
         std::fs::write(
@@ -580,17 +602,31 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&rlx, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let shell = ToolEnv::from_pairs([("PATH", "/usr/bin:/bin"), (HOME_VAR, "/from/the/shell")]);
-        let home = dir.join("home");
-        let rlx = Rlx::new(rlx, &shell, &home);
-        assert_eq!(rlx.projects(), Some(vec!["demo".to_owned()]));
-        assert_eq!(rlx.listings(&["demo".to_owned()]).len(), 1);
-        let calls = std::fs::read_to_string(&seen).unwrap();
-        let want = format!(
-            "--json project list|{h}\n--json fleet ls --all --project demo|{h}\n",
-            h = home.display()
+        let calls = |env: &ToolEnv| {
+            let _ = std::fs::remove_file(&seen);
+            assert_eq!(projects(&rlx, env), Some(vec!["demo".to_owned()]));
+            assert_eq!(listings(&rlx, env, &["demo".to_owned()]).len(), 1);
+            // Any other call (the fleet shell's actions) goes through the same runner.
+            assert!(run(&rlx, env, &["--json", "fleet", "ls"], RLX_LIMIT).is_some_and(|r| r.ok()));
+            std::fs::read_to_string(&seen).unwrap()
+        };
+        let want = |home: &str| {
+            format!(
+                "--json project list|{home}\n--json fleet ls --all --project demo|{home}\n\
+                 --json fleet ls|{home}\n"
+            )
+        };
+        // The shell names no home, and its user has only ~/.aisquare: that is the home.
+        let shell =
+            ToolEnv::from_pairs([("PATH", "/usr/bin:/bin")]).with("HOME", user.clone().into());
+        assert_eq!(
+            calls(&shell),
+            want(&user.join(".aisquare").display().to_string())
         );
-        assert_eq!(calls, want);
+        // The shell names one: that one, as rlxd is reached at it.
+        let named = shell.clone().with(home::HOME_VAR, "/from/the/shell".into());
+        assert_eq!(calls(&named), want("/from/the/shell"));
+        assert_eq!(home::of(&named), Some("/from/the/shell".into()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
