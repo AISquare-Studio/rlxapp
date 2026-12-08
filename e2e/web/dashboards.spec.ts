@@ -41,11 +41,14 @@ function seed() {
   };
 }
 
+/** A sidebar entry by its name, whatever follows it (", a request waits for you", ", 1 new"). */
+const named = (name: string) => new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(,.*)?$`);
+
 async function go(page: Page, name: string, narrow = false) {
   // The app has drawn its first screen (the fleet) before we look for the tree.
   await page.getByRole("banner").waitFor();
   await toTree(page, narrow);
-  await dashboardList(page).getByRole("button", { name, exact: true }).click();
+  await dashboardList(page).getByRole("button", { name: named(name) }).click();
 }
 
 const dialog = (page: Page, name: string) => page.getByRole("dialog", { name });
@@ -272,7 +275,8 @@ test("Newly created: Add to… places an agent's new widget, Discard asks first,
   await dialog(page, "Discard Timer?").getByRole("button", { name: "Discard" }).click();
   await expect(page.getByText(/^Unplaced/)).toHaveCount(0);
 
-  // The agent's request waits on Ops; Ops is there until Delete.
+  // The agent's request waits on Ops, with a quiet dot on it in the sidebar; Ops is there until Delete.
+  await expect(dashboardList(page).getByRole("button", { name: "Ops, a request waits for you" }).getByTestId("dashboard-waiting")).toBeVisible();
   await go(page, "Ops");
   await expect(page.getByRole("region", { name: "Open pull requests" })).toBeVisible();
   const request = page.getByRole("list", { name: "Waiting for you" }).getByRole("listitem");
@@ -282,7 +286,7 @@ test("Newly created: Add to… places an agent's new widget, Discard asks first,
   await expect(request).toBeVisible();
   await request.getByRole("button", { name: "Delete" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Main" })).toBeVisible();
-  await expect(dashboardList(page).getByRole("button", { name: "Ops", exact: true })).toHaveCount(0);
+  await expect(dashboardList(page).getByRole("button", { name: named("Ops") })).toHaveCount(0);
   expect(errors).toEqual([]);
 });
 

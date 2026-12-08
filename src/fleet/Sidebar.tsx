@@ -5,7 +5,7 @@
  * below 70 columns: the tree is then the Fleet screen itself.
  */
 import { useState } from "react";
-import { newName, newlyCreated } from "../core/dashboards/select.ts";
+import { newName, newlyCreated, pendingFor } from "../core/dashboards/select.ts";
 import { NameDialog } from "../screens/dashboardDialogs.tsx";
 import { useApp } from "../state/context.ts";
 import type { Screen } from "../state/model.ts";
@@ -187,10 +187,19 @@ export function SidebarFoot() {
       <ul className="side-list dash-nav" aria-labelledby="dashboards-head">
         {(view?.dashboards ?? []).map((d) => {
           const active = d.id === current;
+          // An agent's request to delete it (or a widget on it) waits there: a quiet dot here.
+          const waiting = view ? pendingFor(view, d).length : 0;
           return (
             <li key={d.id}>
-              <button type="button" className={`side-link${active ? " is-active" : ""}`} aria-current={active ? "page" : undefined} onClick={() => navigate({ name: "home", dashboardId: d.id })}>
+              <button
+                type="button"
+                className={`side-link${active ? " is-active" : ""}`}
+                aria-current={active ? "page" : undefined}
+                aria-label={waiting ? `${d.name}, ${waiting === 1 ? "a request waits" : `${waiting} requests wait`} for you` : undefined}
+                onClick={() => navigate({ name: "home", dashboardId: d.id })}
+              >
                 <Icon name="grid" size={16} /> <span className="side-link__name">{d.name}</span>
+                {waiting ? <span className="dot dash-nav__waiting" aria-hidden="true" data-testid="dashboard-waiting" /> : null}
               </button>
             </li>
           );

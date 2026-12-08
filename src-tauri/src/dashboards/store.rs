@@ -54,6 +54,8 @@ pub const AGENT_OPS: [&str; 10] = [
 pub const AGENT_REFUSED: &str = "Only the person using the app can do that.";
 pub const BAD_LABEL: &str =
     "An agent's label is 1 to 64 letters, digits, dots, dashes or underscores.";
+/// The file is there but couldn't be opened: it is left as it is, and nothing is written.
+pub const UNREADABLE: &str = "rlx couldn't open your dashboards file, so it left it as it is and won't change it. Check the file's permissions, then restart rlx.";
 pub const READ_ONLY: &str =
     "rlx couldn't set the unreadable dashboards file aside, so it won't write over it.";
 const NO_DASHBOARD: &str = "That dashboard isn't there any more.";
@@ -550,8 +552,9 @@ struct Inner {
     rev: u64,
     problems: BTreeMap<String, String>,
     notice: Option<String>,
-    /// Set when an unreadable file couldn't be set aside: nothing is written then.
-    read_only: bool,
+    /// Set when the file couldn't be opened, or couldn't be set aside: nothing is written then,
+    /// and every change is refused with this sentence.
+    read_only: Option<&'static str>,
 }
 
 /// The store. One per app; the UI's commands and (later) the agents' tools share it.
@@ -613,6 +616,11 @@ impl Dashboards {
     /// Applies one op as `actor`: checked, written atomically, then announced. A refusal is one
     /// calm sentence, and nothing is written.
     pub fn apply(&self, op: Op, actor: &Actor) -> Result<Applied, String> {
+        // `Actor::Agent` can be built directly: its label is checked here, before anything runs,
+        // so a label the file couldn't read back is never written.
+        if let Actor::Agent(label) = actor {
+            Actor::agent(label)?;
+        }
         if actor.is_agent() && !AGENT_OPS.contains(&op.name()) {
             return Err(AGENT_REFUSED.into());
         }
@@ -628,8 +636,8 @@ impl Dashboards {
                 inner.rev += 1;
                 (view_of(&inner), None)
             } else {
-                if inner.read_only {
-                    return Err(READ_ONLY.into());
+                if let Some(why) = inner.read_only {
+                    return Err(why.into());
                 }
                 let mut file = inner.file.clone();
                 let now = timestamp((self.now)());
@@ -641,10 +649,15 @@ impl Dashboards {
                         });
                     }
                     Outcome::Write(id) => {
-                        caps(&file)?;
+                        caps(&inner.file, &file)?;
                         let bytes = serde_json::to_vec_pretty(&file)
                             .map_err(|e| format!("rlx couldn't save your dashboards: {e}"))?;
-                        if bytes.len() > MAX_FILE_BYTES {
+                        // Over 2 MB only refuses a change that makes the file larger: one already
+                        // over (edited by hand) can still shrink.
+                        if bytes.len() > MAX_FILE_BYTES
+                            && serde_json::to_vec_pretty(&inner.file).map_or(0, |b| b.len())
+                                < bytes.len()
+                        {
                             return Err("That change would make the dashboards file larger than 2 MB, so it wasn't made.".into());
                         }
                         write_atomically(&self.path, &bytes)
@@ -705,38 +718,75 @@ fn renumber(placements: &mut [Placement]) {
     }
 }
 
-fn caps(file: &StoreFile) -> Result<(), String> {
-    if file.dashboards.len() > MAX_DASHBOARDS {
+/// A built-in's state across a change to its config: a running timer or pomodoro runs on to the
+/// end it had; a stopped one starts afresh from the new config (a pomodoro keeps its count); an
+/// alarm keeps whether it is on, and when it last rang; anything else keeps its state.
+fn carry_state(widget_type: &str, state: Option<Value>, config: &Value) -> Option<Value> {
+    let state = state?;
+    let running = state.get("endsAt").is_some_and(|v| !v.is_null());
+    match widget_type {
+        "timer" if !running => None,
+        "pomodoro" if !running => {
+            let done = state.get("done").and_then(Value::as_u64).unwrap_or(0);
+            let work = config
+                .get("workMinutes")
+                .and_then(Value::as_u64)
+                .unwrap_or(25);
+            (done > 0).then(|| {
+                serde_json::json!({ "phase": "focus", "endsAt": null, "remainingSec": work * 60, "done": done })
+            })
+        }
+        _ => Some(state),
+    }
+}
+
+/// The caps, for what a change makes grow: a file already over one (edited by hand, or a later,
+/// lower cap) can still shrink.
+fn caps(before: &StoreFile, file: &StoreFile) -> Result<(), String> {
+    let grew = |after: usize, was: usize, max: usize| after > max && after > was;
+    if grew(
+        file.dashboards.len(),
+        before.dashboards.len(),
+        MAX_DASHBOARDS,
+    ) {
         return Err(format!(
             "You have {MAX_DASHBOARDS} dashboards, the most rlx keeps. Delete one first."
         ));
     }
-    if file.widgets.len() > MAX_WIDGETS {
+    if grew(file.widgets.len(), before.widgets.len(), MAX_WIDGETS) {
         return Err(format!(
             "rlx keeps at most {MAX_WIDGETS} widgets. Discard one first."
         ));
     }
-    if file.pending.len() > MAX_PENDING {
+    if grew(file.pending.len(), before.pending.len(), MAX_PENDING) {
         return Err("Too many requests are waiting for you. Answer some first.".into());
     }
     Ok(())
 }
 
-/// Reads the file. One it can't read is set aside (never written over) and the store starts
-/// empty, with a notice; if it can't be set aside, the store won't write at all.
-fn load(path: &Path, now_ms: u64) -> (StoreFile, Option<String>, bool) {
+/// Reads the file. One that isn't a store this rlx reads (bad JSON, the wrong shape, a newer
+/// version) is set aside (never written over) and the store starts empty, with a notice; if it
+/// can't be set aside, the store won't write at all. One that can't be opened (permissions,
+/// another program holding it) is left exactly as it is: the store starts empty and won't write.
+fn load(path: &Path, now_ms: u64) -> (StoreFile, Option<String>, Option<&'static str>) {
     let text = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return (StoreFile::default(), None, false);
+            return (StoreFile::default(), None, None);
         }
-        Err(_) => vec![],
+        Err(_) => {
+            return (
+                StoreFile::default(),
+                Some(UNREADABLE.into()),
+                Some(UNREADABLE),
+            );
+        }
     };
     let parsed = serde_json::from_slice::<StoreFile>(&text)
         .ok()
         .filter(|f| f.version == STORE_VERSION);
     if let Some(file) = parsed {
-        return (file, None, false);
+        return (file, None, None);
     }
     let mut aside = path.with_file_name(format!("{FILE_NAME}.bad-{now_ms}"));
     let mut n = 1;
@@ -753,9 +803,13 @@ fn load(path: &Path, now_ms: u64) -> (StoreFile, Option<String>, bool) {
             let notice = format!(
                 "Your dashboards file couldn't be read, so rlx kept it as {name} and started fresh."
             );
-            (StoreFile::default(), Some(notice), false)
+            (StoreFile::default(), Some(notice), None)
         }
-        Err(_) => (StoreFile::default(), Some(READ_ONLY.into()), true),
+        Err(_) => (
+            StoreFile::default(),
+            Some(READ_ONLY.into()),
+            Some(READ_ONLY),
+        ),
     }
 }
 
@@ -1021,7 +1075,7 @@ fn run(file: &mut StoreFile, op: Op, actor: &Actor, now: &str) -> Result<Outcome
                     }
                     if let Some(config) = config {
                         *current = check_builtin(widget_type, Some(&config))?;
-                        *state = None;
+                        *state = carry_state(widget_type, state.take(), current);
                     }
                 }
                 Body::Declarative { spec: current } => {

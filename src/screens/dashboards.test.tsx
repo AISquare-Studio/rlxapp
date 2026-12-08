@@ -80,6 +80,8 @@ describe("dashboards", () => {
     fireEvent.change(name, { target: { value: "ops" } });
     fireEvent.click(within(dialog("Rename dashboard")).getByRole("button", { name: "Rename" }));
     expect(await within(dialog("Rename dashboard")).findByText("There's already a dashboard called “ops”.")).toBeTruthy();
+    // Said once, in the dialog: no toast as well.
+    expect(screen.getAllByText("There's already a dashboard called “ops”.")).toHaveLength(1);
     fireEvent.change(name, { target: { value: "Today" } });
     fireEvent.click(within(dialog("Rename dashboard")).getByRole("button", { name: "Rename" }));
     expect(await screen.findByRole("heading", { level: 1, name: "Today" })).toBeTruthy();
@@ -324,10 +326,14 @@ describe("an agent's request to delete", () => {
     act(() => {
       dashboards.applyAs({ op: "request_delete", action: "delete_dashboard", target: "d_ops" }, "agent:tidy-up");
     });
-    // It waits on its own dashboard, not this one; asking deleted nothing.
+    // It waits on its own dashboard, not this one, with a quiet dot on it in the sidebar; asking deleted nothing.
     expect(screen.queryByRole("list", { name: "Waiting for you" })).toBeNull();
     expect(view().dashboards).toHaveLength(2);
-    await openDashboard("Ops");
+    const ops = within(sidebarList()).getByRole("button", { name: "Ops, a request waits for you" });
+    expect(within(ops).getByTestId("dashboard-waiting")).toBeTruthy();
+    expect(within(within(sidebarList()).getByRole("button", { name: "Main" })).queryByTestId("dashboard-waiting")).toBeNull();
+    fireEvent.click(ops);
+    await screen.findByRole("heading", { level: 1, name: "Ops" });
     const request = within(await screen.findByRole("list", { name: "Waiting for you" })).getByRole("listitem");
     expect(request.textContent).toMatch(/^tidy-up asks to delete Ops/);
     fireEvent.click(within(request).getByRole("button", { name: "Delete" }));

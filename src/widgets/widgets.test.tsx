@@ -347,4 +347,35 @@ describe("the alarm", () => {
     expect(screen.getByRole("alert", { name: "Notification: Past" })).toBeTruthy();
     expect(screen.getByRole("alert", { name: "Notification: Off" })).toBeTruthy();
   });
+
+  it("an agent's edit keeps an alarm off, and a new time just past waits for tomorrow; a running timer runs on", async () => {
+    // 08:41:07.
+    const dashboards = store([
+      builtin("w_on", "alarm", { time: "10:00", label: "Moved" }),
+      builtin("w_off", "alarm", { time: "08:50", label: "Off" }, { on: false, lastFiredAt: null }),
+      builtin("w_timer", "timer", { minutes: 5 }),
+    ]);
+    await launch(dashboards);
+    await openDashboard();
+    await press("Start", tile("Timer"));
+    await advance(60_000);
+    act(() => {
+      dashboards.applyAs({ op: "update_widget", id: "w_on", config: { time: "08:40", label: "Moved" } }, "agent:helper");
+      dashboards.applyAs({ op: "update_widget", id: "w_off", config: { time: "08:55", label: "Off" } }, "agent:helper");
+      dashboards.applyAs({ op: "update_widget", id: "w_timer", config: { minutes: 9 } }, "agent:helper");
+    });
+    await advance(0);
+    // The timer kept running to its old end.
+    expect(text("timer-display")).toBe("04:00");
+    expect(within(tile("Alarm: Off")).getByRole("checkbox")).toHaveProperty("checked", false);
+    // 08:40 had just gone when it was set: no ring now; the 08:55 one is off.
+    await advance(20 * 60_000);
+    expect(screen.queryByRole("alert", { name: /Notification: (Moved|Off)/ })).toBeNull();
+    // Tomorrow at 08:40 it rings: 09:02:07 now, to 08:39:07, then two minutes on.
+    await later(23 * 60 * 60_000 + 37 * 60_000);
+    expect(screen.queryByRole("alert", { name: "Notification: Moved" })).toBeNull();
+    await advance(2 * 60_000);
+    expect(screen.getByRole("alert", { name: "Notification: Moved" })).toBeTruthy();
+    expect(screen.queryByRole("alert", { name: "Notification: Off" })).toBeNull();
+  });
 });

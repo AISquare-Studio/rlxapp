@@ -96,6 +96,8 @@ export class FakeCore implements Core {
   private disposed = false;
   /** The time widgets' one-shot timeouts (an end, an alarm's next ring), by widget id, with when each fires. */
   private readonly countdowns = new Map<string, { at: number; timer: ReturnType<typeof setTimeout> }>();
+  /** Each alarm's config as last seen, so a changed time is armed like a new one. */
+  private readonly alarmTimes = new Map<string, string>();
   private readonly dashboards: DashboardBackend;
   private readonly chime: () => void;
   /** Each declarative widget's spec as last gated, so a view that didn't change it doesn't gate it again. */
@@ -449,9 +451,16 @@ export class FakeCore implements Core {
         const config = alarmConfig(widget.config);
         // The occurrence due now: within the grace, or the next one.
         const due = nextAlarmAt(config, now - ALARM_GRACE_MS);
-        if (widget.state === undefined || widget.state === null) {
-          // A new (or newly set) alarm rings from now on, never for a time already past.
-          this.setWidgetState(id, { on: true, lastFiredAt: due <= now ? due : null }).catch(() => {});
+        const seen = this.alarmTimes.get(id);
+        const times = JSON.stringify([config.time, config.days]);
+        this.alarmTimes.set(id, times);
+        const fresh = widget.state === undefined || widget.state === null;
+        const edited = seen !== undefined && seen !== times;
+        // A new alarm, or one given a new time, rings from now on, never for a time already past;
+        // an edited one stays on or off. The write comes back as a view, which schedules it.
+        const armed = due <= now ? due : null;
+        if (fresh || (edited && alarmState(widget.state).lastFiredAt !== armed)) {
+          this.setWidgetState(id, { on: fresh || alarmState(widget.state).on, lastFiredAt: armed }).catch(() => {});
           continue;
         }
         const state = alarmState(widget.state);

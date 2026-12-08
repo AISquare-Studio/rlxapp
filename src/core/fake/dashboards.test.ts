@@ -55,6 +55,24 @@ describe("the dashboards store", () => {
     expect(() => add("weather")).toThrow("There's no built-in widget called “weather”.");
   });
 
+  it("keeps a running timer, an alarm's switch and a pomodoro's count across a config edit, as the Rust store does", () => {
+    const { apply, add, view } = fresh();
+    const state = (id: string) => (view().widgets.find((w) => w.id === id) as { state?: unknown }).state;
+    const timer = add("timer");
+    const running = { endsAt: NOW + 300_000, remainingSec: 300 };
+    apply({ op: "set_widget_state", id: timer, state: running });
+    apply({ op: "update_widget", id: timer, config: { minutes: 9 } });
+    expect(state(timer)).toEqual(running);
+    const alarm = add("alarm", undefined, { time: "09:00" });
+    apply({ op: "set_widget_state", id: alarm, state: { on: false, lastFiredAt: null } });
+    apply({ op: "update_widget", id: alarm, config: { time: "07:15" } });
+    expect(state(alarm)).toEqual({ on: false, lastFiredAt: null });
+    const pomodoro = add("pomodoro");
+    apply({ op: "set_widget_state", id: pomodoro, state: { phase: "break", endsAt: null, remainingSec: 100, done: 3 } });
+    apply({ op: "update_widget", id: pomodoro, config: { workMinutes: 40, breakMinutes: 5 } });
+    expect(state(pomodoro)).toEqual({ phase: "focus", endsAt: null, remainingSec: 2400, done: 3 });
+  });
+
   it("changes a widget's config and starts its state afresh, and an update with nothing changes nothing", () => {
     const { apply, add, view } = fresh();
     const id = add("timer", undefined, { minutes: 5 });

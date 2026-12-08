@@ -862,7 +862,7 @@ fn built_in_configs_are_checked_and_their_defaults_filled_in() {
         add(json!({ "kind": "builtin", "type": "weather" })).expect_err("unknown"),
         "There's no built-in widget called “weather”."
     );
-    // A new config replaces the old one, and the widget's state starts fresh.
+    // A new config replaces the old one; a stopped widget starts afresh (a pomodoro keeps its count).
     ok(
         &store,
         json!({ "op": "set_widget_state", "id": id, "state": { "phase": "focus", "endsAt": null, "remainingSec": 100, "done": 1 } }),
@@ -874,7 +874,8 @@ fn built_in_configs_are_checked_and_their_defaults_filled_in() {
     let view = store.view();
     let widget = view.widgets.iter().find(|w| w.id == id).expect("widget");
     assert!(
-        matches!(&widget.body, Body::Builtin { config, state: None, .. } if *config == json!({ "workMinutes": 25, "breakMinutes": 10 }))
+        matches!(&widget.body, Body::Builtin { config, state: Some(state), .. } if *config == json!({ "workMinutes": 25, "breakMinutes": 10 })
+            && *state == json!({ "phase": "focus", "endsAt": null, "remainingSec": 1500, "done": 1 }))
     );
     assert_eq!(
         refused(
@@ -1578,4 +1579,202 @@ fn the_agent_ops_match_the_ts_list() {
     let list = &types[start..types[start..].find("];").expect("end") + start];
     let ts: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
     assert_eq!(ts, AGENT_OPS);
+}
+
+// ---- review fixes: labels, unreadable files, caps, state across an edit, two writers ---------
+
+#[test]
+fn an_agent_label_built_directly_is_checked_before_anything_runs() {
+    let dir = TempDir::new("bad-label");
+    let store = open(&dir);
+    create(&store, "Main");
+    let bytes = read(&dir.file());
+    for label in ["a b", "", "a/b", "agent:x", &"x".repeat(65)] {
+        let bad = Actor::Agent(label.to_owned());
+        assert_eq!(
+            refused(
+                &store,
+                json!({ "op": "create_dashboard", "name": "Ops" }),
+                &bad
+            ),
+            BAD_LABEL,
+            "{label:?}"
+        );
+    }
+    assert_eq!(read(&dir.file()), bytes, "the file stays byte for byte");
+    // And so the file always reads back.
+    drop(store);
+    let again = open(&dir);
+    assert_eq!(again.view().notice, None);
+    assert_eq!(again.view().dashboards.len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_cant_be_opened_is_left_as_it_is_and_nothing_is_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("unreadable");
+    {
+        let store = open(&dir);
+        create(&store, "Main");
+    }
+    let healthy = read(&dir.file());
+    std::fs::set_permissions(dir.file(), std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    if std::fs::read(dir.file()).is_ok() {
+        // Running as root: permissions don't stop a read, so there's nothing to test.
+        return;
+    }
+    let store = open(&dir);
+    std::fs::set_permissions(dir.file(), std::fs::Permissions::from_mode(0o644)).expect("chmod");
+    assert_eq!(store.view().notice.as_deref(), Some(UNREADABLE));
+    assert!(store.view().dashboards.is_empty());
+    assert_eq!(
+        refused(
+            &store,
+            json!({ "op": "migrate", "widgets": [{ "type": "clock" }] }),
+            &user()
+        ),
+        UNREADABLE
+    );
+    assert_eq!(read(&dir.file()), healthy, "the healthy file is untouched");
+    assert_eq!(dir.names(), [FILE_NAME], "and not set aside");
+}
+
+#[test]
+fn a_file_over_a_cap_can_still_shrink_but_not_grow() {
+    let dir = TempDir::new("over-cap");
+    let at = "2025-12-08T09:30:00.123Z";
+    let dashboards: Vec<Value> = (0..=MAX_DASHBOARDS)
+        .map(|i| json!({ "id": format!("d_{i:010}"), "name": format!("D{i}"), "created_at": at, "updated_at": at, "placements": [] }))
+        .collect();
+    let file = json!({ "version": 1, "migrated": true, "dashboards": dashboards, "widgets": [], "pending": [] });
+    std::fs::write(dir.file(), serde_json::to_vec(&file).expect("json")).expect("write");
+    let store = open(&dir);
+    assert_eq!(store.view().dashboards.len(), MAX_DASHBOARDS + 1);
+    refused(
+        &store,
+        json!({ "op": "create_dashboard", "name": "One more" }),
+        &user(),
+    );
+    ok(
+        &store,
+        json!({ "op": "rename_dashboard", "id": "d_0000000000", "name": "Renamed" }),
+    );
+    ok(
+        &store,
+        json!({ "op": "delete_dashboard", "id": "d_0000000001" }),
+    );
+    assert_eq!(store.view().dashboards.len(), MAX_DASHBOARDS);
+}
+
+#[test]
+fn a_config_edit_keeps_a_running_timer_an_alarms_switch_and_a_pomodoros_count() {
+    let dir = TempDir::new("carry-state");
+    let store = open(&dir);
+    let main = create(&store, "Main");
+    let state_of = |store: &Dashboards, id: &str| {
+        let view = store.view();
+        let widget = view.widgets.iter().find(|w| w.id == id).expect("widget");
+        match &widget.body {
+            Body::Builtin { state, .. } => state.clone(),
+            Body::Declarative { .. } => None,
+        }
+    };
+    // A running timer runs on to its end; a stopped one starts afresh.
+    let timer = add_builtin(&store, &main, "timer");
+    let running = json!({ "endsAt": 1_765_186_500_000u64, "remainingSec": 300 });
+    ok(
+        &store,
+        json!({ "op": "set_widget_state", "id": timer, "state": running }),
+    );
+    apply(
+        &store,
+        json!({ "op": "update_widget", "id": timer, "config": { "minutes": 9 } }),
+        &agent(),
+    )
+    .expect("agent edit");
+    assert_eq!(state_of(&store, &timer), Some(running));
+    ok(
+        &store,
+        json!({ "op": "set_widget_state", "id": timer, "state": { "endsAt": null, "remainingSec": 60 } }),
+    );
+    ok(
+        &store,
+        json!({ "op": "update_widget", "id": timer, "config": { "minutes": 12 } }),
+    );
+    assert_eq!(state_of(&store, &timer), None);
+    // An alarm the person turned off stays off.
+    let alarm = made(
+        &store,
+        json!({ "op": "add_widget", "dashboard_id": main, "widget": { "kind": "builtin", "type": "alarm", "config": { "time": "09:00" } } }),
+    );
+    let off = json!({ "on": false, "lastFiredAt": null });
+    ok(
+        &store,
+        json!({ "op": "set_widget_state", "id": alarm, "state": off }),
+    );
+    apply(
+        &store,
+        json!({ "op": "update_widget", "id": alarm, "config": { "time": "07:15" } }),
+        &agent(),
+    )
+    .expect("agent edit");
+    assert_eq!(state_of(&store, &alarm), Some(off));
+    // A stopped pomodoro keeps its count and starts its next focus at the new length.
+    let pomodoro = add_builtin(&store, &main, "pomodoro");
+    ok(
+        &store,
+        json!({ "op": "set_widget_state", "id": pomodoro, "state": { "phase": "break", "endsAt": null, "remainingSec": 100, "done": 3 } }),
+    );
+    ok(
+        &store,
+        json!({ "op": "update_widget", "id": pomodoro, "config": { "workMinutes": 40, "breakMinutes": 5 } }),
+    );
+    assert_eq!(
+        state_of(&store, &pomodoro),
+        Some(json!({ "phase": "focus", "endsAt": null, "remainingSec": 2400, "done": 3 }))
+    );
+}
+
+#[test]
+fn two_writers_at_once_lose_nothing_and_every_change_has_its_own_rev() {
+    let dir = TempDir::new("two-writers");
+    let revs = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let heard = revs.clone();
+    let store = Arc::new(Dashboards::open(
+        dir.0.clone(),
+        Box::new(|| NOW),
+        Some(Box::new(move |view: &View| {
+            heard.lock().expect("revs").push(view.rev);
+        })),
+    ));
+    let main = create(&store, "Main");
+    let writers: Vec<_> = [user(), agent()]
+        .into_iter()
+        .map(|actor| {
+            let (store, main) = (store.clone(), main.clone());
+            std::thread::spawn(move || {
+                for _ in 0..40 {
+                    apply(
+                        &store,
+                        json!({ "op": "add_widget", "dashboard_id": main, "widget": { "kind": "builtin", "type": "clock" } }),
+                        &actor,
+                    )
+                    .expect("added");
+                }
+            })
+        })
+        .collect();
+    for writer in writers {
+        writer.join().expect("writer");
+    }
+    assert_eq!(store.view().widgets.len(), 80);
+    assert_eq!(store.view().dashboards[0].placements.len(), 80);
+    let file: StoreFile = serde_json::from_slice(&read(&dir.file())).expect("the file parses");
+    assert_eq!(file.widgets.len(), 80);
+    let mut revs = revs.lock().expect("revs").clone();
+    assert_eq!(revs.len(), 81, "one announcement per change");
+    revs.sort_unstable();
+    revs.dedup();
+    assert_eq!(revs.len(), 81, "each with its own rev");
 }

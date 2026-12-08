@@ -13,7 +13,8 @@
 // isn't on PATH. On Linux, run it under xvfb-run.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -101,7 +102,10 @@ async function runScreens() {
   mkdirSync(screenshotsDir, { recursive: true });
   const checksDir = join(repoRoot, "e2e", "native", "checks");
   const files = readdirSync(checksDir).filter((f) => f.endsWith(".mjs")).sort();
-  const env = { ...process.env };
+  // The dashboards store in a temp dir, never the app's real data dir: the test build (debug)
+  // honours RLXAPP_DASHBOARDS_DIR (src-tauri/src/dashboards/mod.rs).
+  const store = mkdtempSync(join(tmpdir(), "rlxapp-e2e-dashboards-"));
+  const env = { ...process.env, RLXAPP_DASHBOARDS_DIR: store };
   // A WebView2 process left from an earlier launch would swallow the driver's launch.
   const lingering = await waitForWebviewsToExit();
   if (lingering.length > 0) console.log(`screens: ${lingering.length} WebView2 process(es) still running before tauri-driver:\n${lingering.join("\n")}`);
@@ -168,6 +172,7 @@ async function runScreens() {
     }
   } finally {
     await driver.stop();
+    rmSync(store, { recursive: true, force: true });
   }
 
   for (const r of results) console.log(`${r.ok ? "PASS" : "FAIL"}  screen ${r.label} (${r.ms} ms): ${r.detail}`);

@@ -23,14 +23,15 @@ use tauri::{Emitter, Manager, Runtime};
 /// The event after every change, with the new [`View`].
 pub const CHANGED: &str = "dashboards:changed";
 
-/// Test builds only (the terminal-drive feature): the store's dir, so a scripted run never
-/// touches the app's real data dir.
-#[cfg(feature = "terminal-drive")]
+/// Test and debug builds only (the terminal-drive feature, or a debug build such as the native
+/// e2e's): the store's dir, so a scripted run never touches the app's real data dir. A release
+/// build ignores it.
+#[cfg(any(debug_assertions, feature = "terminal-drive"))]
 pub const DIR_VAR: &str = "RLXAPP_DASHBOARDS_DIR";
 
 /// Where the store lives: the app's own data dir (in the sandbox when the app runs sandboxed).
 fn store_dir<R: Runtime>(app: &tauri::App<R>) -> tauri::Result<PathBuf> {
-    #[cfg(feature = "terminal-drive")]
+    #[cfg(any(debug_assertions, feature = "terminal-drive"))]
     if let Some(dir) = std::env::var_os(DIR_VAR).filter(|d| !d.is_empty()) {
         return Ok(PathBuf::from(dir));
     }

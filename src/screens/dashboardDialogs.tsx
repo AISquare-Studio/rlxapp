@@ -1,11 +1,9 @@
 import { useState, type ReactNode } from "react";
 import type { ApplyResult } from "../core/dashboards/types.ts";
-import { useApp } from "../state/context.ts";
 import { Modal } from "../ui/Modal.tsx";
 
-/** Runs a store op from a dialog: closes on success, says the store's sentence otherwise (the dialog stays). */
+/** Runs a store op from a dialog: closes on success, says the store's sentence in the dialog otherwise (once: no toast too). */
 function useRun() {
-  const { toast } = useApp();
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const run = (work: () => Promise<ApplyResult>, done: (result: ApplyResult) => void) => {
@@ -14,9 +12,7 @@ function useRun() {
     work()
       .then(done)
       .catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : String(error);
-        setProblem(message);
-        toast(message, "warning");
+        setProblem(error instanceof Error ? error.message : String(error));
       })
       .finally(() => setBusy(false));
   };
@@ -57,7 +53,11 @@ export function NameDialog({ title, action, initial, onSave, onClose }: { title:
           }}
         />
       </label>
-      {problem ? <p className="muted dash-dialog__problem">{problem}</p> : null}
+      {problem ? (
+        <p className="muted dash-dialog__problem" role="status">
+          {problem}
+        </p>
+      ) : null}
     </Modal>
   );
 }
@@ -98,14 +98,18 @@ export function CloneDialog({ from, initial, onClone, onClose }: { from: string;
           <span>Duplicate widgets: the copy gets its own</span>
         </label>
       </fieldset>
-      {problem ? <p className="muted dash-dialog__problem">{problem}</p> : null}
+      {problem ? (
+        <p className="muted dash-dialog__problem" role="status">
+          {problem}
+        </p>
+      ) : null}
     </Modal>
   );
 }
 
 /** A confirm for something that can't be undone: deleting a dashboard, discarding a widget. */
 export function ConfirmDialog({ title, confirm, onConfirm, onClose, children }: { title: string; confirm: string; onConfirm: () => Promise<ApplyResult>; onClose: (done: boolean) => void; children: ReactNode }) {
-  const { busy, run } = useRun();
+  const { busy, problem, run } = useRun();
   return (
     <Modal
       title={title}
@@ -123,6 +127,11 @@ export function ConfirmDialog({ title, confirm, onConfirm, onClose, children }: 
       }
     >
       {children}
+      {problem ? (
+        <p className="muted dash-dialog__problem" role="status">
+          {problem}
+        </p>
+      ) : null}
     </Modal>
   );
 }

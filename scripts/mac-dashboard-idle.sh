@@ -4,15 +4,16 @@
 # window is focused, hidden (as ⌘H does) and in the background (showing, another app active).
 # Targets: at most 1% of a core while it shows, 0.3% while hidden.
 #
-#   scripts/mac-dashboard-idle.sh [--build] [--app <binary>] [--tiles time|none] [--idle-seconds 120] [--report <file>]
+#   scripts/mac-dashboard-idle.sh [--build] [--app <binary>] [--tiles time|paused|none] [--idle-seconds 120] [--report <file>]
 #
 #   --build          build the test build first, release profile:
 #                    `npm run tauri build -- --no-bundle --features terminal-drive`
 #   --app <binary>   the test build to run (default src-tauri/target/release/rlxapp). It must be
 #                    built with the terminal-drive feature: no product build has the driver, nor
 #                    RLXAPP_DASHBOARDS_DIR.
-#   --tiles T        time (default): the clock, the running timer and stopwatch; none: an empty
-#                    Main, the same app's baseline
+#   --tiles T        time (default): the clock, the running timer and stopwatch; paused: the same
+#                    tiles with the timer and stopwatch paused (what the once-a-second repaint
+#                    costs); none: an empty Main, the same app's baseline
 #   --idle-seconds S how long each sample lasts (default 120)
 #   --report <file>  also write the report there
 #
@@ -51,7 +52,7 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
-[[ $tiles == time || $tiles == none ]] || { echo "dashboard-idle: --tiles is time or none" >&2; exit 2; }
+[[ $tiles == time || $tiles == paused || $tiles == none ]] || { echo "dashboard-idle: --tiles is time, paused or none" >&2; exit 2; }
 
 say() { printf 'dashboard-idle: %s\n' "$*"; }
 die() { printf 'dashboard-idle: %s\n' "$*" >&2; exit 1; }
@@ -90,17 +91,19 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# The store: Main with the tiles, already migrated, the timer and stopwatch running from now.
+# The store: Main with the tiles, already migrated, the timer and stopwatch running from now (or
+# paused, part way).
 mkdir -p "$work/dashboards"
 node -e '
   const [file, tiles] = process.argv.slice(1);
   const now = Date.now();
   const at = new Date(now).toISOString();
   const widget = (id, type, config, state) => ({ id, kind: "builtin", type, config, ...(state ? { state } : {}), created_at: at, created_by: "user" });
+  const paused = tiles === "paused";
   const widgets = tiles === "none" ? [] : [
     widget("w_clock234567", "clock", { hour12: false }),
-    widget("w_timer234567", "timer", { minutes: 180 }, { endsAt: now + 175 * 60_000, remainingSec: 10800 }),
-    widget("w_watch234567", "stopwatch", {}, { startedAt: now, elapsedMs: 0 }),
+    widget("w_timer234567", "timer", { minutes: 180 }, paused ? { endsAt: null, remainingSec: 10500 } : { endsAt: now + 175 * 60_000, remainingSec: 10800 }),
+    widget("w_watch234567", "stopwatch", {}, paused ? { startedAt: null, elapsedMs: 65_000 } : { startedAt: now, elapsedMs: 0 }),
   ];
   const placements = widgets.map((w, order) => ({ widget_id: w.id, order, size: "s" }));
   const store = { version: 1, migrated: true, dashboards: [{ id: "d_main234567", name: "Main", created_at: at, updated_at: at, placements }], widgets, pending: [] };

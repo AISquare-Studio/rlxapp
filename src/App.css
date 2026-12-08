@@ -2482,6 +2482,13 @@ input[type="color"] {
   margin-bottom: var(--rlx-space-3);
 }
 
+/* A request waits on this dashboard. */
+.dash-nav__waiting {
+  width: 6px;
+  height: 6px;
+  background: var(--rlx-warning);
+}
+
 .side-link__name {
   flex: 1;
   min-width: 0;

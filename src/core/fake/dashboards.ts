@@ -136,7 +136,9 @@ export class MemoryDashboards implements DashboardBackend {
     }
     const next = structuredClone(this.file);
     const id = this.change(next, op, actor);
-    if (bytes(next) > LIMITS.fileBytes) refuse("That change would make the dashboards file larger than 2 MB, so it wasn't made.");
+    // Over 2 MB only refuses a change that makes the file larger: one already over can still shrink.
+    const size = bytes(next);
+    if (size > LIMITS.fileBytes && size > bytes(this.file)) refuse("That change would make the dashboards file larger than 2 MB, so it wasn't made.");
     this.file = next;
     this.rev += 1;
     try {
@@ -240,12 +242,15 @@ export class MemoryDashboards implements DashboardBackend {
       }
       case "update_widget": {
         const w = widget(op.id);
-        // A new config starts the widget's state afresh; with neither, nothing changes.
+        // A new config carries the widget's state over as the Rust store does (carry_state); with
+        // neither, nothing changes.
         if (w.kind === "builtin") {
           if (op.spec !== undefined) refuse("A built-in widget changes by its config.");
           if (op.config !== undefined) {
             w.config = checkedConfig(w.type, op.config);
-            delete w.state;
+            const state = carryState(w.type, w.state, w.config);
+            if (state === undefined) delete w.state;
+            else w.state = state;
           }
         } else {
           if (op.config !== undefined) refuse("A declarative widget changes by its spec.");
@@ -344,6 +349,23 @@ export class MemoryDashboards implements DashboardBackend {
         return undefined;
     }
   }
+}
+
+/**
+ * A built-in's state across a change to its config: a running timer or pomodoro runs on to the
+ * end it had; a stopped one starts afresh from the new config (a pomodoro keeps its count); an
+ * alarm keeps whether it is on, and when it last rang; anything else keeps its state.
+ */
+function carryState(type: string, state: unknown, config: Record<string, unknown>): unknown {
+  if (state === undefined || state === null) return undefined;
+  const running = typeof state === "object" && (state as { endsAt?: unknown }).endsAt != null;
+  if (type === "timer" && !running) return undefined;
+  if (type === "pomodoro" && !running) {
+    const done = Number((state as { done?: unknown }).done) || 0;
+    const work = typeof config.workMinutes === "number" ? config.workMinutes : 25;
+    return done > 0 ? { phase: "focus", endsAt: null, remainingSec: work * 60, done } : undefined;
+  }
+  return state;
 }
 
 function checkName(raw: unknown, dashboards: Dashboard[], self?: string): string {
