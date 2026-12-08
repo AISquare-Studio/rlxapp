@@ -26,6 +26,10 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # The rlx rev src-tauri/Cargo.toml pins rlxd-client to: the rlxd tests' rlxd is built from
+  # it, and the "rlxd pin" step fails unless src-tauri/Cargo.lock says the same. A re-pin
+  # changes Cargo.toml and this line together.
+  RLXD_REV: 9a98bf1477f119f79a4c4fed79807e3bf29ef342
 
 # THE LAYOUT
 #   app     one job per OS (macOS, Windows, Linux). Each job runs:
@@ -151,24 +155,38 @@ jobs:
 
       # The rlxd Terminals tests (src-tauri/src/terminal/rlxd/tests.rs) run against a PRIVATE
       # rlxd on a temp home (RLX_HOME=<tmp>), never a real one. That rlxd is built from rlx at
-      # the rev Cargo.toml pins rlxd-client to: a debug build (it serves only the tests), cached
-      # by that rev. macOS and Linux only: the tests' dummy PTYs are POSIX sh programs, and on
-      # Windows RlxdBackend's unit tests run (it compiles there), not these.
-      - name: Cache rlxd (rlx 9a98bf14, for the rlxd tests)
+      # RLXD_REV, the rev Cargo.toml pins rlxd-client to (checked first, on every OS): a debug
+      # build (it serves only the tests), cached by that rev. macOS and Linux only: the tests'
+      # dummy PTYs are POSIX sh programs, and on Windows RlxdBackend's unit tests run (it
+      # compiles there), not these.
+      - name: rlxd pin (Cargo.lock's rlxd-client is at RLXD_REV)
+        if: hashFiles('src-tauri/Cargo.lock') != ''
+        shell: bash
+        run: |
+          source=$(awk '$0 == "name = \"rlxd-client\"" { found = 1; next }
+                        found && /^source = / { print; exit }' src-tauri/Cargo.lock)
+          case "$source" in
+            *"#$RLXD_REV\"") echo "rlxd-client is at $RLXD_REV" ;;
+            *)
+              echo "::error::src-tauri/Cargo.lock's rlxd-client (${source:-not found}) isn't at RLXD_REV ($RLXD_REV): set RLXD_REV in ci.yml to the rev it pins"
+              exit 1 ;;
+          esac
+
+      - name: Cache rlxd (rlx at RLXD_REV, for the rlxd tests)
         if: runner.os != 'Windows' && hashFiles('src-tauri/Cargo.toml') != ''
         id: rlxd-cache
         uses: actions/cache@v6
         with:
-          path: ~/rlxd-9a98bf14
-          key: rlxd-9a98bf1477f119f79a4c4fed79807e3bf29ef342-${{ runner.os }}-${{ runner.arch }}
+          path: ~/rlxd-pinned
+          key: rlxd-${{ env.RLXD_REV }}-${{ runner.os }}-${{ runner.arch }}
 
-      - name: Build rlxd (rlx 9a98bf14, for the rlxd tests)
+      - name: Build rlxd (rlx at RLXD_REV, for the rlxd tests)
         if: runner.os != 'Windows' && steps.rlxd-cache.outputs.cache-hit != 'true' && hashFiles('src-tauri/Cargo.toml') != ''
         run: |
           start=$(date +%s)
           cargo install --locked --debug --git https://github.com/AISquare-Studio/rlx \
-            --rev 9a98bf1477f119f79a4c4fed79807e3bf29ef342 --bin rlxd --root ~/rlxd-9a98bf14 rlxd
-          echo "### rlxd for the rlxd tests: built in $(( $(date +%s) - start )) s, $(wc -c < ~/rlxd-9a98bf14/bin/rlxd) bytes" >> "$GITHUB_STEP_SUMMARY"
+            --rev "$RLXD_REV" --bin rlxd --root ~/rlxd-pinned rlxd
+          echo "### rlxd for the rlxd tests: rlx $RLXD_REV, built in $(( $(date +%s) - start )) s, $(wc -c < ~/rlxd-pinned/bin/rlxd) bytes" >> "$GITHUB_STEP_SUMMARY"
 
       # Where tmux is installed (macOS, Linux), the Terminals tests must run, never skip; so must
       # the rlxd ones, on the rlxd built above.
@@ -177,7 +195,7 @@ jobs:
         working-directory: src-tauri
         run: |
           if [ "$RUNNER_OS" != Windows ]; then
-            export RLXAPP_REQUIRE_TMUX=1 RLXAPP_REQUIRE_RLXD=1 RLXAPP_TEST_RLXD="$HOME/rlxd-9a98bf14/bin/rlxd"
+            export RLXAPP_REQUIRE_TMUX=1 RLXAPP_REQUIRE_RLXD=1 RLXAPP_TEST_RLXD="$HOME/rlxd-pinned/bin/rlxd"
           fi
           cargo test --locked
 
@@ -306,7 +324,7 @@ jobs:
         run: |
           npm run tauri build -- --debug --no-bundle --features terminal-drive
           scripts/mac-terminal-check.sh --app src-tauri/target/debug/rlxapp --idle-seconds 15 \
-            --rlxd "$HOME/rlxd-9a98bf14/bin/rlxd" --report e2e/results/terminals-macos.md
+            --rlxd "$HOME/rlxd-pinned/bin/rlxd" --report e2e/results/terminals-macos.md
           cat e2e/results/terminals-macos.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload e2e screenshots
