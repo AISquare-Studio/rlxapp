@@ -326,8 +326,10 @@ if ! skipped window; then
 fi
 
 # --- 3. A second launch goes to the running app -----------------------------------------
+# Each later launch carries the first's environment too: if the app had exited, it would start
+# a new one, and that one too must get the private server, the stand-in rlx and no login shell.
 if ! skipped second-launch; then
-  open_check_app "$APP_BUNDLE"
+  open_check_app "$APP_BUNDLE" --env "RLXAPP_TMUX_SOCKET=$fleet_socket" --env SHELL= --env "PATH=$work/bin:$PATH"
   sleep 2
   count=$(app_pids | wc -l | tr -d ' ')
   front=$(system_events 10 "get frontmost of ($SE_PROCESS)" || true)
@@ -407,7 +409,7 @@ if ! skipped close; then
 fi
 if ! skipped reopen; then
   if kill -0 "$APP_PID" 2>/dev/null; then
-    open_check_app "$APP_BUNDLE"
+    open_check_app "$APP_BUNDLE" --env "RLXAPP_TMUX_SOCKET=$fleet_socket" --env SHELL= --env "PATH=$work/bin:$PATH"
     reopened=$(wait_window 10)
     if [[ -n "$reopened" && "$(app_pids | wc -l | tr -d ' ')" == 1 ]]; then
       pass reopen "window $reopened back on screen, same process"

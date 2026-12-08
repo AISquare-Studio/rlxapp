@@ -19,9 +19,10 @@
 # the check build, rlx-check (studio.aisquare.rlx.check, scripts/lib/check-identity.sh), never
 # rlx itself, and its dashboards store is the run's temp dir (RLXAPP_DASHBOARDS_DIR). It starts
 # its own server, `tmux -L rlxapp-test-<random> -f /dev/null`, points the app at it
-# (RLXAPP_TMUX_SOCKET: the app then asks no rlx; the server's session is the sidebar's one
-# project), and kills that
-# server and its temp dir when it ends, however it ends. The driver (scripts/lib/fleet-idle-drive.js)
+# (RLXAPP_TMUX_SOCKET: the server's session is the sidebar's one project; rlx isn't asked for
+# agents), and kills that server and its temp dir when it ends, however it ends. The app runs
+# with a stand-in rlx first on its PATH and no login shell (SHELL empty), so what it still asks
+# rlx (fleet.host) goes to the stand-in, never to the real rlx and the owner's rlx home. The driver (scripts/lib/fleet-idle-drive.js)
 # makes storage writes no-ops, so the run changes no settings on this device, and logs the fleet
 # calls the UI made in each state. It refuses to run while an rlx-check is running (rlx itself
 # may run: the check build is a separate app).
@@ -107,7 +108,9 @@ socket_path=$(T display-message -p '#{socket_path}')
 server_pid=$(T display-message -p '#{pid}')
 say "private server $SERVER (pid $server_pid): $(T list-panes -a | wc -l | tr -d ' ') panes"
 
+stand_in_rlx "$work/bin"
 start_check_app "$app" "$work/app.log" -u TMUX -u TMUX_PANE \
+  SHELL= PATH="$work/bin:$PATH" \
   RLXAPP_STARTUP_PROBE="$work/probe.txt" \
   RLXAPP_TMUX_SOCKET="$socket_path" \
   RLXAPP_DASHBOARDS_DIR="$work/dashboards" \
@@ -191,6 +194,8 @@ sample background
 for _ in $(seq 1 120); do grep -qx done "$notes" && break; sleep 0.25; done
 log=$(sed -n 's/^result log //p' "$notes")
 [[ -n "$log" ]] || die "the driver sent no log"
+rlx_calls=$(sort "$work/bin/rlx-calls" 2>/dev/null | uniq -c | sed -E 's/^ +//' | tr '\n' ';' || true)
+say "rlx calls, each answered by the stand-in (never the real rlx): ${rlx_calls:-none}"
 
 report() {
   echo "Idle, the Fleet screen with no terminal view open, ten stand-in agents on a private server; ${idle} s per state."

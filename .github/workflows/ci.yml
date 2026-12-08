@@ -40,8 +40,8 @@ env:
 #             - a smoke test of the built binary (under xvfb on Linux): it must paint
 #               its first frame and stay up for 5 s after it;
 #             - idle memory: on Windows and Linux, scripts/idle-memory.mjs (private
-#               working set and PSS); on macOS, scripts/measure-budgets.sh
-#               (phys_footprint, plus installer size and cold start);
+#               working set and PSS); on macOS, scripts/measure-budgets.sh on the check
+#               build (phys_footprint and idle CPU, plus installer size and cold start);
 #             - an upload of the installers as run artifacts;
 #             - native e2e on the test build: tauri-driver screen checks on Windows and
 #               Linux. Screenshots upload as e2e-screenshots-<os>;
@@ -98,14 +98,21 @@ jobs:
         if: hashFiles('src-tauri/Cargo.toml') == ''
         run: echo "::notice::src-tauri/Cargo.toml is absent on this ref; the app steps are skipped."
 
+      # A stuck mirror fails fast or recovers, rather than holding the job: apt retries each
+      # download (Acquire::Retries) and gives up on a silent server (Acquire::http::Timeout), the
+      # whole install is tried once more if it fails, and the step ends after 10 minutes.
       - name: Install Linux system dependencies (WebKitGTK 4.1, its WebDriver, xvfb)
         if: runner.os == 'Linux' && hashFiles('src-tauri/Cargo.toml') != ''
+        timeout-minutes: 10
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential file libssl-dev libxdo-dev \
-            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
-            webkit2gtk-driver xvfb tmux
+          apt_install() {
+            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update &&
+              sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y --no-install-recommends \
+                build-essential file libssl-dev libxdo-dev \
+                libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+                webkit2gtk-driver xvfb tmux
+          }
+          apt_install || { echo "::warning::apt-get failed; trying once more"; sleep 15; apt_install; }
 
       # Terminals' Rust tests run on a private tmux server (src-tauri/src/terminal/tmux/tests.rs).
       - name: Install tmux (macOS)
@@ -231,9 +238,12 @@ jobs:
         if: runner.os == 'Windows' && hashFiles('src-tauri/Cargo.toml') != ''
         run: node scripts/idle-memory.mjs "${{ matrix.binary }}"
 
+      # On the check build (rlx-check: the same code under its own identifier and data, as every
+      # local run measures it), built here in release; the DMG it reports is rlx's, built above.
       - name: Measure budgets (informational)
         if: runner.os == 'macOS' && hashFiles('src-tauri/Cargo.toml') != ''
         run: |
+          npm run tauri build -- --bundles app --config src-tauri/tauri.check.conf.json
           scripts/measure-budgets.sh --runs 3 | tee budgets.txt
           {
             echo '### Budgets (virtualized macOS CI runner; numbers are noisy, local Apple-silicon runs are the reference)'

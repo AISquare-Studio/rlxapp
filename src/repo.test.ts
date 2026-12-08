@@ -123,6 +123,10 @@ describe("links", () => {
  * lacks ES2023's array methods: calling one throws there. Copy first instead
  * (`[...list].reverse()`, `[...list].sort()`). Once the minimum is macOS 13 (Ventura shipped
  * Safari 16), this rule stops applying.
+ *
+ * Safari before 15.4 lacks ES2022's `.at()` (arrays and strings) too. Index instead
+ * (`list[list.length - 1]`, or `.pop()` on a fresh `split()`). Once the minimum is macOS 12.3
+ * (Monterey 12.3 shipped Safari 15.4; 12.0 to 12.2 had 15.0 to 15.3), that rule stops applying.
  */
 describe("the oldest WebKit the app allows", () => {
   const ES2023_ARRAY = /\.\s*(toReversed|toSorted|toSpliced|with|findLast|findLastIndex)\s*\(/;
@@ -132,6 +136,10 @@ describe("the oldest WebKit the app allows", () => {
     | string
     | undefined;
   const allowsBefore13 = !minimum || Number(minimum.split(".")[0]) < 13;
+  // `.at(`, an array's or a string's: ES2022, Safari 15.4.
+  const ES2022_AT = /\.\s*at\s*\(/;
+  const [major = 10, minor = 13] = (minimum ?? "10.13").split(".").map(Number);
+  const allowsBefore12_3 = major < 12 || (major === 12 && minor < 3);
 
   it("finds each ES2023 array method, and not its ES2022 form or a comment", () => {
     for (const call of ["a.toReversed()", "a.toSorted((x, y) => x - y)", "a.toSpliced(0, 1)", "a.with(0, 1)", "a?.findLast(f)", "a\n  .findLastIndex(f)"]) {
@@ -140,6 +148,25 @@ describe("the oldest WebKit the app allows", () => {
     for (const fine of ["[...a].reverse()", "a.slice().sort()", "a.find(f)", "// a.toSorted()", "/* a.with(0, 1) */", "withRetry()", "a.within(1)"]) {
       expect(ES2023_ARRAY.test(code(fine))).toBe(false);
     }
+  });
+
+  it("finds .at(, an array's or a string's, and not a word that ends in at, a property or a comment", () => {
+    for (const call of ["a.at(-1)", "a?.at(0)", 's.split("/").at(-1)', "a . at (1)", "x = list.at(i) ?? y"]) {
+      expect(ES2022_AT.test(code(call))).toBe(true);
+    }
+    for (const fine of ["a[a.length - 1]", 's.split("/").pop()', "a.flat()", "a.atan(1)", "e.at >= t0", "format(x)", "// a.at(-1)", "/* a.at(-1) */"]) {
+      expect(ES2022_AT.test(code(fine))).toBe(false);
+    }
+  });
+
+  it.skipIf(!allowsBefore12_3)("uses no .at( in app code while macOS before 12.3 may run it", () => {
+    const offenders = files.flatMap(([path, text]) =>
+      code(text)
+        .split("\n")
+        .flatMap((line, i) => (ES2022_AT.test(line) ? [`${path}:${i + 1}: ${line.trim()}`] : [])),
+    );
+    expect(files.length).toBeGreaterThan(50);
+    expect(offenders).toEqual([]);
   });
 
   it.skipIf(!allowsBefore13)("uses no ES2023 array method in app code while macOS before 13 may run it", () => {
@@ -314,5 +341,24 @@ describe("deprecated/", () => {
     expect(ciYml).not.toMatch(/deprecated\/|probe\.mjs|--features e2e/);
     // The bundle is what index.html reaches: main.tsx, which reaches nothing in deprecated/ (above).
     expect(web.find(([path]) => path === "/index.html")?.[1]).toMatch(/src="\/src\/main\.tsx"/);
+  });
+});
+
+describe("CI", () => {
+  /** A step of ci.yml by its name: its lines, up to the next step or comment block. */
+  const step = (name: string) => {
+    const lines = ciYml.split("\n");
+    const start = lines.findIndex((line) => line.trim() === `- name: ${name}`);
+    const end = lines.findIndex((line, i) => i > start && /^ {6}(- |#)/.test(line));
+    return start < 0 ? "" : lines.slice(start, end < 0 ? undefined : end).join("\n");
+  };
+
+  it("never lets the Linux apt-get hold a job: a time limit, apt's own retries, and one more try of the whole install", () => {
+    const apt = step("Install Linux system dependencies (WebKitGTK 4.1, its WebDriver, xvfb)");
+    expect(apt).toMatch(/^ {8}timeout-minutes: (\d|10)$/m);
+    const calls = apt.match(/sudo apt-get [^\n]*/g) ?? [];
+    expect(calls.length).toBe(2);
+    for (const call of calls) expect(call).toMatch(/-o Acquire::Retries=[1-9] -o Acquire::http::Timeout=\d+ (update|install)/);
+    expect(apt).toMatch(/^ {10}apt_install \|\| \{[^\n]*apt_install; \}$/m);
   });
 });
