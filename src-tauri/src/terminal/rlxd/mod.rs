@@ -21,7 +21,9 @@
 //!    bracketed paste is two pastes.
 //! 7. A view's stream is `pty.subscribe {read_only: false}`: the snapshot, then `pty.output`
 //!    and `pty.exited`. It starts from `pty.screen` with history, as tmux's view starts from
-//!    its capture, and output already in a screen (by `seq`) is dropped. A fresh snapshot
+//!    its capture, and output already in a screen (by `seq`) is dropped. Every screen is asked
+//!    for whole: its trailing spaces and the program's modes, with the main screen under an
+//!    alternate one ([`screen_params`], [`subscribe_params`]). A fresh snapshot
 //!    mid-stream (rlxd's own catch-up) is a new screen; a `daemon.gap` is a resync. The view's
 //!    ack and high-water contract is tmux's ([`HIGH_WATER`]): a view that falls behind is sent
 //!    nothing more, then a fresh screen once it has acknowledged what it was sent.
@@ -43,7 +45,7 @@ use conn::{Closer, Conn, Frame, NEEDS, Refusal};
 use rlxd_client::Home;
 use rlxd_client::proto::{
     Data, ErrorBody, Event, MAX_PTY_WRITE, Params, PtyExited, PtyInfo, PtyList, PtyOutput,
-    PtyScreen, check_pty_key_name, codes, event_types,
+    PtyScreen, PtyScreenParams, PtySubscribeParams, check_pty_key_name, codes, event_types,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -218,9 +220,8 @@ impl Shared {
         let home = self.home()?;
         let mut control = lock(&self.control);
         if control.is_none() {
-            let conn = Conn::open(home)?;
-            conn.limit_replies(true);
-            *control = Some(conn);
+            // Its replies are limited from its hello on (Conn::open).
+            *control = Some(Conn::open(home)?);
         }
         let answer = match control.as_mut() {
             Some(conn) => conn.request(method, params),
@@ -238,12 +239,7 @@ impl Shared {
 
     /// `pty_id`'s screen with [`screen::SEED_HISTORY`] lines of history.
     fn screen(&self, pty: &PtyId) -> Result<PtyScreen, TerminalError> {
-        let params = screen_params(
-            pty,
-            json!({"scrollback": screen::SEED_HISTORY}),
-            KEEP_TRAILING_SPACES,
-        );
-        let data = self.call("pty.screen", params)?;
+        let data = self.call("pty.screen", screen_params(pty)?)?;
         read(data)
     }
 
@@ -276,22 +272,40 @@ fn object(value: Value) -> Params {
     }
 }
 
-/// Whether rlxd's screens keep each row's trailing spaces: `pty.screen`'s text and every
-/// `pty.snapshot` of a view's stream, as `capture-pane -e -p -N` (tmux's seed) keeps them.
-/// Without it a trailing space an earlier SGR coloured is dropped (docs/architecture.md §19).
-/// rlx 0.11.0 #92 adds `keep_trailing_spaces` to both requests; rlxd at the 9a98bf14 pin
-/// predates it. Turn this on when rlxd-client is re-pinned to a release that has it.
-const KEEP_TRAILING_SPACES: bool = false;
+/// `pty.screen`'s params for `pty`: the screen with [`screen::SEED_HISTORY`] lines of history,
+/// asked for whole, as tmux's seed captures a pane. `keep_trailing_spaces` (rlx 0.11.0 #92)
+/// keeps each row's trailing spaces, as `capture-pane -e -p -N` does, so a cell an SGR
+/// coloured at a row's end isn't dropped; `include_modes` (#95) adds the modes the program set
+/// and the main screen under an alternate one ([`screen::seed`]). An rlxd from before them
+/// ignores both.
+fn screen_params(pty: &PtyId) -> Result<Params, TerminalError> {
+    let params = PtyScreenParams::new(pty.as_str())
+        .map_err(|e| TerminalError::Rlxd(format!("pty.screen: {e}")))?
+        .with_scrollback(screen::SEED_HISTORY)
+        .with_keep_trailing_spaces(true)
+        .with_include_modes(true);
+    params_of("pty.screen", &params)
+}
 
-/// The params of a request for `pty`'s screen (`pty.screen`, or `pty.subscribe`, whose
-/// snapshots are screens): `extra` with the PTY, and `keep_trailing_spaces` when `keep`.
-fn screen_params(pty: &PtyId, extra: Value, keep: bool) -> Params {
-    let mut params = object(extra);
-    params.insert("pty_id".into(), Value::String(pty.as_str().to_owned()));
-    if keep {
-        params.insert("keep_trailing_spaces".into(), Value::Bool(true));
+/// `pty.subscribe`'s params for a view of `pty`: it may type (`read_only: false`), and every
+/// snapshot of its stream (the first, and each after output it missed) is asked for whole, as
+/// [`screen_params`] asks.
+fn subscribe_params(pty: &PtyId) -> Result<Params, TerminalError> {
+    let params = PtySubscribeParams::new(pty.as_str(), false)
+        .map_err(|e| TerminalError::Rlxd(format!("pty.subscribe: {e}")))?
+        .with_keep_trailing_spaces(true)
+        .with_include_modes(true);
+    params_of("pty.subscribe", &params)
+}
+
+/// rlxd-proto's params for `method`, as a request's.
+fn params_of<T: serde::Serialize>(method: &str, params: &T) -> Result<Params, TerminalError> {
+    match serde_json::to_value(params) {
+        Ok(Value::Object(map)) => Ok(map),
+        _ => Err(TerminalError::Rlxd(format!(
+            "{method}: its params could not be written"
+        ))),
     }
-    params
 }
 
 /// A reply's or an event's data, read as rlxd-proto's type (which checks it).
@@ -448,16 +462,13 @@ impl TerminalBackend for RlxdBackend {
     fn open(&self, target: &PtyTarget, sink: Sink) -> Result<ViewId, TerminalError> {
         let home = self.shared.home()?;
         let pty = target.pty_id.clone();
-        // The stream's own connection: one stream per connection.
+        // The stream's own connection: one stream per connection. Its replies are limited from
+        // its hello on (Conn::open), and its first frame comes at once (the snapshot, or the
+        // refusal): a wedged rlxd isn't waited on for ever. After it, the stream waits as long
+        // as the PTY is quiet.
         let mut stream = Conn::open(home)?;
-        // The first frame comes at once (the snapshot, or the refusal): a wedged rlxd isn't
-        // waited on for ever. After it, the stream waits as long as the PTY is quiet.
-        stream.limit_replies(true);
         let subscribe = Method::new("pty.subscribe")?;
-        stream.send(
-            subscribe,
-            screen_params(&pty, json!({"read_only": false}), KEEP_TRAILING_SPACES),
-        )?;
+        stream.send(subscribe, subscribe_params(&pty)?)?;
         let snapshot: PtyScreen = match stream.read()? {
             Frame::Event(event) if event.r#type == event_types::PTY_SNAPSHOT => read(event.data)?,
             Frame::Reply(envelope) => {
@@ -622,22 +633,16 @@ mod unit_tests {
     use std::sync::mpsc;
 
     #[test]
-    fn both_screen_requests_carry_the_trailing_spaces_switch() {
+    fn both_screen_requests_ask_for_trailing_spaces_and_modes() {
         let pty = PtyId::parse(ID).unwrap();
-        let screen = |keep| screen_params(&pty, json!({"scrollback": 2000}), keep);
-        let subscribe = |keep| screen_params(&pty, json!({"read_only": false}), keep);
-        // Off, as the 9a98bf14 pin takes them: no field it doesn't know.
         assert_eq!(
-            Value::Object(screen(false)),
-            json!({"pty_id": ID, "scrollback": 2000})
+            Value::Object(screen_params(&pty).unwrap()),
+            json!({"pty_id": ID, "scrollback": 2000, "keep_trailing_spaces": true, "include_modes": true})
         );
         assert_eq!(
-            Value::Object(subscribe(false)),
-            json!({"pty_id": ID, "read_only": false})
+            Value::Object(subscribe_params(&pty).unwrap()),
+            json!({"pty_id": ID, "read_only": false, "keep_trailing_spaces": true, "include_modes": true})
         );
-        // Turned on, both ask for it.
-        assert_eq!(screen(true)["keep_trailing_spaces"], json!(true));
-        assert_eq!(subscribe(true)["keep_trailing_spaces"], json!(true));
     }
 
     fn view(after: u64) -> (Arc<View>, mpsc::Receiver<ViewEvent>) {
@@ -726,6 +731,29 @@ mod unit_tests {
                 data: "after".into()
             }
         );
+    }
+
+    #[test]
+    fn a_snapshot_mid_stream_redraws_with_the_modes_it_carries() {
+        // rlxd's own catch-up for a stream that lagged: the stream asked for modes, so its
+        // snapshot has them, and the view is redrawn into them.
+        let (v, rx) = view(0);
+        let mut data = json!({
+            "pty_id": ID, "text": "x\n", "cursor": {"x": 1, "y": 0, "visible": true},
+            "cols": 80, "rows": 24, "alternate": false, "history": 0, "exited": false,
+            "seq": 9, "main_screen": null,
+            "modes": {
+                "scroll_region": [0, 23], "wrap": true, "insert": false, "origin": false,
+                "cursor_keys_app": true, "keypad_app": false,
+                "mouse": {"standard": true, "button": false, "any": false, "sgr": true, "utf8": false},
+                "bracketed_paste": true, "focus_events": false, "extended_keys": 0
+            }
+        });
+        assert_eq!(step(&v, event(9, "pty.snapshot", data.take())), Step::Go);
+        let Ok(ViewEvent::Screen { data, .. }) = rx.try_recv() else {
+            panic!("a screen");
+        };
+        assert_eq!(data, "x\x1b[0m\x1b[?1h\x1b[?1000h\x1b[?1006h\x1b[1;2H");
     }
 
     #[test]
