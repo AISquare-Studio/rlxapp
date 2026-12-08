@@ -136,6 +136,14 @@ impl TestRlxd {
         }
     }
 
+    /// Kills `pty`, as `rlx fleet` would: from the test's own cli connection.
+    pub fn kill(&self, pty: &PtyTarget) {
+        self.call(
+            concat!("pty", ".kill"),
+            json!({"pty_id": pty.pty_id.as_str()}),
+        );
+    }
+
     pub fn list(&self) -> Vec<PtyInfo> {
         serde_json::from_value(self.call("pty.list", json!({}))["ptys"].clone()).unwrap()
     }

@@ -7,9 +7,10 @@
 //! 1. It never starts or stops rlxd, and never spawns or kills a PTY: every request is a
 //!    method off the allowlist ([`crate::terminal::allowlist::RLXD_METHODS`]). Lifecycle is
 //!    `rlx fleet …`'s.
-//! 2. It connects lazily. A request connection is held only while the agent list has an rlxd
-//!    agent ([`RlxdBackend::keep`]) or an rlxd view is open, and each open view holds its
-//!    stream's connection; with neither, it holds nothing, so rlx's cleanup can wind rlxd down.
+//! 2. It connects lazily. The request connection is held only while a view of a live PTY is
+//!    open, and each such view holds its stream's connection. Listing PTYs (or a write, or a
+//!    status) with no such view connects, asks, and lets go; once the last view closes or its
+//!    PTY ends, it holds nothing, so rlx's cleanup can wind rlxd down.
 //! 3. With no rlxd serving the home, it says [`conn::NOT_RUNNING`] and starts nothing; an rlxd
 //!    too old for PTYs, or of another protocol, is [`conn::NEEDS`].
 //! 4. A PTY is resized only by the explicit ⋯ action ([`TerminalBackend::resize`]), never
@@ -47,6 +48,7 @@ use rlxd_client::proto::{
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 /// What the screen says when there is no home to find rlxd at.
@@ -98,6 +100,9 @@ struct View {
     state: Mutex<ViewState>,
     /// Shuts the stream's connection, so its reader ends.
     closer: Closer,
+    /// Its stream has ended (the PTY's program, or the stream): it holds no connection.
+    /// Apart from `state`, so [`Shared::holds`] reads it under `inner` alone (lock order).
+    over: AtomicBool,
 }
 
 struct ViewState {
@@ -170,8 +175,6 @@ impl ViewState {
 
 #[derive(Default)]
 struct Inner {
-    /// The last agent list had an rlxd agent.
-    wanted: bool,
     views: HashMap<ViewId, Arc<View>>,
     next_view: ViewId,
 }
@@ -191,10 +194,21 @@ impl Shared {
             .ok_or_else(|| TerminalError::Unavailable(NO_HOME.into()))
     }
 
-    /// Whether a connection may be held: the list has an rlxd agent, or a view is open.
+    /// Whether a connection may be held: a view whose stream hasn't ended is open.
     fn holds(&self) -> bool {
-        let inner = lock(&self.inner);
-        inner.wanted || !inner.views.is_empty()
+        lock(&self.inner)
+            .views
+            .values()
+            .any(|v| !v.over.load(Ordering::SeqCst))
+    }
+
+    /// `view`'s stream has ended: its connection is shut (the closer's handle would keep it
+    /// open until the view closes), and the request connection is let go of unless another
+    /// view holds it.
+    fn over(&self, view: &View) {
+        view.closer.close();
+        view.over.store(true, Ordering::SeqCst);
+        self.release();
     }
 
     /// One request on the request connection, opened if it isn't (and closed again after, if
@@ -205,7 +219,7 @@ impl Shared {
         let mut control = lock(&self.control);
         if control.is_none() {
             let conn = Conn::open(home)?;
-            conn.limit_replies();
+            conn.limit_replies(true);
             *control = Some(conn);
         }
         let answer = match control.as_mut() {
@@ -337,8 +351,18 @@ fn step(view: &View, event: Event) -> Step {
 }
 
 /// A view's reader: its stream's events until it ends or the view is closed. It never waits
-/// on the view (sinks don't block), so rlxd never sees this app as a slow client.
-fn follow(mut conn: Conn, view: Arc<View>, shared: Weak<Shared>) {
+/// on the view (sinks don't block), so rlxd never sees this app as a slow client. Ended, it
+/// holds no connection ([`Shared::over`]), though the view stays open until the app closes it.
+fn follow(conn: Conn, view: Arc<View>, shared: Weak<Shared>) {
+    read_stream(conn, &view, &shared);
+    if let Some(shared) = shared.upgrade() {
+        shared.over(&view);
+    }
+}
+
+/// [`follow`]'s loop: the stream's events, until it ends (the view is sent its end) or the
+/// view is closed.
+fn read_stream(mut conn: Conn, view: &View, shared: &Weak<Shared>) {
     let reason = loop {
         let frame = conn.read();
         if lock(&view.state).closed {
@@ -351,14 +375,14 @@ fn follow(mut conn: Conn, view: Arc<View>, shared: Weak<Shared>) {
                 break "The agent's terminal is gone: its PTY was closed, or rlxd stopped."
                     .to_owned();
             }
-            Ok(Frame::Event(event)) => match step(&view, event) {
+            Ok(Frame::Event(event)) => match step(view, event) {
                 Step::Go => {}
                 Step::End(reason) => break reason,
                 Step::Resync => {
                     let Some(shared) = shared.upgrade() else {
                         return;
                     };
-                    if let Err(error) = shared.resync(&view) {
+                    if let Err(error) = shared.resync(view) {
                         break error.to_string();
                     }
                 }
@@ -387,13 +411,6 @@ impl RlxdBackend {
                 }),
             }),
         }
-    }
-
-    /// Whether the last agent list had an rlxd agent: only then (or while a view is open) is a
-    /// connection held. Without one, the request connection is let go of at once.
-    pub fn keep(&self, listed: bool) {
-        lock(&self.shared.inner).wanted = listed;
-        self.shared.release();
     }
 
     /// Whether the request connection is open (tests).
@@ -433,6 +450,9 @@ impl TerminalBackend for RlxdBackend {
         let pty = target.pty_id.clone();
         // The stream's own connection: one stream per connection.
         let mut stream = Conn::open(home)?;
+        // The first frame comes at once (the snapshot, or the refusal): a wedged rlxd isn't
+        // waited on for ever. After it, the stream waits as long as the PTY is quiet.
+        stream.limit_replies(true);
         let subscribe = Method::new("pty.subscribe")?;
         stream.send(
             subscribe,
@@ -456,9 +476,11 @@ impl TerminalBackend for RlxdBackend {
                 )));
             }
         };
+        stream.limit_replies(false);
         let view = Arc::new(View {
             pty: pty.clone(),
             closer: stream.closer(),
+            over: AtomicBool::new(false),
             state: Mutex::new(ViewState {
                 sink,
                 after: snapshot.seq,
@@ -487,8 +509,8 @@ impl TerminalBackend for RlxdBackend {
             state.screen(&screen);
         }
         if lock(&view.state).ended {
-            // Its program had ended: nothing more will come, so the stream isn't held.
-            view.closer.close();
+            // Its program had ended: nothing more will come, so neither connection is held.
+            self.shared.over(&view);
             return Ok(id);
         }
         let shared = Arc::downgrade(&self.shared);
@@ -627,6 +649,7 @@ mod unit_tests {
         let view = Arc::new(View {
             pty: PtyId::parse("0123456789abcdef0123456789abcdef").unwrap(),
             closer: Closer::none(),
+            over: AtomicBool::new(false),
             state: Mutex::new(ViewState {
                 sink,
                 after,

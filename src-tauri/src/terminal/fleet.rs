@@ -66,12 +66,17 @@ pub struct FleetRow {
     /// Where its server is asked (`tmux -S`), when its launch record places it.
     #[serde(default)]
     pub socket_at: Option<String>,
-    /// Held as another server's: its pane id is no pane of its own there.
-    #[serde(default)]
+    /// Held as another server's: its pane id is no pane of its own there. Read as a bool, and
+    /// a null (0.11.0 prints unused keys null) as false, so one null never loses the listing.
+    #[serde(default, deserialize_with = "null_is_false")]
     pub held: bool,
     /// "tmux" | "rlxd" (rlx 0.11.0). A row without one is tmux's.
     #[serde(default)]
     pub host: Option<String>,
+}
+
+fn null_is_false<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(Option::<bool>::deserialize(d)?.unwrap_or(false))
 }
 
 #[derive(Debug, Deserialize)]
@@ -537,6 +542,18 @@ mod tests {
             serde_json::to_value(&agents[0]).unwrap()["target"]["host"],
             "tmux"
         );
+    }
+
+    #[test]
+    fn a_null_held_is_not_held_and_the_listing_still_reads() {
+        let listing = MIXED.replacen(r#""held": false"#, r#""held": null"#, 1);
+        assert_ne!(listing, MIXED);
+        let listing: FleetListing = serde_json::from_str(&listing).unwrap();
+        assert_eq!(listing.agents.len(), 3);
+        assert!(listing.agents.iter().all(|r| !r.held));
+        let held = MIXED.replacen(r#""held": false"#, r#""held": true"#, 1);
+        let held: FleetListing = serde_json::from_str(&held).unwrap();
+        assert!(held.agents[0].held);
     }
 
     #[test]

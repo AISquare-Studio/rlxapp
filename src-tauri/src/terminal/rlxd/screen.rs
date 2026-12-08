@@ -6,10 +6,15 @@
 //! first when asked for. So the rows go out as tmux's seed writes them, each after an SGR
 //! reset, and a view shows an rlxd agent as it shows a tmux one.
 //!
-//! A screen carries no modes (mouse reporting, keypad, scroll region): rlxd honours them for
-//! input itself (`keys` are encoded as the program's modes need), and a program that sets them
-//! again is followed as it does.
+//! A screen carries no terminal modes yet, and no main screen under an alternate one ([`seed`]
+//! says what a follow-up does with rlx 0.11.0 #95's). Until then a view opened (or redrawn)
+//! after its program set them is a fresh terminal's: rlxd still encodes `keys` as the
+//! program's modes need, but the view doesn't send mouse events while a program tracks the
+//! mouse, output inside a scroll region draws wrong, and the main screen isn't restored when
+//! the program leaves the alternate one, each until the program sets or redraws it again.
 
+use crate::terminal::tmux;
+use crate::terminal::tmux::screen::Facts;
 use rlxd_client::proto::PtyScreen;
 
 /// History lines a view is given when it opens, as tmux's ([`super::super::tmux::screen::SEED_HISTORY`]).
@@ -21,48 +26,36 @@ pub fn rows(screen: &PtyScreen) -> Vec<&str> {
     text.split('\n').collect()
 }
 
-/// What a fresh terminal of `screen.cols` x `screen.rows` must be written to show it: its
-/// history, its screen (on the alternate screen when the program is), then the cursor.
+/// What a fresh terminal of `screen.cols` x `screen.rows` must be written to show it, written
+/// by tmux's seed ([`tmux::screen::seed`]) as it writes a pane: its history, its screen (on
+/// the alternate screen when the program is), the modes, then the cursor.
+///
+/// rlxd at the 9a98bf14 pin sends no modes and no main screen under an alternate one, so
+/// [`facts`] gives a fresh terminal's modes and nothing goes under the alternate screen. rlx
+/// 0.11.0 #95 adds them (opt-in `include_modes`): a follow-up fills [`facts`]' mode fields
+/// from the reply's `modes` and passes its `main_screen` as tmux's seed is given
+/// `capture-pane -a`, here and nowhere else.
 pub fn seed(screen: &PtyScreen) -> String {
-    let lines = rows(screen);
-    let split = lines.len().saturating_sub(usize::from(screen.rows));
-    let (history, visible) = lines.split_at(split);
-    let mut out = String::with_capacity(screen.text.len() + 64);
-    let mut first = true;
-    let mut put = |out: &mut String, line: &str| {
-        if !first {
-            out.push_str("\x1b[0m\r\n");
-        }
-        first = false;
-        out.push_str(line);
-    };
-    for line in history {
-        put(&mut out, line);
+    let none: [&str; 0] = [];
+    tmux::screen::seed(&facts(screen), &rows(screen), &none)
+}
+
+/// `screen` as the facts tmux's seed reads: its size, its cursor and the screen in use, and
+/// every mode as a fresh terminal has it (rlxd sends none yet: [`seed`]).
+fn facts(screen: &PtyScreen) -> Facts {
+    Facts {
+        cols: screen.cols,
+        rows: screen.rows,
+        cursor_x: screen.cursor.x,
+        cursor_y: screen.cursor.y,
+        cursor_visible: screen.cursor.visible,
+        alternate: screen.alternate,
+        history: screen.history,
+        wrap: true,
+        region_top: 0,
+        region_bottom: screen.rows.saturating_sub(1),
+        ..Facts::default()
     }
-    if screen.alternate {
-        // The main screen under it is not in a screen: the alternate one goes over the history.
-        out.push_str("\x1b[0m\x1b[?1049h\x1b[H\x1b[2J");
-        for (i, line) in visible.iter().enumerate() {
-            if i > 0 {
-                out.push_str("\x1b[0m\r\n");
-            }
-            out.push_str(line);
-        }
-    } else {
-        for line in visible {
-            put(&mut out, line);
-        }
-    }
-    out.push_str("\x1b[0m");
-    if !screen.cursor.visible {
-        out.push_str("\x1b[?25l");
-    }
-    out.push_str(&format!(
-        "\x1b[{};{}H",
-        screen.cursor.y + 1,
-        screen.cursor.x + 1
-    ));
-    out
 }
 
 /// Why a PTY's program ended, for the view: its exit status, the signal that ended it, or

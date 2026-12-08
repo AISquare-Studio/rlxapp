@@ -37,9 +37,10 @@ pub const NOT_RUNNING: &str = "rlxd isn't running";
 pub const NEEDS: &str = "needs rlx 0.11.0";
 /// The client name `hello` gives.
 pub const CLIENT: &str = "rlx.app";
-/// How long a request on a request connection may wait for its reply (macOS, Linux).
+/// How long a request on a request connection may wait for its reply (macOS, Linux); shorter
+/// in tests, so one can outwait it.
 #[cfg(unix)]
-const REPLY_LIMIT: Duration = Duration::from_secs(10);
+pub(crate) const REPLY_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 10 });
 
 /// One frame from rlxd: a reply (it has `ok`) or an event.
 #[derive(Debug)]
@@ -99,10 +100,16 @@ impl Conn {
     }
 
     /// Requests on this connection wait at most [`REPLY_LIMIT`] for their reply (a stream's
-    /// connection waits as long as its PTY is quiet).
-    pub fn limit_replies(&self) {
+    /// connection waits so only for its first frame: then as long as its PTY is quiet). On
+    /// Windows std has no read timeout for a pipe: there is no limit.
+    pub fn limit_replies(&self, limited: bool) {
         #[cfg(unix)]
-        let _ = self.reader.get_ref().set_read_timeout(Some(REPLY_LIMIT));
+        let _ = self
+            .reader
+            .get_ref()
+            .set_read_timeout(limited.then_some(REPLY_LIMIT));
+        #[cfg(not(unix))]
+        let _ = limited;
     }
 
     pub fn closer(&self) -> Closer {

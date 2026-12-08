@@ -214,18 +214,21 @@ impl Terminals {
             _ => Vec::new(),
         };
         let mut agents = fleet::join(&panes, &listings);
-        let rlxd_agents = agents.iter().any(|a| a.host == Host::Rlxd);
+        // Only a running rlxd agent (one with a PTY) has anything to ask rlxd about: an ended
+        // one's row (`fleet ls --all` keeps them) has none.
+        let rlxd_agents = agents
+            .iter()
+            .any(|a| matches!(a.target, Some(Target::Rlxd(_))));
         if let Some(error) = no_panes
             && !rlxd_agents
         {
             // A tmux-only fleet with no server: as before rlxd, "No rlx fleet is running".
             // Nothing is listed now, so nothing may be opened.
             self.listed().clear();
-            ready.rlxd.keep(false);
             return Err(error);
         }
-        // rlxd is asked only while the list has an rlxd agent (lazy: rule 2).
-        ready.rlxd.keep(rlxd_agents);
+        // rlxd is asked only when the list has a running rlxd agent; the connection is let go
+        // of after unless a view holds it (lazy: rule 2).
         if rlxd_agents {
             let ptys = match ready.rlxd.list_panes() {
                 Ok(ptys) => Ptys::Listed(
@@ -585,6 +588,8 @@ mod fleet_tests {
         assert_eq!(agents.len(), 1);
         assert_eq!((agents[0].host, agents[0].cols), (Host::Rlxd, Some(80)));
         assert_eq!(agents[0].target.as_ref(), Some(&mine));
+        // Listing asked rlxd and let go: with no view open, no connection is held.
+        eventually(LIMIT, "no tui client", || rlxd.tui_clients() == 0);
         // Another PTY of the same rlxd, unlisted, is refused.
         assert!(refused(&theirs));
         let not_opened = |result: Result<(), TerminalError>| matches!(result, Err(TerminalError::Refused(ref why)) if why == NOT_OPENED);
@@ -596,13 +601,55 @@ mod fleet_tests {
         terminals.close(view);
         assert!(not_opened(terminals.write(view, text())));
         assert!(not_opened(terminals.resize(view, 80, 24)));
-        // Listed, an rlxd agent holds the request connection...
-        eventually(LIMIT, "one tui client", || rlxd.tui_clients() == 1);
-        // ... and once the list has none, it is let go of: rlxd sees no tui client.
+        // The view closed (the screen left): still listed, nothing is held.
+        eventually(LIMIT, "no tui client", || rlxd.tui_clients() == 0);
+        // A view left open whose PTY then ends, with no list after: nothing is held either.
+        let (sink, rx) = recorder();
+        let view = terminals.open(&mine, sink).unwrap();
+        let mut shown = Shown::default();
+        shown.until(&rx, LIMIT, |s| !s.screens.is_empty());
+        assert_eq!(rlxd.tui_clients(), 2);
+        let Target::Rlxd(pty) = &mine else {
+            unreachable!()
+        };
+        rlxd.kill(pty);
+        shown.until(&rx, LIMIT, |s| s.ended.is_some());
+        eventually(LIMIT, "no tui client", || rlxd.tui_clients() == 0);
+        terminals.close(view);
         list(&dir, &[]);
         assert_eq!(terminals.agents(), Err(TerminalError::NoFleet));
-        eventually(LIMIT, "no tui client", || rlxd.tui_clients() == 0);
         assert!(refused(&mine), "the list no longer shows it");
+    }
+
+    /// An ended rlxd agent's row ([`fleet`] lists them: `fleet ls --all`).
+    fn ended(mut row: serde_json::Value) -> serde_json::Value {
+        row["state"] = "exited".into();
+        row["agent"]["ended_at"] = "2026-12-07T11:00:00Z".into();
+        row
+    }
+
+    #[test]
+    fn a_list_whose_only_rlxd_agent_has_ended_never_asks_rlxd() {
+        let Some(rlxd) = TestRlxd::start() else {
+            return;
+        };
+        let pty = rlxd.spawn("sleep 600");
+        rlxd.kill(&pty);
+        let dir = scratch(&rlxd);
+        list(
+            &dir,
+            &[ended(row("coder-old", None, Some(pty.pty_id.as_str())))],
+        );
+        let terminals = Terminals::with(
+            no_server(rlxd.home(), &dir),
+            rlxd.backend(),
+            Some(fake_rlx(&dir)),
+            None,
+        );
+        // Nothing to open, and no tmux server: as a tmux-only fleet's ended agents, no fleet.
+        assert_eq!(terminals.agents(), Err(TerminalError::NoFleet));
+        assert_eq!(rlxd.tui_clients(), 0);
+        assert!(!terminals.get().rlxd.connected());
     }
 
     #[test]
@@ -715,7 +762,7 @@ mod fleet_tests {
         eventually(LIMIT, "the control client detached", || {
             server.clients().is_empty()
         });
-        // Still listed: the request connection stays, the stream's is gone.
-        eventually(LIMIT, "one tui client", || rlxd.tui_clients() == 1);
+        // Still listed, but with no view open neither connection is held.
+        eventually(LIMIT, "no tui client", || rlxd.tui_clients() == 0);
     }
 }

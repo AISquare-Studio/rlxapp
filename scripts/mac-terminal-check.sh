@@ -44,6 +44,8 @@
 # sees only these. It measures idle CPU and memory with no view, agent-1's view alone and
 # agent-pty's alone (the server columns are tmux's and rlxd's), shoots agent-pty's view in both
 # themes, and checks that the app's quit leaves rlxd and its PTY running, with no tui client.
+# It checks the lazy connection too: with the agent list shown and no rlxd view open, rlxd has
+# no tui client; with agent-pty's view open, two (its stream and the request connection).
 #
 # Shots need Screen Recording for the app that runs this shell (`screencapture -l <window>`,
 # the app's window only, never the full screen). Without it, the shots are skipped and said so.
@@ -358,6 +360,7 @@ rlxd_part() {
     echo "|---|---|---|---|---|---|---|---|---|---|---|"
   } >"$rlxd_table"
   wait_note rlxd-views-0
+  tui_is 0 "the agent list is shown (agent-pty in it) with no view open"
   ((measure)) && rlxd_sample "none"
   go go-tmux
   wait_note rlxd-tmux
@@ -366,6 +369,7 @@ rlxd_part() {
   go go-rlxd
   wait_note rlxd-rlxd
   asq_clients 0 || die "closing agent-1's view left its tmux client"
+  tui_is 2 "agent-pty's view is open (its stream and the request connection)"
   ((measure)) && rlxd_sample "agent-pty (rlxd), focused"
   go go-shots
   for shot in rlxd-dark rlxd-light; do
@@ -389,6 +393,18 @@ rlxd_part() {
   else
     die "FAIL rlxd quit: PTYs before/after differ, $tui tui connections remain, or rlxd's pid is $still (was $rlxd_pid)"
   fi
+}
+# rlxd's tui connections come to `want` within 5 s (the lazy rule; rlxd counts a closed one
+# gone once it reads the close), or the check fails.
+tui_is() {
+  local want="$1" when="$2" tui
+  for _ in $(seq 1 20); do
+    tui=$(R status --json | json data.clients.tui)
+    [[ "$tui" == "$want" ]] && break
+    sleep 0.25
+  done
+  [[ "$tui" == "$want" ]] || die "FAIL rlxd lazy: $tui tui connections, not $want, when $when"
+  say "PASS rlxd lazy: $want tui connections when $when"
 }
 rlxd_pid=""
 tmux_server=""
@@ -420,6 +436,7 @@ report() {
       cat "$rlxd_table"
     fi
     echo
+    echo "rlxd lazy: no tui connection with the agent list shown and no view open; two with agent-pty's view open."
     echo "rlxd quit: rlxd and its PTY run on (same pid, not exited), no tui connection left."
   fi
   sed -n 's/^diagnose \([a-z-]*\) /The shown view before the \1 shot (sizes, readPixels after an echo, CSP): /p' "$notes"

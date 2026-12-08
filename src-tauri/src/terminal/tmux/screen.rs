@@ -150,7 +150,7 @@ pub const SEED_HISTORY: u32 = 2000;
 ///
 /// `lines` is `capture-pane -p -e -N -S -<SEED_HISTORY>`: history, then the screen in use.
 /// `saved` is `capture-pane -a -q -p -e -N`: the main screen while the alternate one is on.
-pub fn seed(facts: &Facts, lines: &[String], saved: &[String]) -> String {
+pub fn seed<S: AsRef<str>>(facts: &Facts, lines: &[S], saved: &[S]) -> String {
     let rows = usize::from(facts.rows);
     let split = lines.len().saturating_sub(rows);
     let (history, screen) = lines.split_at(split);
@@ -164,22 +164,22 @@ pub fn seed(facts: &Facts, lines: &[String], saved: &[String]) -> String {
         out.push_str(line);
     };
     for line in history {
-        put(&mut out, line);
+        put(&mut out, line.as_ref());
     }
     if facts.alternate {
         for line in saved {
-            put(&mut out, line);
+            put(&mut out, line.as_ref());
         }
         out.push_str("\x1b[0m\x1b[?1049h\x1b[H\x1b[2J");
         for (i, line) in screen.iter().enumerate() {
             if i > 0 {
                 out.push_str("\x1b[0m\r\n");
             }
-            out.push_str(line);
+            out.push_str(line.as_ref());
         }
     } else {
         for line in screen {
-            put(&mut out, line);
+            put(&mut out, line.as_ref());
         }
     }
     out.push_str("\x1b[0m");

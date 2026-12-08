@@ -56,7 +56,6 @@ fn lists_the_ptys_of_its_home() {
     let a = rlxd.spawn("sleep 600");
     let b = rlxd.spawn("sleep 600");
     let backend = rlxd.backend();
-    backend.keep(true);
     assert_eq!(backend.status(), Status::Ready);
     let listed = backend.list_panes().unwrap();
     let ids: Vec<_> = listed.iter().map(|p| p.pty_id.as_str()).collect();
@@ -401,7 +400,34 @@ fn closing_views_leaves_rlxd_and_its_ptys_running() {
 }
 
 #[test]
-fn the_connection_is_held_only_while_an_rlxd_agent_is_listed_or_a_view_is_open() {
+fn a_quiet_view_outlasts_the_reply_limit() {
+    let Some(rlxd) = TestRlxd::start() else {
+        return;
+    };
+    let pty = rlxd.spawn(ECHO);
+    printed(&rlxd, &pty, "ready");
+    let backend = rlxd.backend();
+    let (sink, rx) = recorder();
+    let view = backend.open(&pty, sink).unwrap();
+    let mut shown = Shown::default();
+    shown.until(&rx, LIMIT, |s| !s.screens.is_empty());
+    // Its stream waited at most the limit for its first frame, and as long as it likes after.
+    std::thread::sleep(super::conn::REPLY_LIMIT + Duration::from_secs(1));
+    backend
+        .write(
+            view,
+            Input::Text {
+                data: "still\r".into(),
+            },
+        )
+        .unwrap();
+    shown.until(&rx, LIMIT, |s| s.output.contains("got:still"));
+    assert!(shown.ended.is_none());
+    backend.close(view);
+}
+
+#[test]
+fn the_connection_is_held_only_while_a_view_is_open() {
     let Some(rlxd) = TestRlxd::start() else {
         return;
     };
@@ -409,20 +435,18 @@ fn the_connection_is_held_only_while_an_rlxd_agent_is_listed_or_a_view_is_open()
     let backend = rlxd.backend();
     // Made, it connects to nothing.
     assert_eq!(rlxd.tui_clients(), 0);
-    // The list has an rlxd agent: rlxd is asked, and the connection is held.
-    backend.keep(true);
+    // Asked with no view open, it connects, asks, and lets go: rlxd sees no tui client.
+    assert_eq!(backend.status(), Status::Ready);
     backend.list_panes().unwrap();
-    assert!(backend.connected());
-    assert_eq!(rlxd.tui_clients(), 1);
-    // The next list has none: it is let go of, and rlxd sees no tui client.
-    backend.keep(false);
     assert!(!backend.connected());
     eventually(LIMIT, "no tui client", || rlxd.tui_clients() == 0);
-    // A view holds its stream and the request connection, listed or not, until it closes.
+    // A view holds its stream and the request connection until it closes.
     let (sink, rx) = recorder();
     let view = backend.open(&pty, sink).unwrap();
     Shown::default().until(&rx, LIMIT, |s| !s.screens.is_empty());
     assert_eq!(rlxd.tui_clients(), 2);
+    backend.list_panes().unwrap();
+    assert!(backend.connected());
     backend.close(view);
     assert!(!backend.connected());
     eventually(LIMIT, "no tui client", || rlxd.tui_clients() == 0);
@@ -430,6 +454,64 @@ fn the_connection_is_held_only_while_an_rlxd_agent_is_listed_or_a_view_is_open()
     backend.list_panes().unwrap();
     assert!(!backend.connected());
     eventually(LIMIT, "no tui client", || rlxd.tui_clients() == 0);
+}
+
+#[test]
+fn a_view_whose_pty_ends_holds_no_connection_though_it_is_still_open() {
+    let Some(rlxd) = TestRlxd::start() else {
+        return;
+    };
+    let a = rlxd.spawn("sleep 600");
+    let b = rlxd.spawn("read line; exit 3");
+    let backend = rlxd.backend();
+    let mut shown = Vec::new();
+    let mut views = Vec::new();
+    for pty in [&a, &b] {
+        let (sink, rx) = recorder();
+        views.push(backend.open(pty, sink).unwrap());
+        let mut s = Shown::default();
+        s.until(&rx, LIMIT, |s| !s.screens.is_empty());
+        shown.push((s, rx));
+    }
+    // Two streams and the request connection.
+    assert_eq!(rlxd.tui_clients(), 3);
+    // a's PTY is killed (rlx's doing; the test's cli connection here). Its view, still open
+    // (the app hasn't closed it), says so; its stream is gone, and b's view holds the rest.
+    rlxd.kill(&a);
+    let (s, rx) = &mut shown[0];
+    s.until(rx, LIMIT, |s| s.ended.is_some());
+    eventually(LIMIT, "b's stream and the request connection", || {
+        rlxd.tui_clients() == 2
+    });
+    assert!(backend.connected());
+    // b's program ends: with no list and no close after, nothing is held.
+    backend
+        .write(views[1], Input::Text { data: "x\r".into() })
+        .unwrap();
+    let (s, rx) = &mut shown[1];
+    s.until(rx, LIMIT, |s| s.ended.is_some());
+    eventually(LIMIT, "no tui client", || rlxd.tui_clients() == 0);
+    assert!(!backend.connected());
+    // A write to an ended view says why, and holds nothing after.
+    assert!(matches!(
+        backend.write(views[0], Input::Text { data: "x".into() }),
+        Err(TerminalError::NotFound(_))
+    ));
+    assert!(matches!(
+        backend.write(views[1], Input::Text { data: "x".into() }),
+        Err(TerminalError::Refused(_))
+    ));
+    assert!(!backend.connected());
+    // Opened again, b (kept, exited) shows its last screen, says it ended, and holds nothing.
+    let (sink, rx) = recorder();
+    let again = backend.open(&b, sink).unwrap();
+    Shown::default().until(&rx, LIMIT, |s| s.ended.is_some());
+    assert!(!backend.connected());
+    eventually(LIMIT, "no tui client", || rlxd.tui_clients() == 0);
+    for view in views.into_iter().chain([again]) {
+        backend.close(view);
+    }
+    assert_eq!(rlxd.tui_clients(), 0);
 }
 
 /// rlxd processes running now, by pid (`ps`), but the harness's own private ones (the other
@@ -458,7 +540,6 @@ fn with_no_rlxd_it_says_so_and_starts_none() {
     let home = temp_home("none");
     let before = rlxd_pids();
     let backend = RlxdBackend::new(Some(home.clone()));
-    backend.keep(true);
     let not_running = TerminalError::Unavailable(NOT_RUNNING.into());
     assert_eq!(
         backend.status(),
@@ -492,7 +573,6 @@ fn child_app_holding_rlxd_views() {
         return;
     };
     let backend = RlxdBackend::new(Some(home.into()));
-    backend.keep(true);
     let mut receivers = Vec::new();
     for pty in backend.list_panes().unwrap() {
         let (sink, rx) = recorder();
