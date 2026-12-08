@@ -5,7 +5,7 @@ use super::conn::NOT_RUNNING;
 use super::testkit::{LIMIT, TestRlxd, ptys, temp_home};
 use super::{RlxdBackend, too_large};
 use crate::terminal::backend::{
-    Input, PtyId, PtyTarget, Status, TerminalBackend, TerminalError, ViewEvent,
+    Input, PaneTarget, PtyId, PtyTarget, Status, TerminalBackend, TerminalError, ViewEvent,
 };
 use crate::terminal::tmux::control::HIGH_WATER;
 use crate::terminal::tmux::testkit::{Shown, TestServer, eventually, recorder};
@@ -80,7 +80,8 @@ fn open_shows_the_current_screen_with_colours_as_tmux_captures_it_then_streams()
     assert!(data.contains("\x1b[31mRED"), "no colour in {data:?}");
     assert!(data.contains(" ready"));
 
-    // The same output in a tmux pane of the same size: the view's rows are tmux's capture.
+    // The same output in a tmux pane of the same size: the view's rows are tmux's capture, as
+    // tmux's seed takes it (trailing spaces kept).
     if let Some(server) = TestServer::start(ECHO) {
         let pane = server.first_pane();
         eventually(LIMIT, "the pane printed", || {
@@ -88,7 +89,7 @@ fn open_shows_the_current_screen_with_colours_as_tmux_captures_it_then_streams()
                 .tmux_ok(&["capture-pane", "-p", "-t", &pane])
                 .contains("ready")
         });
-        let capture = server.tmux_ok(&["capture-pane", "-p", "-e", "-t", &pane]);
+        let capture = server.tmux_ok(&["capture-pane", "-p", "-e", "-N", "-t", &pane]);
         let tmux_rows: Vec<String> = capture
             .strip_suffix('\n')
             .unwrap_or(&capture)
@@ -108,6 +109,251 @@ fn open_shows_the_current_screen_with_colours_as_tmux_captures_it_then_streams()
     };
     backend.write(view, enter).unwrap();
     shown.until(&rx, LIMIT, |s| s.output.contains("got:héllo"));
+    backend.close(view);
+}
+
+/// What a view has been sent so far, as one stream of bytes for a fresh terminal: its last
+/// screen, then the output after it.
+fn view_bytes(shown: &Shown) -> String {
+    let (_, _, screen) = shown.screens.last().expect("a screen");
+    format!("{screen}{}", shown.output)
+}
+
+/// Waits until `replay` (a fresh terminal written what a view was sent: [`TestRlxd::replay`])
+/// shows what `agent` shows: the same rows in their colours, the same cursor, screen and
+/// modes, and the same main screen under an alternate one. Fails with both, if it never
+/// does. Rows are compared as they show, without `-N`'s allocated widths
+/// ([`TestRlxd::screen_with_modes`]).
+fn shows_the_same(rlxd: &TestRlxd, replay: &PtyTarget, agent: &PtyTarget) {
+    let whole = |pty: &PtyTarget| {
+        let s = rlxd.screen_with_modes(pty, false);
+        (s.text, s.cursor, s.alternate, s.modes, s.main_screen)
+    };
+    let start = Instant::now();
+    loop {
+        let (view, theirs) = (whole(replay), whole(agent));
+        if view == theirs {
+            return;
+        }
+        if start.elapsed() > LIMIT {
+            assert_eq!(view, theirs, "the view's terminal (left) isn't the agent's");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The first screen a tmux view of `script` in a `cols` x `rows` pane is sent, once the pane
+/// shows `ready`; `None` with no tmux to test with.
+fn tmux_first_screen(script: &str, cols: u16, rows: u16, ready: &str) -> Option<String> {
+    let server = TestServer::start("sleep 600")?;
+    let (cols, rows) = (cols.to_string(), rows.to_string());
+    let pane = server
+        .tmux_ok(&[
+            "new-session",
+            "-d",
+            "-s",
+            "same",
+            "-x",
+            &cols,
+            "-y",
+            &rows,
+            "-P",
+            "-F",
+            "#{pane_id}",
+            script,
+        ])
+        .trim()
+        .to_owned();
+    eventually(LIMIT, "the pane printed", || {
+        server
+            .tmux_ok(&["capture-pane", "-p", "-t", &pane])
+            .contains(ready)
+    });
+    let backend = server.backend();
+    let (sink, rx) = recorder();
+    let target = PaneTarget {
+        socket: server.socket.clone(),
+        pane_id: pane,
+    };
+    let view = backend.open(&target, sink).unwrap();
+    let mut shown = Shown::default();
+    shown.until(&rx, LIMIT, |s| !s.screens.is_empty());
+    backend.close(view);
+    Some(shown.screens[0].2.clone())
+}
+
+/// The reporter's bar (rlx's own #92 test) for `row`: two spaces, then 48 cells each on its
+/// own truecolour background. In a 50-wide PTY it reaches the edge, and a capture without
+/// `-N` drops its last coloured cell with the trailing spaces.
+fn bar(row: u32) -> String {
+    let mut text = "  ".to_owned();
+    for i in 0..48 {
+        text.push_str(&format!("\x1b[48;2;{};{};{row}m ", i * 5, 255 - i * 5));
+    }
+    text
+}
+
+#[test]
+fn a_bar_s_last_coloured_cell_is_in_the_first_screen() {
+    let Some(rlxd) = TestRlxd::start() else {
+        return;
+    };
+    let file = rlxd.file("bars");
+    let bars: String = (0..10)
+        .map(|row| format!("{}\x1b[0m\n", bar(row)))
+        .collect();
+    std::fs::write(&file, bars).unwrap();
+    let script = format!("cat '{}'; printf end; exec sleep 600", file.display());
+    let pty = rlxd.spawn_sized(&script, 50, 6);
+    printed(&rlxd, &pty, "end");
+    let backend = rlxd.backend();
+    let (sink, rx) = recorder();
+    let view = backend.open(&pty, sink).unwrap();
+    let mut shown = Shown::default();
+    shown.until(&rx, LIMIT, |s| !s.screens.is_empty());
+    let (cols, rows, data) = shown.screens[0].clone();
+    assert_eq!((cols, rows), (50, 6));
+    // Every bar is in it as the program printed it, all 48 coloured cells to the edge: the
+    // five on the screen and the five in its history (each after the reset tmux's capture
+    // puts at the start of a row that follows a coloured one).
+    let shown_rows: Vec<&str> = data.split("\x1b[0m\r\n").collect();
+    assert_eq!(shown_rows.len(), 11, "{data:?}");
+    for row in 0..10 {
+        let printed = shown_rows[row as usize].trim_start_matches("\x1b[49m");
+        assert_eq!(printed, bar(row), "bar {row}");
+    }
+    // A fresh terminal written this first screen shows what the PTY shows, and keeps every
+    // bar's last cell in its colour.
+    let replay = rlxd.replay(&view_bytes(&shown), 50, 6);
+    shows_the_same(&rlxd, &replay, &pty);
+    let kept = rlxd.screen_with_modes(&replay, true).text;
+    for row in 5..10 {
+        assert!(kept.contains(&bar(row)), "bar {row} in {kept:?}");
+    }
+    // And it is what a tmux view of the same program at the same size is sent, byte for byte.
+    if let Some(tmux) = tmux_first_screen(&script, 50, 6, "end") {
+        assert_eq!(data, tmux);
+    }
+    backend.close(view);
+}
+
+/// A program that tracks the mouse in SGR form (1000, 1006), sets a scroll region (rows 3 to
+/// 6, a header above it and a footer below) and the application keypad, then echoes each line
+/// it reads into the region, at its bottom.
+const MODES: &str = "stty -echo; \
+    printf 'header\\033[10;1Hfooter\\033[3;6r\\033[?1000h\\033[?1006h\\033=\\033[6;1Hready'; \
+    while read line; do printf '\\n%s' \"$line\"; done";
+
+#[test]
+fn a_view_opened_after_its_program_set_modes_takes_them_on() {
+    let Some(rlxd) = TestRlxd::start() else {
+        return;
+    };
+    let pty = rlxd.spawn_sized(MODES, 40, 10);
+    printed(&rlxd, &pty, "ready");
+    let set = rlxd
+        .screen_with_modes(&pty, true)
+        .modes
+        .expect("rlxd says the modes");
+    assert!(set.mouse.standard && set.mouse.sgr && set.keypad_app);
+    assert_eq!(set.scroll_region, [2, 5]);
+
+    // Opened fresh, after the program set them: the view's first screen sets them too.
+    let backend = rlxd.backend();
+    let (sink, rx) = recorder();
+    let view = backend.open(&pty, sink).unwrap();
+    let mut shown = Shown::default();
+    shown.until(&rx, LIMIT, |s| !s.screens.is_empty());
+    let first = shown.screens[0].2.clone();
+    // xterm.js reports clicks (1000) in SGR form (1006), and the region and keypad are on.
+    for (mode, what) in [
+        ("\x1b[?1000h", "mouse clicks"),
+        ("\x1b[?1006h", "SGR mouse"),
+        ("\x1b[3;6r", "the scroll region"),
+        ("\x1b=", "the application keypad"),
+    ] {
+        assert!(first.contains(mode), "no {what} in {first:?}");
+    }
+    assert!(!first.contains("\x1b[?1003h") && !first.contains("\x1b[?1002h"));
+    // It is what a tmux view of the same program at the same size is sent.
+    if let Some(tmux) = tmux_first_screen(MODES, 40, 10, "ready") {
+        assert_eq!(first, tmux);
+    }
+
+    // Six lines into the region: it scrolls between the header and the footer.
+    for n in 1..=6 {
+        let line = Input::Text {
+            data: format!("line {n}\r"),
+        };
+        backend.write(view, line).unwrap();
+    }
+    shown.until(&rx, LIMIT, |s| s.output.contains("line 6"));
+    printed(&rlxd, &pty, "line 6");
+    // A fresh terminal written what the view was sent draws it where the agent's does: the
+    // last four lines in the region, the header and footer as they were, the same cursor, and
+    // the same modes (the mouse in SGR form among them).
+    let replay = rlxd.replay(&view_bytes(&shown), 40, 10);
+    shows_the_same(&rlxd, &replay, &pty);
+    let drawn = rlxd.screen_with_modes(&replay, false);
+    let drawn_rows: Vec<&str> = drawn.text.lines().collect();
+    assert_eq!(drawn_rows[0], "header");
+    assert_eq!(&drawn_rows[2..6], ["line 3", "line 4", "line 5", "line 6"]);
+    assert_eq!(drawn_rows[9], "footer");
+    let modes = drawn.modes.unwrap();
+    assert!(modes.mouse.standard && modes.mouse.sgr && !modes.mouse.any);
+    backend.close(view);
+}
+
+/// A shell-like program that draws its main screen, then a full-screen one on the alternate
+/// screen (`?1049h`, which saves the cursor), and on a line read leaves it and goes on where
+/// it was.
+const ALTERNATE: &str = "stty -echo; printf 'main 1\\nmain 2\\n$ edit'; \
+    printf '\\033[?1049h\\033[H\\033[2JFULL SCREEN'; read line; \
+    printf '\\033[?1049l done\\n$ '; exec sleep 600";
+
+#[test]
+fn a_view_opened_on_the_alternate_screen_gets_the_main_screen_back_when_it_ends() {
+    let Some(rlxd) = TestRlxd::start() else {
+        return;
+    };
+    let pty = rlxd.spawn_sized(ALTERNATE, 40, 8);
+    printed(&rlxd, &pty, "FULL SCREEN");
+    let on = rlxd.screen_with_modes(&pty, false);
+    assert!(on.alternate);
+    let main = on.main_screen.flatten().expect("rlxd says the main screen");
+    assert!(main.text.starts_with("main 1\nmain 2\n$ edit"), "{main:?}");
+
+    // Opened while the program is on the alternate screen: the main one goes under it.
+    let backend = rlxd.backend();
+    let (sink, rx) = recorder();
+    let view = backend.open(&pty, sink).unwrap();
+    let mut shown = Shown::default();
+    shown.until(&rx, LIMIT, |s| !s.screens.is_empty());
+    let first = shown.screens[0].2.clone();
+    // The main screen, then the cursor it saved (after "$ edit"), then the alternate screen.
+    assert!(
+        first.starts_with("main 1") && first.contains("\x1b[0m\x1b[3;7H\x1b[?1049h"),
+        "{first:?}"
+    );
+
+    // The program leaves the alternate screen: the main screen is back, and it goes on from
+    // its cursor, in the view as in the agent's terminal.
+    backend
+        .write(view, Input::Text { data: "q\r".into() })
+        .unwrap();
+    // All of it: rlxd may stream the program's last write in more than one piece.
+    shown.until(&rx, LIMIT, |s| s.output.ends_with("done\r\n$ "));
+    printed(&rlxd, &pty, "done");
+    let replay = rlxd.replay(&view_bytes(&shown), 40, 8);
+    shows_the_same(&rlxd, &replay, &pty);
+    let drawn = rlxd.screen_with_modes(&replay, false);
+    assert!(!drawn.alternate);
+    assert!(
+        drawn.text.starts_with("main 1\nmain 2\n$ edit done\n$\n"),
+        "{:?}",
+        drawn.text
+    );
+    assert_eq!((drawn.cursor.x, drawn.cursor.y), (2, 3));
     backend.close(view);
 }
 

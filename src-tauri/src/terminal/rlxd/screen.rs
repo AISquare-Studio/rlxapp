@@ -1,49 +1,67 @@
 //! An rlxd screen (`pty.screen`'s reply, a `pty.snapshot`'s data) as what a fresh terminal
 //! must be written to show it, the way [`crate::terminal::tmux::screen::seed`] does for tmux.
 //!
-//! rlxd's `text` is byte for byte what `tmux capture-pane -e -p` prints for the same screen:
-//! SGR in tmux's forms and order, trailing spaces dropped, a newline after every row, history
-//! first when asked for. So the rows go out as tmux's seed writes them, each after an SGR
-//! reset, and a view shows an rlxd agent as it shows a tmux one.
+//! The app asks for every screen with `keep_trailing_spaces` and `include_modes` (rlx 0.11.0
+//! #92 and #95; [`super::screen_params`] and [`super::subscribe_params`]). Then rlxd's `text`
+//! is byte for byte what `tmux capture-pane -e -p -N` prints for the same screen: SGR in
+//! tmux's forms and order, each row's trailing spaces kept (so a cell an SGR coloured at a
+//! row's end is kept), a newline after every row, history first when asked for. Its `modes`
+//! are what tmux's formats say of a pane, and its `main_screen` what `capture-pane -a`
+//! prints. So the screen goes out through tmux's seed, as a pane's does, and a view shows an
+//! rlxd agent as it shows a tmux one.
 //!
-//! A screen carries no terminal modes yet, and no main screen under an alternate one ([`seed`]
-//! says what a follow-up does with rlx 0.11.0 #95's). Until then a view opened (or redrawn)
-//! after its program set them is a fresh terminal's: rlxd still encodes `keys` as the
-//! program's modes need, but the view doesn't send mouse events while a program tracks the
-//! mouse, output inside a scroll region draws wrong, and the main screen isn't restored when
-//! the program leaves the alternate one, each until the program sets or redraws it again.
+//! An rlxd from before #92 and #95 ignores both params: its text drops trailing spaces, and
+//! with no `modes` the view starts with a fresh terminal's ([`facts`]).
 
 use crate::terminal::tmux;
 use crate::terminal::tmux::screen::Facts;
-use rlxd_client::proto::PtyScreen;
+use rlxd_client::proto::{PtyMainScreen, PtyScreen};
 
 /// History lines a view is given when it opens, as tmux's ([`super::super::tmux::screen::SEED_HISTORY`]).
 pub use crate::terminal::tmux::screen::SEED_HISTORY;
 
+/// The rows `text` holds (a screen's `text`, or its main screen's): its history (when asked
+/// for), then the screen's rows.
+fn lines(text: &str) -> Vec<&str> {
+    let text = text.strip_suffix('\n').unwrap_or(text);
+    text.split('\n').collect()
+}
+
 /// The rows `screen.text` holds: its history (when asked for), then the screen's rows.
 pub fn rows(screen: &PtyScreen) -> Vec<&str> {
-    let text = screen.text.strip_suffix('\n').unwrap_or(&screen.text);
-    text.split('\n').collect()
+    lines(&screen.text)
+}
+
+/// The main screen under the alternate one, when the program is on that and rlxd said it.
+fn main_screen(screen: &PtyScreen) -> Option<&PtyMainScreen> {
+    match &screen.main_screen {
+        Some(Some(main)) if screen.alternate => Some(main),
+        _ => None,
+    }
 }
 
 /// What a fresh terminal of `screen.cols` x `screen.rows` must be written to show it, written
 /// by tmux's seed ([`tmux::screen::seed`]) as it writes a pane: its history, its screen (on
-/// the alternate screen when the program is), the modes, then the cursor.
-///
-/// rlxd at the 9a98bf14 pin sends no modes and no main screen under an alternate one, so
-/// [`facts`] gives a fresh terminal's modes and nothing goes under the alternate screen. rlx
-/// 0.11.0 #95 adds them (opt-in `include_modes`): a follow-up fills [`facts`]' mode fields
-/// from the reply's `modes` and passes its `main_screen` as tmux's seed is given
-/// `capture-pane -a`, here and nowhere else.
+/// the alternate screen when the program is, over the main screen rlxd gave, as tmux's seed
+/// is given `capture-pane -a`), the modes, then the cursor.
 pub fn seed(screen: &PtyScreen) -> String {
-    let none: [&str; 0] = [];
-    tmux::screen::seed(&facts(screen), &rows(screen), &none)
+    let main = main_screen(screen).map_or_else(Vec::new, |main| lines(&main.text));
+    tmux::screen::seed(&facts(screen), &rows(screen), &main)
 }
 
 /// `screen` as the facts tmux's seed reads: its size, its cursor and the screen in use, and
-/// every mode as a fresh terminal has it (rlxd sends none yet: [`seed`]).
+/// the modes rlxd said the program set, each into the fact of the tmux format rlxd-proto
+/// names for it (`mouse.any` is 1003, `#{mouse_all_flag}`). With no `modes` (an rlxd from
+/// before #95), every mode is a fresh terminal's.
+///
+/// Three of rlxd's modes have no fact, as tmux's seed reads no format for them:
+/// `bracketed_paste` (`#{bracket_paste_flag}`), `focus_events` (1004 in
+/// `#{pane_private_modes}`) and `extended_keys` (`#{pane_key_mode}`). None changes what the
+/// view does: a paste goes to rlxd as a paste, and rlxd brackets it for a program that asked;
+/// named keys go by tmux's names, and rlxd encodes them for the program's keys mode; and the
+/// view drops the focus reports xterm.js would send (src/terminal/keys.ts `dataInput`).
 fn facts(screen: &PtyScreen) -> Facts {
-    Facts {
+    let mut facts = Facts {
         cols: screen.cols,
         rows: screen.rows,
         cursor_x: screen.cursor.x,
@@ -54,8 +72,27 @@ fn facts(screen: &PtyScreen) -> Facts {
         wrap: true,
         region_top: 0,
         region_bottom: screen.rows.saturating_sub(1),
+        saved_cursor: main_screen(screen)
+            .and_then(|main| main.cursor)
+            .map(|at| (at.x, at.y)),
         ..Facts::default()
+    };
+    if let Some(modes) = &screen.modes {
+        let [top, bottom] = modes.scroll_region;
+        facts.region_top = top;
+        facts.region_bottom = bottom;
+        facts.wrap = modes.wrap;
+        facts.insert = modes.insert;
+        facts.origin = modes.origin;
+        facts.keypad_cursor = modes.cursor_keys_app;
+        facts.keypad = modes.keypad_app;
+        facts.mouse_standard = modes.mouse.standard;
+        facts.mouse_button = modes.mouse.button;
+        facts.mouse_all = modes.mouse.any;
+        facts.mouse_sgr = modes.mouse.sgr;
+        facts.mouse_utf8 = modes.mouse.utf8;
     }
+    facts
 }
 
 /// Why a PTY's program ended, for the view: its exit status, the signal that ended it, or
@@ -101,6 +138,99 @@ mod tests {
             seed(&s),
             "h1\x1b[0m\x1b[?1049h\x1b[H\x1b[2Ja1\x1b[0m\r\na2\x1b[0m\r\na3\x1b[0m\x1b[?25l\x1b[2;5H"
         );
+    }
+
+    /// `screen` with `extra`'s keys too: `modes` and `main_screen`, as `include_modes` adds.
+    fn with(screen: &PtyScreen, extra: serde_json::Value) -> PtyScreen {
+        let mut value = serde_json::to_value(screen).unwrap();
+        for (key, v) in extra.as_object().unwrap() {
+            value[key] = v.clone();
+        }
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn modes(region: [u16; 2], flags: bool, any: bool) -> serde_json::Value {
+        serde_json::json!({
+            "scroll_region": region, "wrap": !flags, "insert": flags, "origin": flags,
+            "cursor_keys_app": flags, "keypad_app": flags,
+            "mouse": {"standard": flags, "button": flags, "any": any, "sgr": flags, "utf8": flags},
+            "bracketed_paste": flags, "focus_events": flags, "extended_keys": u8::from(flags) * 2
+        })
+    }
+
+    #[test]
+    fn rlxd_s_modes_are_the_facts_tmux_s_formats_give() {
+        let s = screen("a\nb\nc\nd\n", 4, false, true);
+        // Every mode on, the region rows 1 to 2: as list-panes says it of a pane in the same
+        // state (FACTS_FORMAT's order, mouse_all_flag for rlxd's mouse.any).
+        let on = with(
+            &s,
+            serde_json::json!({"modes": modes([1, 2], true, true), "main_screen": null}),
+        );
+        let pane = Facts::parse("%3 @2 10 4 4 1 1 0 2 1 1 1 0 1 1 2 1 1 1 1 1").unwrap();
+        let (mut got, mut want) = (facts(&on), pane.clone());
+        (got.pane_id, got.window_id, want.pane_id, want.window_id) = Default::default();
+        assert_eq!(got, want);
+        assert_eq!(seed(&on), tmux::screen::seed(&pane, &rows(&on), &[]));
+        assert!(seed(&on).contains("\x1b[2;3r\x1b[?7l\x1b[4h\x1b[?1h\x1b=\x1b[?1000h"));
+        // Every mode off, the region the whole screen: nothing to set, as a fresh terminal.
+        let off = with(
+            &s,
+            serde_json::json!({"modes": modes([0, 3], false, false), "main_screen": null}),
+        );
+        assert_eq!(facts(&off), facts(&s));
+        assert_eq!(
+            seed(&off),
+            "a\x1b[0m\r\nb\x1b[0m\r\nc\x1b[0m\r\nd\x1b[0m\x1b[2;5H"
+        );
+    }
+
+    #[test]
+    fn mouse_any_is_1003_alone() {
+        // rlxd's mouse.any is 1003 (every move), tmux's #{mouse_all_flag}: clicks (1000) and
+        // drags (1002) stay off unless the program set them too.
+        let s = screen("a\n", 1, false, true);
+        let moves = with(
+            &s,
+            serde_json::json!({"modes": modes([0, 0], false, true), "main_screen": null}),
+        );
+        let out = seed(&moves);
+        assert!(out.contains("\x1b[?1003h"), "{out:?}");
+        assert!(
+            !out.contains("\x1b[?1000h") && !out.contains("\x1b[?1002h"),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn the_main_screen_goes_under_the_alternate_one_with_the_cursor_it_saved() {
+        let s = screen("h1\na1\na2\na3\n", 3, true, true);
+        let fresh = modes([0, 2], false, false);
+        let saved = with(
+            &s,
+            serde_json::json!({"modes": fresh, "main_screen": {"text": "$ vim  \n\n\n", "cursor": {"x": 6, "y": 0}}}),
+        );
+        assert_eq!(
+            seed(&saved),
+            "h1\x1b[0m\r\n$ vim  \x1b[0m\r\n\x1b[0m\r\n\x1b[0m\x1b[1;7H\x1b[?1049h\x1b[H\x1b[2J\
+             a1\x1b[0m\r\na2\x1b[0m\r\na3\x1b[0m\x1b[2;5H"
+        );
+        // `?47h` and `?1047h` save no cursor: the main screen goes under, the cursor as it is.
+        let unsaved = with(
+            &s,
+            serde_json::json!({"modes": fresh, "main_screen": {"text": "m1\nm2\nm3\n", "cursor": null}}),
+        );
+        assert!(
+            seed(&unsaved)
+                .starts_with("h1\x1b[0m\r\nm1\x1b[0m\r\nm2\x1b[0m\r\nm3\x1b[0m\x1b[?1049h")
+        );
+        // Not on the alternate screen, there is none (rlxd says null), and nothing goes under.
+        let main = screen("h1\na1\na2\na3\n", 3, false, true);
+        let none = with(
+            &main,
+            serde_json::json!({"modes": fresh, "main_screen": null}),
+        );
+        assert_eq!(seed(&none), seed(&main));
     }
 
     #[test]

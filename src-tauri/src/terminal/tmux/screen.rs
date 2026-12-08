@@ -94,6 +94,12 @@ pub struct Facts {
     pub mouse_all: bool,
     pub mouse_sgr: bool,
     pub mouse_utf8: bool,
+    /// While the alternate screen is on: where the cursor goes back to on the main screen
+    /// when the program leaves it (DECSC's, saved by `?1049h`), from the screen's top left.
+    /// rlxd's screens say it (`main_screen.cursor`); [`FACTS_FORMAT`] doesn't read tmux's
+    /// `#{alternate_saved_x}` and `#{alternate_saved_y}`, so a tmux pane's is `None`, and
+    /// the cursor goes back to the end of the main screen's last row.
+    pub saved_cursor: Option<(u16, u16)>,
 }
 
 /// The `-F` format whose rows [`Facts::parse`] reads, space-separated (every field is an id,
@@ -142,6 +148,7 @@ impl Facts {
             mouse_all: flag(18),
             mouse_sgr: flag(19),
             mouse_utf8: flag(20),
+            saved_cursor: None,
         })
     }
 }
@@ -151,8 +158,9 @@ pub const SEED_HISTORY: u32 = 2000;
 
 /// What a fresh terminal of `facts.cols` x `facts.rows` must be written to show the pane as
 /// tmux has it: its history, its screen (the main one under the alternate one, when that is
-/// on), the cursor, and the modes that change how later output draws or what the terminal
-/// reports (scroll region, origin, wrap, insert, keypad, mouse).
+/// on, with the cursor it gets back when [`Facts::saved_cursor`] says), the cursor, and the
+/// modes that change how later output draws or what the terminal reports (scroll region,
+/// origin, wrap, insert, keypad, mouse).
 ///
 /// `lines` is `capture-pane -p -e -N -S -<SEED_HISTORY>`: history, then the screen in use.
 /// `saved` is `capture-pane -a -q -p -e -N`: the main screen while the alternate one is on.
@@ -176,7 +184,12 @@ pub fn seed<S: AsRef<str>>(facts: &Facts, lines: &[S], saved: &[S]) -> String {
         for line in saved {
             put(&mut out, line.as_ref());
         }
-        out.push_str("\x1b[0m\x1b[?1049h\x1b[H\x1b[2J");
+        out.push_str("\x1b[0m");
+        // `?1049h` saves the cursor where it is, and leaving the alternate screen puts it back.
+        if let Some((x, y)) = facts.saved_cursor {
+            out.push_str(&format!("\x1b[{};{}H", y + 1, x + 1));
+        }
+        out.push_str("\x1b[?1049h\x1b[H\x1b[2J");
         for (i, line) in screen.iter().enumerate() {
             if i > 0 {
                 out.push_str("\x1b[0m\r\n");
@@ -308,5 +321,18 @@ mod tests {
         assert!(out.starts_with(
             "h1\x1b[0m\r\nh2\x1b[0m\r\nm1\x1b[0m\r\nm2\x1b[0m\r\nm3\x1b[0m\x1b[?1049h\x1b[H\x1b[2Ja1\x1b[0m\r\na2"
         ));
+    }
+
+    #[test]
+    fn a_seed_puts_the_cursor_where_the_main_screen_saved_it_when_that_is_known() {
+        let lines: Vec<String> = ["a1", "a2", "a3"].map(String::from).to_vec();
+        let saved: Vec<String> = ["m1", "m2", "m3"].map(String::from).to_vec();
+        let mut f = facts(true);
+        // Not known (a tmux pane's): `?1049h` saves it after the main screen's last row.
+        assert_eq!(f.saved_cursor, None);
+        assert!(seed(&f, &lines, &saved).contains("m3\x1b[0m\x1b[?1049h"));
+        // Known: it is put there first, so leaving the alternate screen puts it back there.
+        f.saved_cursor = Some((2, 0));
+        assert!(seed(&f, &lines, &saved).contains("m3\x1b[0m\x1b[1;3H\x1b[?1049h"));
     }
 }

@@ -3,8 +3,8 @@
 //! dummy PTYs the tests show through its own `cli` connection (rlxd-client's), never through
 //! the app's code. No test reads ~/.rlx.
 //!
-//! The rlxd binary is named by `RLXAPP_TEST_RLXD` (built from rlx at 9a98bf14: CI builds it,
-//! .github/workflows/ci.yml). Without it the rlxd tests are skipped, unless
+//! The rlxd binary is named by `RLXAPP_TEST_RLXD` (built from rlx at ci.yml's `RLXD_REV`, the
+//! rev Cargo.lock pins rlxd-client to: CI builds it, .github/workflows/ci.yml). Without it the rlxd tests are skipped, unless
 //! `RLXAPP_REQUIRE_RLXD` is set, as it is in CI's macOS and Linux jobs: then they fail.
 
 use crate::terminal::backend::{PtyId, PtyTarget};
@@ -23,6 +23,7 @@ pub const RLXD_VAR: &str = "RLXAPP_TEST_RLXD";
 pub const REQUIRE_VAR: &str = "RLXAPP_REQUIRE_RLXD";
 
 static HOMES: AtomicU32 = AtomicU32::new(0);
+static REPLAYS: AtomicU32 = AtomicU32::new(0);
 
 /// The rlxd to test with, or `None` (the test is skipped).
 pub fn rlxd() -> Option<PathBuf> {
@@ -127,13 +128,36 @@ impl TestRlxd {
 
     /// A dummy PTY running `sh -c script`, 80x24.
     pub fn spawn(&self, script: &str) -> PtyTarget {
+        self.spawn_sized(script, 80, 24)
+    }
+
+    /// A dummy PTY running `sh -c script`, `cols` x `rows`.
+    pub fn spawn_sized(&self, script: &str, cols: u16, rows: u16) -> PtyTarget {
         let data = self.call(
             concat!("pty", ".spawn"),
-            json!({"argv": ["sh", "-c", script], "cols": 80, "rows": 24, "label": "rlxapp-test"}),
+            json!({"argv": ["sh", "-c", script], "cols": cols, "rows": rows, "label": "rlxapp-test"}),
         );
         PtyTarget {
             pty_id: PtyId::parse(data["pty_id"].as_str().unwrap()).unwrap(),
         }
+    }
+
+    /// A fresh terminal of `cols` x `rows` written `bytes`, as a view's xterm.js is written
+    /// its Screen and Output: a PTY of this rlxd whose program writes them out raw (`stty
+    /// -opost`, so no newline gains a carriage return). rlxd's screen model, which is tmux's,
+    /// stands in for xterm.js: [`TestRlxd::screen_with_modes`] then says what that terminal shows
+    /// and which modes it is in.
+    pub fn replay(&self, bytes: &str, cols: u16, rows: u16) -> PtyTarget {
+        let file = self.home.join(format!(
+            "replay-{}",
+            REPLAYS.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&file, bytes).unwrap();
+        let script = format!(
+            "stty -opost -echo; cat '{}'; exec sleep 600",
+            file.display()
+        );
+        self.spawn_sized(&script, cols, rows)
     }
 
     /// Kills `pty`, as `rlx fleet` would: from the test's own cli connection.
@@ -151,6 +175,20 @@ impl TestRlxd {
     pub fn screen(&self, pty: &PtyTarget) -> PtyScreen {
         serde_json::from_value(self.call("pty.screen", json!({"pty_id": pty.pty_id.as_str()})))
             .unwrap()
+    }
+
+    /// `pty`'s screen with the modes and the main screen under an alternate one, as the app
+    /// asks for it; each row's trailing spaces kept when `keep`, as the app keeps them.
+    ///
+    /// Kept, they are tmux's `-N`: a row is printed to the width tmux's grid allocated it,
+    /// which grows in steps (a quarter, a half, the whole width) with what was written to it,
+    /// not with what shows. So two terminals that show the same rows can print them
+    /// differently; without `keep`, two such terminals print the same.
+    pub fn screen_with_modes(&self, pty: &PtyTarget, keep: bool) -> PtyScreen {
+        let params = json!({
+            "pty_id": pty.pty_id.as_str(), "keep_trailing_spaces": keep, "include_modes": true
+        });
+        serde_json::from_value(self.call("pty.screen", params)).unwrap()
     }
 
     /// `status`: rlxd's pid, and the connections open by role (`clients.tui` is the app's).

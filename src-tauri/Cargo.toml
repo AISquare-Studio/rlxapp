@@ -34,8 +34,9 @@ zeroize = "1"
 # rlxd's own client library (src/terminal/rlxd/): the home's socket, short socket or named
 # pipe and its token (Home), the checks that the socket or pipe is this user's before the
 # token goes to it, and the wire types (hello, pty.*, events). Pinned to rlx rc/0.11.0 at
-# 9a98bf14 until 0.11.0 is tagged: re-pin to that tag (`tag = "v0.11.0"`) then.
-rlxd-client = { git = "https://github.com/AISquare-Studio/rlx", rev = "9a98bf1477f119f79a4c4fed79807e3bf29ef342" }
+# 5bbdb8ea (rlx 0.11.0 #92 and #95: keep_trailing_spaces, include_modes) until 0.11.0 is tagged:
+# re-pin to that tag (`tag = "v0.11.0"`) then, with ci.yml's RLXD_REV.
+rlxd-client = { git = "https://github.com/AISquare-Studio/rlx", rev = "5bbdb8ea3f0ddc422d5e71ace7822ba848a61e51" }
 
 [lints.rust]
 unsafe_code = "forbid"

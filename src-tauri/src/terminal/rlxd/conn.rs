@@ -85,8 +85,16 @@ impl Closer {
 
 impl Conn {
     /// Connects to the rlxd serving `home` and says `hello` as role tui. Never starts rlxd.
+    ///
+    /// Its replies are limited from the moment it connects ([`Conn::limit_replies`]), `hello`'s
+    /// first: an rlxd that takes the connection and never answers is given up on after
+    /// [`REPLY_LIMIT`], not waited on for ever (macOS, Linux).
     pub fn open(home: &Home) -> Result<Self, TerminalError> {
         let stream = connect(home)?;
+        #[cfg(unix)]
+        stream
+            .set_read_timeout(Some(REPLY_LIMIT))
+            .map_err(|e| TerminalError::Rlxd(format!("the connection failed: {e}")))?;
         let writer = stream
             .try_clone()
             .map_err(|e| TerminalError::Rlxd(format!("the connection failed: {e}")))?;
@@ -99,9 +107,10 @@ impl Conn {
         Ok(conn)
     }
 
-    /// Requests on this connection wait at most [`REPLY_LIMIT`] for their reply (a stream's
-    /// connection waits so only for its first frame: then as long as its PTY is quiet). On
-    /// Windows std has no read timeout for a pipe: there is no limit.
+    /// Whether requests on this connection wait at most [`REPLY_LIMIT`] for their reply, as
+    /// they do from [`Conn::open`] on (a stream's connection waits so only for its first frame:
+    /// then as long as its PTY is quiet). On Windows std has no read timeout for a pipe: there
+    /// is no limit.
     pub fn limit_replies(&self, limited: bool) {
         #[cfg(unix)]
         let _ = self
@@ -347,8 +356,8 @@ fn connect(home: &Home) -> Result<Stream, TerminalError> {
 mod tests {
     use super::*;
 
-    /// rlxd-proto's own examples (rlx rc/0.11.0 at 9a98bf14,
-    /// rlxd/crates/rlxd-proto/tests/examples), as this app reads them.
+    /// Frames in rlxd-proto's own shapes (rlx rc/0.11.0, rlxd/crates/rlxd-proto: its doc
+    /// examples and tests/examples), as this app reads them.
     #[test]
     fn frames_are_read_as_rlxd_s_examples_write_them() {
         let reply = br#"{"schema_version":1,"id":7,"ok":true,"data":{"pty_id":"0123456789abcdef0123456789abcdef"}}"#;
@@ -407,6 +416,61 @@ mod tests {
             hello_refused(&error(codes::UNAUTHORIZED)),
             TerminalError::Rlxd(_)
         ));
+    }
+
+    /// A listener on a temp home's socket that takes the connection and never answers, not
+    /// even `hello`: opening gives up after the reply limit (the test build's 3 s), with
+    /// "rlxd did not answer", and never hangs.
+    #[cfg(unix)]
+    #[test]
+    fn an_rlxd_that_never_answers_hello_is_given_up_on_after_the_reply_limit() {
+        use std::os::unix::net::UnixListener;
+        use std::time::Instant;
+        let dir = std::env::temp_dir().join(format!("rlxapp-mute-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("rlxd")).unwrap();
+        std::fs::write(dir.join("rlxd").join("token"), "a".repeat(64)).unwrap();
+        let home = Home::at(&dir);
+        let socket = home.socket();
+        assert!(
+            socket.starts_with(&dir),
+            "a test socket in the temp home: {socket:?}"
+        );
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let listener = UnixListener::bind(&socket).unwrap();
+        // It reads what comes (the hello) and holds the connection open, answering nothing,
+        // until the test is done with it.
+        let (done, wait) = std::sync::mpsc::channel::<()>();
+        let mute = std::thread::spawn(move || {
+            let (mut held, _) = listener.accept().unwrap();
+            held.set_read_timeout(Some(Duration::from_millis(100)))
+                .unwrap();
+            let mut heard = Vec::new();
+            while wait.try_recv().is_err() {
+                let mut buf = [0; 4096];
+                if let Ok(n) = held.read(&mut buf) {
+                    heard.extend_from_slice(&buf[..n]);
+                }
+            }
+            heard
+        });
+        let start = Instant::now();
+        let opened = Conn::open(&home);
+        let waited = start.elapsed();
+        done.send(()).unwrap();
+        let heard = mute.join().unwrap();
+        assert_eq!(
+            opened.err(),
+            Some(TerminalError::Rlxd("rlxd did not answer".into()))
+        );
+        assert!(
+            waited >= REPLY_LIMIT - Duration::from_millis(100)
+                && waited < REPLY_LIMIT + Duration::from_secs(2),
+            "gave up after {waited:?}, not the reply limit ({REPLY_LIMIT:?})"
+        );
+        let heard = String::from_utf8_lossy(&heard);
+        assert!(heard.contains(r#""method":"hello""#), "{heard}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

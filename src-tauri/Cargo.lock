@@ -2956,7 +2956,7 @@ dependencies = [
 [[package]]
 name = "rlxd-client"
 version = "0.10.1"
-source = "git+https://github.com/AISquare-Studio/rlx?rev=9a98bf1477f119f79a4c4fed79807e3bf29ef342#9a98bf1477f119f79a4c4fed79807e3bf29ef342"
+source = "git+https://github.com/AISquare-Studio/rlx?rev=5bbdb8ea3f0ddc422d5e71ace7822ba848a61e51#5bbdb8ea3f0ddc422d5e71ace7822ba848a61e51"
 dependencies = [
  "libc",
  "rlxd-proto",
@@ -2968,7 +2968,7 @@ dependencies = [
 [[package]]
 name = "rlxd-proto"
 version = "0.10.1"
-source = "git+https://github.com/AISquare-Studio/rlx?rev=9a98bf1477f119f79a4c4fed79807e3bf29ef342#9a98bf1477f119f79a4c4fed79807e3bf29ef342"
+source = "git+https://github.com/AISquare-Studio/rlx?rev=5bbdb8ea3f0ddc422d5e71ace7822ba848a61e51#5bbdb8ea3f0ddc422d5e71ace7822ba848a61e51"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -3200,9 +3200,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
