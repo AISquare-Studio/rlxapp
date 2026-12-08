@@ -14,8 +14,9 @@
 //! The listing's rlx calls are this server's only processes: `rlx --json fleet ls --all
 //! --every-project` when the installed rlx has it, else `rlx --json project list` and `rlx --json
 //! fleet ls --all --project <id>` per fleet project, all read-only, through the app's one rlx
-//! runner ([`fleet::run`], which sets the one resolved `RLX_HOME`). rlx is found on this
-//! process's PATH: no login shell is asked.
+//! runner ([`fleet::run_read`], which sets the one resolved `RLX_HOME`, and kills a listing that
+//! runs past its 15 s). `--every-project` without `--follow` is the one-shot listing (the stream
+//! is `--follow`'s). rlx is found on this process's PATH: no login shell is asked.
 
 use crate::dashboards::Actor;
 use crate::terminal::env::ToolEnv;
@@ -129,12 +130,12 @@ fn retry_note(why: &str, left: Duration) -> String {
 /// (an rlx without it) the project list and each fleet project's listing.
 fn lookup(rlx: &std::path::Path, env: &ToolEnv, row: &str) -> Option<(String, String)> {
     let every = ["--json", "fleet", "ls", "--all", "--every-project"];
-    if let Some(reply) = fleet::run(rlx, env, &every, LIST_LIMIT)
+    if let Some(reply) = fleet::run_read(rlx, env, &every, LIST_LIMIT)
         && reply.ok()
     {
         return find_row(&reply.stdout, row);
     }
-    let reply = fleet::run(rlx, env, &["--json", "project", "list"], LIST_LIMIT)?;
+    let reply = fleet::run_read(rlx, env, &["--json", "project", "list"], LIST_LIMIT)?;
     if !reply.ok() {
         return None;
     }
@@ -149,7 +150,7 @@ fn lookup(rlx: &std::path::Path, env: &ToolEnv, row: &str) -> Option<(String, St
         .filter_map(|p| p.get("id").and_then(Value::as_str))
         .find_map(|id| {
             let args = ["--json", "fleet", "ls", "--all", "--project", id];
-            let reply = fleet::run(rlx, env, &args, LIST_LIMIT)?;
+            let reply = fleet::run_read(rlx, env, &args, LIST_LIMIT)?;
             if !reply.ok() {
                 return None;
             }

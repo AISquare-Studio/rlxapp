@@ -2346,6 +2346,35 @@ fn sync_takes_in_another_stores_write_once_and_says_so() {
 }
 
 #[test]
+fn a_file_that_vanishes_under_the_app_is_never_taken_as_empty() {
+    let dir = TempDir::new("vanished");
+    let app = open(&dir);
+    let main = create(&app, "Main");
+    // Another program moves it aside (or deletes it).
+    std::fs::rename(dir.file(), dir.0.join(format!("{FILE_NAME}.bad-1"))).expect("moved");
+    assert!(app.sync(), "the app says so");
+    let view = app.view();
+    assert_eq!(view.dashboards.len(), 1, "what it had stays");
+    assert_eq!(view.dashboards[0].id, main);
+    assert_eq!(view.notice.as_deref(), Some(VANISHED));
+    assert!(!app.sync(), "once");
+    // The next change saves it again, with what it had.
+    create(&app, "Ops");
+    let names: Vec<String> = open(&dir)
+        .view()
+        .dashboards
+        .iter()
+        .map(|d| d.name.clone())
+        .collect();
+    assert_eq!(names, ["Main", "Ops"]);
+    // A store that never had a file takes none as empty, quietly.
+    let fresh = TempDir::new("vanished-fresh");
+    let store = open(&fresh);
+    assert!(!store.sync());
+    assert_eq!(store.view().notice, None);
+}
+
+#[test]
 fn a_file_whose_count_went_back_never_takes_the_view_rev_back() {
     let dir = TempDir::new("rev-floor");
     let store = open(&dir);
@@ -2495,13 +2524,31 @@ fn the_tool_server_resolves_the_app_data_dir_exactly_as_tauri_does_for_the_app()
         .build(crate::context())
         .expect("a mock app");
     assert_eq!(super::identifier(), app.config().identifier);
-    assert_eq!(
-        app.path().app_data_dir().expect("tauri's"),
-        super::data_dir().expect("the server's")
-    );
+    let tauris = app.path().app_data_dir().expect("tauri's");
+    assert_eq!(tauris, super::data_dir().expect("the server's"));
+    assert!(tauris.ends_with(super::identifier()));
+    // Shown with --nocapture: a build with another config (`tauri build --config`, which passes
+    // TAURI_CONFIG) names its own dir here.
+    println!("the app's data dir: {}", tauris.display());
     // The app's config overrides no app dir (Tauri would then go elsewhere).
     let config: Value = serde_json::from_str(include_str!("../../tauri.conf.json")).expect("json");
     assert!(config["app"].get("appDirectoriesOverride").is_none());
+}
+
+#[test]
+fn a_test_build_takes_the_store_dir_the_variable_names_and_nothing_else() {
+    // The rule both the app and the tool server read (dir_override): this is a test build.
+    assert_eq!(
+        super::dir_named(Some("/tmp/rlxapp-check/store".into())),
+        Some(PathBuf::from("/tmp/rlxapp-check/store"))
+    );
+    assert_eq!(
+        super::dir_named(Some("".into())),
+        None,
+        "empty names nothing"
+    );
+    assert_eq!(super::dir_named(None), None);
+    assert_eq!(super::DIR_VAR, "RLXAPP_DASHBOARDS_DIR");
 }
 
 #[test]

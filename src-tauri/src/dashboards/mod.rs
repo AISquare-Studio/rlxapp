@@ -40,10 +40,18 @@ pub const SANDBOXED: bool = false;
 /// The store's dir when the environment names one (see [`DIR_VAR`]).
 pub fn dir_override() -> Option<PathBuf> {
     #[cfg(any(debug_assertions, feature = "terminal-drive"))]
-    if let Some(dir) = std::env::var_os(DIR_VAR).filter(|d| !d.is_empty()) {
-        return Some(PathBuf::from(dir));
+    return dir_named(std::env::var_os(DIR_VAR));
+    #[cfg(not(any(debug_assertions, feature = "terminal-drive")))]
+    return dir_named(None);
+}
+
+/// [`dir_override`]'s rule for the variable's value: a test or debug build takes a non-empty
+/// one; a release build never reads the variable at all.
+fn dir_named(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    if !cfg!(any(debug_assertions, feature = "terminal-drive")) {
+        return None;
     }
-    None
+    value.filter(|d| !d.is_empty()).map(PathBuf::from)
 }
 
 /// The running build's bundle identifier: its compiled config's ([`crate::context`]), which is

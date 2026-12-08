@@ -87,6 +87,8 @@ pub const NOT_PUSHED: &str = "Only a widget whose source is pushed takes pushed 
 pub const NOT_CREATOR: &str = "Only the agent that made this widget can push its data.";
 pub const DATA_TOO_LARGE: &str = "That data is over 64 KB, so it wasn't saved.";
 pub const DATA_TOO_DEEP: &str = "That data nests deeper than 32 levels (arrays and objects inside each other), so it wasn't saved.";
+/// The file this process last read or wrote is gone (another program moved or deleted it).
+pub const VANISHED: &str = "Your dashboards file was moved or deleted outside rlx. rlx still shows what it had, and your next change saves it again.";
 /// The last check before a write: what would be written must read back.
 pub const WOULD_NOT_READ_BACK: &str =
     "That change would leave a dashboards file rlx can't read back, so it wasn't made.";
@@ -619,6 +621,9 @@ struct Inner {
     /// The file's size, time and identity when it was last read or written: the watcher's cheap
     /// test for another process's write ([`Dashboards::sync`]).
     seen: Option<Signature>,
+    /// The file went away after this process saw it ([`VANISHED`]): what it had is kept, not
+    /// taken as empty, until a file is read or written again.
+    kept: bool,
 }
 
 /// The store. One per process; in the app, the UI's commands and the watcher share it, and each
@@ -778,6 +783,7 @@ impl Dashboards {
                 notice,
                 read_only,
                 seen,
+                kept: false,
             }),
         }
     }
@@ -844,9 +850,27 @@ impl Dashboards {
     /// process had. Its rev never goes back: a file whose count is lower (edited by hand, or
     /// written by an rlx before the count) gets a higher one.
     fn reread(&self, inner: &mut Inner) -> Result<bool, &'static str> {
+        let had_file = inner.seen.is_some() || inner.kept;
         inner.seen = signature(&self.path);
-        let mut file = read_file(&self.path)?.unwrap_or_default();
+        let Some(mut file) = read_file(&self.path)? else {
+            // Gone since this process saw it: never taken as an empty store. What it had stays
+            // (said once), and the next write saves it again.
+            if had_file && inner.file != StoreFile::default() {
+                if inner.kept {
+                    return Ok(false);
+                }
+                inner.kept = true;
+                inner.notice = Some(VANISHED.into());
+                return Ok(true);
+            }
+            return self.take_in(inner, StoreFile::default());
+        };
+        inner.kept = false;
         tidy(&mut file);
+        self.take_in(inner, file)
+    }
+
+    fn take_in(&self, inner: &mut Inner, mut file: StoreFile) -> Result<bool, &'static str> {
         if file == inner.file {
             return Ok(false);
         }
@@ -964,6 +988,7 @@ impl Dashboards {
             .map_err(|e| format!("rlx couldn't save your dashboards: {e}"))?;
         // Still under the lock: no other write can come between the rename and this stat.
         inner.seen = signature(&self.path);
+        inner.kept = false;
         inner.problems = problems(&file);
         inner.file = file;
         let view = view_of(inner);
