@@ -109,7 +109,7 @@ function Chart({ view }: { view: Extract<WidgetView, { kind: "chart" }> }) {
   const step = view.points.length > 1 ? 100 / (view.points.length - 1) : 0;
   const yOf = (y: number) => (flat ? 21 : 38 - ((y - min) / span) * 34);
   const coords = view.points.map((p, i) => `${(i * step).toFixed(2)},${yOf(p.y).toFixed(2)}`).join(" ");
-  const last = view.points.at(-1);
+  const last = view.points[view.points.length - 1];
   const first = view.points[0];
   return (
     <figure className="decl-line">

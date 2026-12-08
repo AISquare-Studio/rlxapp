@@ -23,8 +23,10 @@
 # rlx itself, so whatever it keeps is under its own identifier. The store is a temp dir
 # (RLXAPP_DASHBOARDS_DIR) seeded with the tiles; the fleet is its own server,
 # `tmux -L rlxapp-test-<random> -f /dev/null`, with one quiet stand-in agent (RLXAPP_TMUX_SOCKET:
-# the app then asks no rlx). It kills that server and removes its temp dir when it ends, however
-# it ends. The driver (scripts/lib/dashboard-idle-drive.js) opens Main from the sidebar, makes
+# rlx isn't asked for agents). The app runs with a stand-in rlx first on its PATH and no login
+# shell (SHELL empty), so what it still asks rlx (fleet.host) goes to the stand-in, never to the
+# real rlx and the owner's rlx home. It kills that server and removes its temp dir when it ends,
+# however it ends. The driver (scripts/lib/dashboard-idle-drive.js) opens Main from the sidebar, makes
 # storage writes no-ops, and logs the tiles' repaints and the IPC calls in each state. It refuses
 # to run while an rlx-check is running (rlx itself may run: the check build is a separate app).
 #
@@ -121,7 +123,9 @@ socket_path=$(T display-message -p '#{socket_path}')
 server_pid=$(T display-message -p '#{pid}')
 say "private server $SERVER (pid $server_pid); store $work/dashboards; tiles: $tiles"
 
+stand_in_rlx "$work/bin"
 start_check_app "$app" "$work/app.log" -u TMUX -u TMUX_PANE \
+  SHELL= PATH="$work/bin:$PATH" \
   RLXAPP_TMUX_SOCKET="$socket_path" \
   RLXAPP_DASHBOARDS_DIR="$work/dashboards" \
   RLXAPP_TERMINAL_DRIVE="$DRIVE" \
@@ -202,6 +206,8 @@ sample background
 for _ in $(seq 1 120); do grep -qx done "$notes" && break; sleep 0.25; done
 log=$(sed -n 's/^result log //p' "$notes")
 [[ -n "$log" ]] || die "the driver sent no log"
+rlx_calls=$(sort "$work/bin/rlx-calls" 2>/dev/null | uniq -c | sed -E 's/^ +//' | tr '\n' ';' || true)
+say "rlx calls, each answered by the stand-in (never the real rlx): ${rlx_calls:-none}"
 
 report() {
   echo "Idle on the dashboard Main with $(sed -n 's/^ready idle //p' "$notes") tiles (--tiles $tiles), one quiet stand-in agent on a private server; ${idle} s per state."

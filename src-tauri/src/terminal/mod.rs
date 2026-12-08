@@ -39,6 +39,21 @@ use tmux::TmuxBackend;
 /// checks on a private server. rlx isn't asked for agents then.
 pub const SOCKET_VAR: &str = "RLXAPP_TMUX_SOCKET";
 
+/// With [`SOCKET_VAR`], in a test build only: `1` says the server it names is an rlx fleet's, so
+/// rlx names its agents and rlxd is the home's, as for rlx's own fleet, from this process's
+/// environment (the Terminals check's rlxd part). rlx itself ignores it.
+pub const FLEET_VAR: &str = "RLXAPP_TMUX_FLEET";
+
+/// rlx's own bundle identifier, tauri.conf.json's (a test holds them equal). A build under any
+/// other, such as a check build made with `--config`, is a test build: it reaches a fleet only
+/// where it is told ([`reach`]).
+pub(crate) const RLX_ID: &str = "studio.aisquare.rlx";
+
+/// What a test build shows when no private server is named. It then starts no tmux client and
+/// no rlx, so a hand-launched test build never reaches the owner's fleet server (asq), the rlx on
+/// the login shell's PATH or its rlx home.
+pub const TEST_BUILD: &str = "Test build: no fleet connected. It shows only the private tmux server RLXAPP_TMUX_SOCKET names.";
+
 /// What a view may not open: a pane the agent list didn't show.
 pub const NOT_LISTED: &str = "That pane isn't one of the listed agents'. Refresh the list.";
 
@@ -62,6 +77,47 @@ fn private_server(var: Option<OsString>) -> Result<Option<Socket>, String> {
     }
 }
 
+/// Where the app looks for agents: from its build's identifier, [`SOCKET_VAR`] and [`FLEET_VAR`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// rlx's fleet server (asq), with rlx and rlxd as the login shell says: rlx itself's.
+    Fleet,
+    /// A private server: its sessions are the projects, and rlx isn't asked for agents.
+    Private(Socket),
+    /// A private server that is a fleet's (a test build told so, [`FLEET_VAR`]): rlx names its
+    /// agents and rlxd is the home's, as this process's environment says (no login shell).
+    PrivateFleet(Socket),
+    /// Nothing: no tmux client and no rlx. Why, for the UI; `quiet` for a test build that wasn't
+    /// told where a fleet is, a state the fleet read shows as such, not a failure.
+    Nothing { reason: String, quiet: bool },
+}
+
+/// [`Reach`] for a build whose identifier is `identifier`, given [`SOCKET_VAR`] and [`FLEET_VAR`].
+/// rlx itself ([`RLX_ID`]) reaches its fleet, or the private server named. Any other build reaches
+/// only a private server named, so with none named it reaches nothing.
+pub(crate) fn reach(identifier: &str, socket: Option<OsString>, fleet: Option<OsString>) -> Reach {
+    let private = match private_server(socket) {
+        Ok(private) => private,
+        Err(reason) => {
+            return Reach::Nothing {
+                reason,
+                quiet: false,
+            };
+        }
+    };
+    let told_fleet = fleet.as_deref() == Some(std::ffi::OsStr::new("1"));
+    match (identifier == RLX_ID, private) {
+        (true, None) => Reach::Fleet,
+        (true, Some(socket)) => Reach::Private(socket),
+        (false, None) => Reach::Nothing {
+            reason: TEST_BUILD.into(),
+            quiet: true,
+        },
+        (false, Some(socket)) if told_fleet => Reach::PrivateFleet(socket),
+        (false, Some(socket)) => Reach::Private(socket),
+    }
+}
+
 struct Ready {
     tmux: TmuxBackend,
     rlxd: RlxdBackend,
@@ -69,11 +125,51 @@ struct Ready {
     rlx: Option<PathBuf>,
     /// The server is rlx's fleet, so rlx is asked who its panes are.
     fleet: bool,
-    /// Why nothing may be shown ([`SOCKET_VAR`] set to something that isn't a socket).
+    /// Why nothing may be shown ([`SOCKET_VAR`] set to something that isn't a socket, or a test
+    /// build told of no server).
     refused: Option<String>,
+    /// The refusal is a test build's quiet state ([`Reach::Nothing`]'s `quiet`).
+    quiet: bool,
 }
 
 impl Ready {
+    /// What `reach` reaches. `env(login)` gives the tools' environment: the login shell's over
+    /// this process's when `login`, this process's alone otherwise. Nothing runs here: tmux and
+    /// rlx are only looked for, and for [`Reach::Nothing`] not even that.
+    fn of(reach: Reach, env: impl FnOnce(bool) -> env::ToolEnv) -> Self {
+        let (socket, fleet, login) = match reach {
+            Reach::Fleet => (
+                Socket::parse(tmux::FLEET_SOCKET).expect("the fleet socket name is valid"),
+                true,
+                true,
+            ),
+            Reach::Private(socket) => (socket, false, true),
+            Reach::PrivateFleet(socket) => (socket, true, false),
+            Reach::Nothing { reason, quiet } => {
+                return Ready {
+                    tmux: TmuxBackend::new(env::ToolEnv::current(), Vec::new()),
+                    rlxd: RlxdBackend::new(None),
+                    rlx: None,
+                    fleet: false,
+                    refused: Some(reason),
+                    quiet,
+                };
+            }
+        };
+        let env = env(login);
+        // The one home: rlxd is reached at it, and fleet::run tells rlx it.
+        let home = home::of(&env);
+        let rlx = env.find("rlx");
+        Ready {
+            tmux: TmuxBackend::new(env, vec![socket]),
+            rlxd: RlxdBackend::new(home.filter(|_| fleet)),
+            rlx,
+            fleet,
+            refused: None,
+            quiet: false,
+        }
+    }
+
     fn allowed(&self) -> Result<(), TerminalError> {
         match &self.refused {
             Some(reason) => Err(TerminalError::Unavailable(reason.clone())),
@@ -109,33 +205,36 @@ pub struct Terminals {
 
 impl Terminals {
     fn get(&self) -> &Ready {
-        self.ready
-            .get_or_init(|| match private_server(std::env::var_os(SOCKET_VAR)) {
-                Ok(private) => {
-                    let fleet = private.is_none();
-                    let socket = private.unwrap_or_else(|| {
-                        Socket::parse(tmux::FLEET_SOCKET).expect("the fleet socket name is valid")
-                    });
-                    let env = env::ToolEnv::resolve();
-                    // The one home: rlxd is reached at it, and fleet::run tells rlx it.
-                    let home = home::of(&env);
-                    let rlx = env.find("rlx");
-                    Ready {
-                        tmux: TmuxBackend::new(env, vec![socket]),
-                        rlxd: RlxdBackend::new(home.filter(|_| fleet)),
-                        rlx,
-                        fleet,
-                        refused: None,
-                    }
+        self.ready.get_or_init(|| {
+            let reach = reach(
+                crate::dashboards::identifier(),
+                std::env::var_os(SOCKET_VAR),
+                std::env::var_os(FLEET_VAR),
+            );
+            Ready::of(reach, |login| {
+                if login {
+                    env::ToolEnv::resolve()
+                } else {
+                    env::ToolEnv::current()
                 }
-                Err(reason) => Ready {
-                    tmux: TmuxBackend::new(env::ToolEnv::current(), Vec::new()),
-                    rlxd: RlxdBackend::new(None),
-                    rlx: None,
-                    fleet: false,
-                    refused: Some(reason),
-                },
             })
+        })
+    }
+
+    /// Over what `reach` reaches, in `env` (the rlx tests, which are Unix's: a stand-in tmux and
+    /// rlx on its PATH).
+    #[cfg(all(test, unix))]
+    pub(crate) fn reaching(reach: Reach, env: env::ToolEnv) -> Self {
+        let terminals = Self::default();
+        let _ = terminals.ready.set(Ready::of(reach, |_| env));
+        terminals
+    }
+
+    /// Why nothing is shown, when that is this build's state rather than a failure: a test build
+    /// told of no private server ([`TEST_BUILD`]). The fleet read says it as its status.
+    pub(crate) fn unconnected(&self) -> Option<&str> {
+        let ready = self.get();
+        ready.refused.as_deref().filter(|_| ready.quiet)
     }
 
     /// Over `tmux` alone (tests): no rlx, so its panes are listed as tmux names them.
@@ -160,6 +259,7 @@ impl Terminals {
             rlx,
             fleet,
             refused,
+            quiet: false,
         });
         terminals
     }
@@ -477,6 +577,93 @@ mod tests {
             listed_agents(&refused),
             Err(TerminalError::Unavailable(_))
         ));
+    }
+
+    #[test]
+    fn rlx_itself_reaches_its_fleet_and_a_test_build_only_a_private_server_it_is_told_of() {
+        let var = |v: &str| Some(OsString::from(v));
+        let private = || Socket::parse("rlxapp-test-1a").unwrap();
+        let not_a_socket = || Reach::Nothing {
+            reason: "RLXAPP_TMUX_SOCKET is not a tmux socket".into(),
+            quiet: false,
+        };
+        // rlx itself, as before: its fleet, or the private server named. FLEET_VAR is ignored.
+        assert_eq!(RLX_ID, crate::BUNDLE_ID);
+        assert_eq!(
+            crate::dashboards::identifier(),
+            RLX_ID,
+            "cargo test builds rlx itself"
+        );
+        assert_eq!(reach(RLX_ID, None, None), Reach::Fleet);
+        assert_eq!(reach(RLX_ID, None, var("1")), Reach::Fleet);
+        assert_eq!(
+            reach(RLX_ID, var("rlxapp-test-1a"), None),
+            Reach::Private(private())
+        );
+        assert_eq!(
+            reach(RLX_ID, var("rlxapp-test-1a"), var("1")),
+            Reach::Private(private())
+        );
+        assert_eq!(reach(RLX_ID, var("x;y"), None), not_a_socket());
+        // Any other identifier (the check build's, any other): nothing, unless a private server
+        // is named; a fleet only when FLEET_VAR says so, on that server.
+        for id in [
+            format!("{RLX_ID}.check"),
+            "com.example.rlx".into(),
+            String::new(),
+        ] {
+            let quiet = || Reach::Nothing {
+                reason: TEST_BUILD.into(),
+                quiet: true,
+            };
+            assert_eq!(reach(&id, None, None), quiet(), "{id}");
+            assert_eq!(reach(&id, None, var("1")), quiet(), "{id}");
+            assert_eq!(
+                reach(&id, var("rlxapp-test-1a"), None),
+                Reach::Private(private())
+            );
+            assert_eq!(
+                reach(&id, var("rlxapp-test-1a"), var("yes")),
+                Reach::Private(private())
+            );
+            assert_eq!(
+                reach(&id, var("/tmp/rlxapp-tmux.x/tmux-501/asq"), var("1")),
+                Reach::PrivateFleet(Socket::parse("/tmp/rlxapp-tmux.x/tmux-501/asq").unwrap())
+            );
+            assert_eq!(reach(&id, var("x;y"), var("1")), not_a_socket());
+        }
+    }
+
+    #[test]
+    fn only_rlx_s_fleet_and_a_private_server_read_the_login_shell_and_nothing_reads_anything() {
+        let login_of = |reach: Reach| {
+            let mut asked = None;
+            let ready = Ready::of(reach, |login| {
+                asked = Some(login);
+                env::ToolEnv::default()
+            });
+            (
+                asked,
+                ready.fleet,
+                ready.refused.is_some(),
+                ready.tmux.sockets().len(),
+            )
+        };
+        let private = || Socket::parse("rlxapp-test-1a").unwrap();
+        assert_eq!(login_of(Reach::Fleet), (Some(true), true, false, 1));
+        assert_eq!(
+            login_of(Reach::Private(private())),
+            (Some(true), false, false, 1)
+        );
+        assert_eq!(
+            login_of(Reach::PrivateFleet(private())),
+            (Some(false), true, false, 1)
+        );
+        let nothing = Reach::Nothing {
+            reason: TEST_BUILD.into(),
+            quiet: true,
+        };
+        assert_eq!(login_of(nothing), (None, false, true, 0));
     }
 
     #[cfg(unix)]

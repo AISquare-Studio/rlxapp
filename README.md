@@ -33,7 +33,7 @@ rlx is a [Tauri 2](https://v2.tauri.app) app. The Rust core lives in `src-tauri/
 | `npm run icons` | Regenerate the app icons and favicon from `src/assets/rlx-logo.svg` |
 | `npm run e2e:web` | Browser checks of the UI shell in the browser preview, in Chromium (Playwright, `e2e/web`; run `npx playwright install chromium` once) |
 | `npm run gallery` | Capture the fleet shell (at 960 and 480 px), a dashboard and Settings in the rlx and rlx light themes into `docs/gallery/` (the dashboards screens: `GALLERY=1 npx playwright test e2e/web/dashboards.spec.ts`) |
-| `scripts/measure-budgets.sh` | macOS: installer size, cold start and idle memory (phys_footprint) against the budgets |
+| `scripts/measure-budgets.sh` | macOS: installer size, cold start, idle memory (phys_footprint) and idle CPU against the budgets, on the check build (`rlx-check`, its own identifier and data) |
 | `node scripts/idle-memory.mjs <binary>` | Windows/Linux: idle memory (private working set / PSS), as CI runs it |
 | `npm run e2e:build` then `npm run e2e` | Native end-to-end tests on the test build: tauri-driver screen checks on Windows/Linux (see [e2e/README.md](e2e/README.md)) |
 | `scripts/mac-native-check.sh` | macOS: window, second launch, app menu, no tray or login item, close, reopen and quit, captured window by window with `screencapture -l`, on the check build (`rlx-check`, its own identifier and data), with rlx's own app data checked unchanged |

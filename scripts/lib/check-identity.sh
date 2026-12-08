@@ -102,10 +102,12 @@ trap 'exit 143' TERM
 # it, and nothing is launched, found or signalled. The words they pass on are only those listed:
 # any other (another app or file, an option that picks the app, a command) is refused too.
 
-# open_check_app <app.app> [-n | -F | --env NAME=value]…: opens the bundle through LaunchServices
-# with those options, and nothing else.
+# open_check_app <app.app> [-n | -F | --env NAME=value | --t0 <file>]…: opens the bundle through
+# LaunchServices with those options, and nothing else. --t0 is the lib's own, for a cold start's
+# t0 (scripts/measure-budgets.sh): perl writes the wall-clock time (epoch ms) to <file>, then
+# execs open in its place, so nothing runs between the two.
 open_check_app() {
-  local bundle=$1 options=()
+  local bundle=$1 options=() t0=""
   require_check_app open_check_app "$bundle"
   shift
   while (($#)); do
@@ -116,12 +118,27 @@ open_check_app() {
         options+=("$1" "$2")
         shift 2
         ;;
-      *) refuse open_check_app "'$1' isn't an option it passes on (-n, -F, --env NAME=value)" ;;
+      --t0)
+        if [[ $# -lt 2 || -z "$2" || "$2" == -* ]]; then refuse open_check_app "--t0 takes a file, not '${2-}'"; fi
+        t0=$2
+        shift 2
+        ;;
+      *) refuse open_check_app "'$1' isn't an option it passes on (-n, -F, --env NAME=value, --t0 <file>)" ;;
     esac
   done
   # A path open can't read as an option.
   [[ "$bundle" == /* ]] || bundle="./$bundle"
-  open ${options[@]+"${options[@]}"} "$bundle"
+  if [[ -n "$t0" ]]; then
+    perl -MTime::HiRes=time -e '
+      my $out = shift;
+      open(my $fh, ">", $out) or die "t0: $!";
+      printf $fh "%.3f\n", time() * 1000;
+      close $fh;
+      exec @ARGV or die "exec open: $!";
+    ' "$t0" open ${options[@]+"${options[@]}"} "$bundle"
+  else
+    open ${options[@]+"${options[@]}"} "$bundle"
+  fi
 }
 
 # env_args <who> <arguments…>: the leading -u NAME and NAME=value words, into ENV_ARGS; how many
@@ -232,8 +249,9 @@ system_events() {
 # tmux server's tmux, or the private rlxd, under `env` with those arguments. The binary must be
 # named tmux or rlxd and lie outside any app bundle, so no app runs through it. And it must reach
 # only a private one: tmux's arguments start with -L rlxapp-test-<name>, or -S with a socket
-# under a /tmp/rlxapp-tmux.* folder (never the owner's server, asq or another); rlxd runs with
-# AISQUARE_HOME unset and RLX_HOME=/tmp/rlxapp-rlxd.* (never the owner's rlx home).
+# under a /tmp/rlxapp-tmux.* folder (never the owner's server, asq or another), and no -L or -S
+# follows (tmux takes the last one it is given); rlxd runs with AISQUARE_HOME unset, and not set
+# again, and RLX_HOME=/tmp/rlxapp-rlxd.* (never the owner's rlx home).
 run_test_tool() {
   local kind=$1 bin=$2
   case "$kind" in tmux | rlxd) ;; *) refuse run_test_tool "'$kind' isn't a test tool (tmux, rlxd)" ;; esac
@@ -245,12 +263,14 @@ run_test_tool() {
   shift "$ENV_TAKEN"
   if [[ "${1-}" != -- ]]; then refuse run_test_tool "'${1-}' isn't an env argument (-u NAME, NAME=value) or --"; fi
   shift
-  local arg home="" unset_home=0
+  local arg home="" unset_home=0 set_home=0
   for arg in ${ENV_ARGS[@]+"${ENV_ARGS[@]}"}; do
     case "$arg" in
       RLX_HOME=*) home=${arg#*=} ;;
       # env_args takes a bare NAME only after -u.
       AISQUARE_HOME) unset_home=1 ;;
+      # Set after the -u, env would hand it to rlxd.
+      AISQUARE_HOME=*) set_home=1 ;;
     esac
   done
   # A socket's path: no . or .. among its parts, so it stays in the folder.
@@ -259,8 +279,15 @@ run_test_tool() {
   if [[ "$kind" == tmux ]] && ! [[ ("${1-}" == -L && "${2-}" =~ $name) || ("${1-}" == -S && "${2-}" =~ $socket) ]]; then
     refuse run_test_tool "tmux reaches only a private server: -L rlxapp-test-<name>, or -S <socket under /tmp/rlxapp-tmux.*>"
   fi
-  if [[ "$kind" == rlxd ]] && ! [[ $unset_home == 1 && "$home" =~ $rlxd_home ]]; then
-    refuse run_test_tool "rlxd runs only on a private home: -u AISQUARE_HOME and RLX_HOME=/tmp/rlxapp-rlxd.*"
+  # tmux takes the last -L or -S it is given, alone or among other flags (-vL asq, -Lasq), so none
+  # may follow the first: `T -L asq kill-server` would reach asq.
+  if [[ "$kind" == tmux ]]; then
+    for arg in "${@:3}"; do
+      if [[ "$arg" =~ ^-[A-Za-z0-9]*[LS] ]]; then refuse run_test_tool "tmux takes the last -L or -S, so '$arg' may not follow the private server's"; fi
+    done
+  fi
+  if [[ "$kind" == rlxd ]] && ! [[ $unset_home == 1 && $set_home == 0 && "$home" =~ $rlxd_home ]]; then
+    refuse run_test_tool "rlxd runs only on a private home: -u AISQUARE_HOME (and no AISQUARE_HOME= after it) and RLX_HOME=/tmp/rlxapp-rlxd.*"
   fi
   env ${ENV_ARGS[@]+"${ENV_ARGS[@]}"} "$bin" "$@"
 }

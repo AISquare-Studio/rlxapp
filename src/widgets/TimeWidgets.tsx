@@ -41,7 +41,7 @@ export function ClockWidget({ widget }: { widget: BuiltinWidget }) {
   const now = useTick("minute");
   const hour12 = widget.config.hour12 === true;
   const zone = typeof widget.config.zone === "string" ? widget.config.zone : undefined;
-  const zoneLabel = typeof widget.config.zoneLabel === "string" ? widget.config.zoneLabel : zone?.split("/").at(-1)?.replace(/_/g, " ");
+  const zoneLabel = typeof widget.config.zoneLabel === "string" ? widget.config.zoneLabel : zone?.split("/").pop()?.replace(/_/g, " ");
   const second = zone ? timeIn(now, hour12, zone) : null;
   return (
     <div className="clock">

@@ -33,7 +33,7 @@ function everyLabel(min: number): string {
 
 /** A tool's short name: "list_issues" for "mcp__claude_ai_Linear__list_issues". */
 function toolLabel(tool: string): string {
-  return (tool.split("__").at(-1) ?? tool).replace(/_/g, " ");
+  return (tool.split("__").pop() ?? tool).replace(/_/g, " ");
 }
 
 function errorsOf(error: unknown): SpecError[] {

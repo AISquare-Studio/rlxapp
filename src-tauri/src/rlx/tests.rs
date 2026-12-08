@@ -10,7 +10,7 @@ use crate::terminal::rlxd::RlxdBackend;
 use crate::terminal::rlxd::testkit::{LIMIT, TestRlxd};
 use crate::terminal::tmux::TmuxBackend;
 use crate::terminal::tmux::testkit::{Shown, TestServer, eventually, recorder};
-use crate::terminal::{NOT_LISTED, NOT_OPENED};
+use crate::terminal::{NOT_LISTED, NOT_OPENED, RLX_ID, Reach, TEST_BUILD, home, reach};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
 
@@ -1052,4 +1052,188 @@ fn an_agent_the_sidebar_lists_opens_and_takes_keys_on_tmux_and_rlxd_and_no_other
     let view = terminals.open(&tmux_target, recorder().0).unwrap();
     terminals.close(view);
     eventually(LIMIT, "no rlxd connection held", || rlxd.tui_clients() == 0);
+}
+
+/// A folder of its own under the temp dir, removed when dropped.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(what: &str) -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or_default();
+        let dir =
+            std::env::temp_dir().join(format!("rlxapp-{what}-{}-{nanos:x}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn a_test_build_told_of_no_server_runs_no_tmux_and_no_rlx_where_rlx_itself_runs_both() {
+    // Stand-in tmux and rlx, alone on the tools' PATH, that log each call; a throwaway user home
+    // and rlx home.
+    let scratch = Scratch::new("guard");
+    let bin = scratch.0.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let calls = scratch.0.join("calls");
+    for tool in ["tmux", "rlx"] {
+        let path = bin.join(tool);
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\necho \"$0 $*\" >> '{}'\necho '{{}}'\nexit 1\n",
+                calls.display()
+            ),
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+        std::fs::set_permissions(&path, perms).unwrap();
+    }
+    let env = ToolEnv::from_pairs([("PATH", bin.as_os_str())])
+        .with("HOME", scratch.0.join("user").into_os_string())
+        .with(home::HOME_VAR, scratch.0.join("rlx-home").into_os_string());
+    let logged = || std::fs::read_to_string(&calls).unwrap_or_default();
+
+    // A test build (an identifier not rlx's) with no RLXAPP_TMUX_SOCKET: every way the UI reaches
+    // tmux or rlx says why, calmly, and nothing runs.
+    let test_build =
+        Terminals::reaching(reach(&format!("{RLX_ID}.check"), None, None), env.clone());
+    let quiet = Status::Unavailable {
+        reason: TEST_BUILD.into(),
+    };
+    let shell = Shell::default();
+    assert_eq!(test_build.status(), quiet);
+    let read = shell.read(&test_build, &ReadRequest::default()).unwrap();
+    assert_eq!(
+        (read.status, read.server, read.problem, read.lines.len()),
+        (quiet.clone(), false, None, 0)
+    );
+    assert!(
+        shell
+            .read(
+                &test_build,
+                &ReadRequest {
+                    projects: Some(vec!["prj_demo".into()]),
+                    changed: true,
+                    ..ReadRequest::default()
+                }
+            )
+            .is_ok()
+    );
+    assert!(
+        matches!(shell.host(&test_build), Err(TerminalError::Unavailable(ref why)) if why == TEST_BUILD)
+    );
+    assert!(matches!(
+        shell.set_host(&test_build, "rlxd"),
+        Err(TerminalError::Unavailable(_))
+    ));
+    assert!(matches!(
+        shell.board(&test_build, "prj_demo"),
+        Err(TerminalError::Unavailable(_))
+    ));
+    let spawn = Action::Spawn {
+        project: "prj_demo".into(),
+        role: "coder".into(),
+        label: None,
+        task: None,
+        account: None,
+        prompt: None,
+    };
+    assert!(!shell.act(&test_build, &spawn).ok);
+    shell.watch(&test_build, Arc::new(|_| {}));
+    assert_eq!(shell.watcher_pid(), None);
+    let pane = Target::Tmux(PaneTarget {
+        socket: Socket::parse("asq").unwrap(),
+        pane_id: "%1".into(),
+    });
+    assert!(test_build.open(&pane, recorder().0).is_err());
+    assert_eq!(logged(), "", "the test build ran tmux or rlx");
+
+    // rlx itself, over the same stand-ins: both run, so the check above would have seen them.
+    let stock = Terminals::reaching(reach(RLX_ID, None, None), env);
+    let _ = stock.status();
+    let _ = Shell::default().host(&stock);
+    let seen = logged();
+    assert!(
+        seen.contains("/bin/tmux ") && seen.contains("-L asq"),
+        "{seen}"
+    );
+    assert!(
+        seen.contains("/bin/rlx --json config get fleet.host"),
+        "{seen}"
+    );
+}
+
+#[test]
+fn a_test_build_told_its_private_server_is_a_fleet_asks_the_rlx_on_its_path_and_finds_the_panes() {
+    let Some(server) = TestServer::start("sleep 600") else {
+        return;
+    };
+    let manager = server.first_pane();
+    let coder = server.window("asq-demo", "coder-login", "sleep 600");
+    let path = server
+        .tmux_ok(&["display-message", "-p", "#{socket_path}"])
+        .trim()
+        .to_owned();
+    let rlx = FakeRlx::new(&server.dir);
+    rlx.answer("project-list", PROJECTS, 0);
+    // rlx records the socket's path an agent was spawned on.
+    let listed = listing(&server, &manager, &coder).replace(
+        r#""socket_path": null"#,
+        &format!(r#""socket_path": "{path}""#),
+    );
+    rlx.answer("fleet-ls", &listed, 0);
+    // This process's environment, with the stand-in rlx first on PATH, and throwaway homes.
+    let search = std::env::var_os("PATH").unwrap_or_default();
+    let dirs = std::iter::once(rlx.dir.clone()).chain(std::env::split_paths(&search));
+    let env = ToolEnv::from_pairs([("PATH", std::env::join_paths(dirs).unwrap())])
+        .with("HOME", server.dir.join("user").into_os_string())
+        .with(home::HOME_VAR, server.dir.join("rlx-home").into_os_string());
+    let told = reach(
+        "com.example.rlx",
+        Some(path.clone().into()),
+        Some("1".into()),
+    );
+    assert!(matches!(told, Reach::PrivateFleet(_)));
+    let terminals = Terminals::reaching(told, env);
+    let read = Shell::default()
+        .read(&terminals, &ReadRequest::default())
+        .unwrap();
+    assert_eq!(read.status, Status::Ready);
+    let socket = Socket::parse(&path).unwrap();
+    let targets: Vec<_> = projects(&read)
+        .iter()
+        .flat_map(|p| p.agents.iter())
+        .map(|a| (a.label.clone(), a.target.clone()))
+        .collect();
+    assert_eq!(
+        targets,
+        [
+            (
+                "manager".to_owned(),
+                Some(Target::Tmux(PaneTarget {
+                    socket: socket.clone(),
+                    pane_id: manager
+                }))
+            ),
+            (
+                "coder-login".to_owned(),
+                Some(Target::Tmux(PaneTarget {
+                    socket,
+                    pane_id: coder
+                }))
+            ),
+        ]
+    );
+    assert_eq!(rlx.calls()[0], argv(&["--json", "project", "list"]));
+    assert!(server.alive());
 }

@@ -48,7 +48,7 @@ function shapeOf(data: unknown): Shape {
 
 /** "closeDate" → "Close date", "release.owner" → "Owner". */
 export function labelFor(path: FieldPath): string {
-  const last = path.split(".").at(-1) ?? path;
+  const last = path.split(".").pop() ?? path;
   const words = last.replace(/_/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
   return (words.charAt(0).toUpperCase() + words.slice(1)).slice(0, 40);
 }

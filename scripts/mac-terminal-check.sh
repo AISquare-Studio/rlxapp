@@ -25,7 +25,9 @@
 # itself, and its dashboards store is the run's temp dir (RLXAPP_DASHBOARDS_DIR). It starts its
 # own server, `tmux -L rlxapp-test-<random> -f /dev/null`, with ten stand-in agents
 # (scripts/lib/terminal-demo-agent.sh), points the app at it (RLXAPP_TMUX_SOCKET), and kills
-# that server and its temp dir when it ends, however it ends. The app runs under the startup
+# that server and its temp dir when it ends, however it ends. The app runs with a stand-in rlx
+# first on its PATH and no login shell (SHELL empty), so what it still asks rlx (fleet.host) goes
+# to the stand-in, never to the real rlx and the owner's rlx home. It runs under the startup
 # probe (it opens past setup) and the driver (scripts/lib/terminal-drive.js) turns storage
 # writes into no-ops, so the run changes no settings on this device. It refuses to run while an
 # rlx-check is running (rlx itself may run: the check build is a separate app).
@@ -45,7 +47,9 @@
 # with one PTY running the stand-in agent), its own tmux server named asq (rlx's fleet name)
 # under a temp TMUX_TMPDIR, and a stand-in rlx first on PATH whose fleet lists agent-1 (that
 # server's pane) and agent-pty (that PTY). SHELL is empty, so the app reads no login shell and
-# sees only these. It measures idle CPU and memory with no view, agent-1's view alone and
+# sees only these. A check build reaches a fleet only where it is told: RLXAPP_TMUX_SOCKET names
+# that server by its socket's path, and RLXAPP_TMUX_FLEET=1 says it is a fleet's (rlx names its
+# agents, and rlxd is RLX_HOME's). It measures idle CPU and memory with no view, agent-1's view alone and
 # agent-pty's alone (the server columns are tmux's and rlxd's), shoots agent-pty's view in both
 # themes, and checks that the app's quit leaves rlxd and its PTY running, with no tui client.
 # It checks the lazy connection too: with the agent list shown and no rlxd view open, rlxd has
@@ -157,7 +161,9 @@ server_pid=$(T display-message -p '#{pid}')
 panes_before=$(T list-panes -a -F '#{pane_id} #{pane_pid} #{pane_dead}' | sort)
 say "private server $SERVER (pid $server_pid): $(wc -l <<<"$panes_before" | tr -d ' ') panes"
 
+stand_in_rlx "$work/bin"
 start_check_app "$app" "$work/app.log" -u TMUX -u TMUX_PANE \
+  SHELL= PATH="$work/bin:$PATH" \
   RLXAPP_STARTUP_PROBE="$work/probe.txt" \
   RLXAPP_TMUX_SOCKET="$socket_path" \
   RLXAPP_DASHBOARDS_DIR="$work/dashboards" \
@@ -291,6 +297,8 @@ if [[ "$panes_after" == "$panes_before" && "$left" == 0 ]]; then
 else
   die "FAIL quit: panes before/after differ or $left clients remain"
 fi
+rlx_calls=$(sort "$work/bin/rlx-calls" 2>/dev/null | uniq -c | sed -E 's/^ +//' | tr '\n' ';' || true)
+say "rlx calls, each answered by the stand-in (never the real rlx): ${rlx_calls:-none}"
 
 # The rlxd part (--rlxd): see the header. One view at a time, so each sample is one view's cost.
 json() { node -e 'const v = JSON.parse(require("fs").readFileSync(0, "utf8")); const at = process.argv[1].split(".").reduce((o, k) => o?.[k], v); if (at === undefined) process.exit(1); console.log(typeof at === "object" ? JSON.stringify(at) : at);' "$1"; }
@@ -330,38 +338,42 @@ rlxd_part() {
   tmux_dir=$(mktemp -d /tmp/rlxapp-tmux.XXXXXX)
   # Where tmux -L asq looks under that TMUX_TMPDIR; tmux makes it only for -L, not for -S.
   mkdir -m 700 "$tmux_dir/tmux-$UID"
-  local bin="$work/bin" listing="$work/listing.json" drive="$work/drive-rlxd.js" pty pane ptys_before ptys_after
+  local bin="$work/bin-rlxd" listing="$work/listing.json" drive="$work/drive-rlxd.js" pty pane ptys_before ptys_after
+  # The fleet server, by its socket's path: where the app is told its fleet is (RLXAPP_TMUX_SOCKET).
+  local fleet_socket="$tmux_dir/tmux-$UID/asq"
   R serve --detach >/dev/null || die "rlxd serve on its temp home failed"
   rlxd_pid=$(R status --json | json data.pid)
   pty=$(R call pty.spawn "$(node -e 'console.log(JSON.stringify({ argv: ["bash", process.argv[1], "1"], cols: 100, rows: 30, label: "agent-pty" }))' "$DEMO")" | json data.pty_id)
   T2 new-session -d -s asq-demo -x 100 -y 30 -n agent-1 "bash '$DEMO' 1"
   tmux_server=$(T2 display-message -p '#{pid}')
-  [[ "$(T2 display-message -p '#{socket_path}')" == */rlxapp-tmux.*/tmux-*/asq ]] || die "the rlxd part's tmux isn't under its temp TMUX_TMPDIR"
+  [[ "$(T2 display-message -p '#{socket_path}')" == "$fleet_socket" ]] || die "the rlxd part's tmux isn't under its temp TMUX_TMPDIR"
   pane=$(T2 display-message -p -t asq-demo:agent-1 '#{pane_id}')
   ptys_before=$(rlxd_ptys)
   say "rlxd part: private rlxd (pid $rlxd_pid) with PTY $pty, private asq server (pid $tmux_server) with pane $pane"
 
   # The stand-in rlx: one project, whose fleet is agent-1 in tmux and agent-pty on rlxd, every
-  # key of rlx 0.11.0's pinned shape, the other host's null.
+  # key of rlx 0.11.0's pinned shape, the other host's null. agent-1's socket_path is the
+  # server's, as rlx records the socket an agent was spawned on. It logs each call to rlx-calls.
   mkdir -p "$bin"
   node -e '
-    const [pane, pty] = process.argv.slice(1);
+    const [pane, pty, socket] = process.argv.slice(1);
     const row = (label, host, tmux, ptyId) => ({
       agent: { id: `agt_${label}`, project_id: "prj_check", label, role: "coder", tmux_socket: tmux ? "asq" : null,
-               pane_id: tmux, socket_path: null, pty_id: ptyId, cwd: "/work/demo-app", created_at: "2026-12-07T10:00:00Z", ended_at: null },
+               pane_id: tmux, socket_path: tmux ? socket : null, pty_id: ptyId, cwd: "/work/demo-app", created_at: "2026-12-07T10:00:00Z", ended_at: null },
       state: "live", host, tmux_session: tmux ? "asq-demo" : null, socket_at: null, held: false,
     });
     console.log(JSON.stringify({ project: { id: "prj_check" }, name: "demo-app", codename: "check", tmux_session: "asq-demo", spawn_host: "rlxd",
       agents: [row("agent-1", "tmux", pane, null), row("agent-pty", "rlxd", null, pty)] }));
-  ' "$pane" "$pty" >"$listing"
-  printf '#!/bin/sh\n# The check'"'"'s stand-in rlx (scripts/mac-terminal-check.sh --rlxd).\ncase "$2" in project) echo '"'"'[{"id": "prj_check", "codename": "check", "name": "demo-app"}]'"'"' ;; *) cat '"'"'%s'"'"' ;; esac\n' "$listing" >"$bin/rlx"
+  ' "$pane" "$pty" "$fleet_socket" >"$listing"
+  printf '#!/bin/sh\n# The check'"'"'s stand-in rlx (scripts/mac-terminal-check.sh --rlxd).\necho "$*" >>"%s/rlx-calls"\ncase "$2" in project) echo '"'"'[{"id": "prj_check", "codename": "check", "name": "demo-app"}]'"'"' ;; *) cat '"'"'%s'"'"' ;; esac\n' "$bin" "$listing" >"$bin/rlx"
   chmod +x "$bin/rlx"
   { echo 'window["__rlxDriveMode"] = "rlxd";'; cat "$DRIVE"; } >"$drive"
 
   notes="$work/notes-rlxd.txt"
   : >"$notes"
-  start_check_app "$app" "$work/app-rlxd.log" -u TMUX -u TMUX_PANE -u AISQUARE_HOME -u RLXAPP_TMUX_SOCKET \
+  start_check_app "$app" "$work/app-rlxd.log" -u TMUX -u TMUX_PANE -u AISQUARE_HOME \
     SHELL= PATH="$bin:$PATH" RLX_HOME="$rlxd_home" TMUX_TMPDIR="$tmux_dir" \
+    RLXAPP_TMUX_SOCKET="$fleet_socket" RLXAPP_TMUX_FLEET=1 \
     RLXAPP_STARTUP_PROBE="$work/probe-rlxd.txt" \
     RLXAPP_DASHBOARDS_DIR="$work/dashboards-rlxd" \
     RLXAPP_TERMINAL_DRIVE="$drive" \
@@ -410,6 +422,9 @@ rlxd_part() {
   else
     die "FAIL rlxd quit: PTYs before/after differ, $tui tui connections remain, or rlxd's pid is $still (was $rlxd_pid)"
   fi
+  local calls
+  calls=$(sort "$bin/rlx-calls" 2>/dev/null | uniq -c | sed -E 's/^ +//' | tr '\n' ';' || true)
+  say "rlxd part: rlx calls, each answered by its stand-in (never the real rlx): ${calls:-none}"
 }
 # rlxd's tui connections come to `want` within 5 s (the lazy rule; rlxd counts a closed one
 # gone once it reads the close), or the check fails.

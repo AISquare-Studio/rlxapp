@@ -198,6 +198,17 @@ impl Shell {
         terminals: &Terminals,
         request: &ReadRequest,
     ) -> Result<FleetRead, TerminalError> {
+        // A test build told of no fleet says so as its status, as a missing rlx does below.
+        if let Some(reason) = terminals.unconnected() {
+            return Ok(FleetRead {
+                status: Status::Unavailable {
+                    reason: reason.to_owned(),
+                },
+                server: false,
+                problem: None,
+                lines: Vec::new(),
+            });
+        }
         let tools = terminals.tools()?;
         let tmux_status = tools.tmux.status();
         let (panes, server) = match tools.tmux.list_panes() {

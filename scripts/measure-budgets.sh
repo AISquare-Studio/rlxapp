@@ -3,17 +3,32 @@
 # measure-budgets.sh: measure rlx (the app built from this repo) against its size and speed budgets (macOS only).
 #
 # Usage:
-#   scripts/measure-budgets.sh [--build] [--runs N] [--idle-runs N] [--idle-seconds S] [--purge] [--enforce]
+#   scripts/measure-budgets.sh [--build] [--app <rlx-check.app>] [--runs N] [--idle-runs N] [--idle-seconds S] [--purge] [--enforce]
 #
-#   --build           run `npm run tauri build -- --bundles app` first (default: measure the existing bundle)
+#   --build           build the check bundle first: `npm run tauri build -- --bundles app --config
+#                     src-tauri/tauri.check.conf.json` (default: measure the existing one)
+#   --app <bundle>    the check bundle to measure (default src-tauri/target/release/bundle/macos/rlx-check.app)
 #   --runs N          number of timed cold-start launches (default: 5)
 #   --idle-runs N     number of idle-memory launches; the budget uses their median (default: 3)
 #   --idle-seconds S  idle time after first paint before memory is sampled (default: 30)
 #   --purge           run `sudo purge` before every launch to drop the file cache (prompts for a password)
 #   --enforce         exit 1 if any budget is exceeded (default: report only)
 #
-# Budgets (Apple silicon): installer <= 25 MB, cold start <= 1500 ms, idle RAM <= 150 MB.
-# MB means 10^6 bytes throughout, the stricter reading of the budgets.
+# Budgets (Apple silicon): installer <= 25 MB, cold start <= 1500 ms, idle RAM <= 150 MB, idle CPU
+# <= 1% of one core while the window shows (docs/architecture.md). MB means 10^6 bytes throughout,
+# the stricter reading of the budgets.
+#
+# What it launches
+# ----------------
+# The check build, rlx-check (studio.aisquare.rlx.check; scripts/lib/check-identity.sh), never rlx
+# itself (studio.aisquare.rlx): the same code built with the config overlay
+# src-tauri/tauri.check.conf.json, which changes only the identifier and the product name. macOS
+# keys an app's data by its identifier, so a run never reads or writes the owner's app data, and
+# rlx itself may run meanwhile (its single-instance lock is its own). Any other bundle is refused
+# before anything is launched. Each launch gets a tmux socket no server listens on
+# (RLXAPP_TMUX_SOCKET), a stand-in rlx first on its PATH and no login shell (SHELL empty), so the
+# app never runs rlx, reads the owner's rlx home or reaches rlx's fleet server. The numbers are
+# rlx's: the two bundles differ by those names only, and the app does the same work.
 #
 # Method
 # ------
@@ -22,17 +37,18 @@
 #   one opens Finder windows. Local builds use `--bundles app`, so locally the
 #   script reports:
 #     - the .app bundle size (the sum of its file sizes);
-#     - a compressed estimate: the size of `ditto -c -k --keepParent rlx.app` (a
-#       zip). The DMG's zlib compression lands close to it.
-#   When a rlx_*.dmg newer than the .app is present (the macOS CI job builds one
-#   first), its byte size is reported too. The budget is then checked against the
-#   DMG; otherwise it is checked against the zip estimate.
+#     - a compressed estimate: the size of `ditto -c -k --keepParent rlx-check.app`
+#       (a zip). The DMG's zlib compression lands close to it.
+#   When a rlx_*.dmg newer than this tree's rlx.app is present (the macOS CI job builds
+#   both, from the same code, before this runs), its byte size is reported too. The budget
+#   is then checked against the DMG; otherwise it is checked against the zip estimate.
 #
 # Cold start: launch to first window paint
 #   Every run starts with the app not running. The app is launched the way Finder
-#   launches it, through LaunchServices:
-#     open -n -F --env RLXAPP_STARTUP_PROBE=<file> rlx.app
-#   t0 is the wall-clock time that perl records immediately before it execs `open`.
+#   launches it, through LaunchServices (open_check_app, scripts/lib/check-identity.sh):
+#     open -n -F --env RLXAPP_STARTUP_PROBE=<file> … rlx-check.app
+#   t0 is the wall-clock time that perl records immediately before it execs `open`
+#   (open_check_app --t0).
 #   The web UI waits for the browser's First Contentful Paint entry, which is the first
 #   frame showing the placeholder screen. It converts that entry to wall-clock time
 #   with performance.timeOrigin + startTime and sends it to the Rust core. The core
@@ -61,12 +77,20 @@
 #   again in every process, so the RSS sum overstates memory; it is printed as a
 #   secondary number. The budget is checked against the median of the N
 #   phys_footprint totals.
+#
+# Idle CPU
+#   In the same idle runs, the CPU time (`ps -o cputime=`) the app and those WebKit
+#   helpers used from 10 s after first paint (start-up work done) to the memory
+#   sample, as % of one core over that time; nothing when S is 10 or less. The
+#   budget is checked against the median of the N runs.
 
 set -euo pipefail
 
 BUDGET_DMG_MB=25
 BUDGET_COLD_MS=1500
 BUDGET_RAM_MB=150
+BUDGET_CPU_PCT=1
+CPU_SETTLE=10
 
 runs=5
 idle_runs=3
@@ -74,6 +98,7 @@ idle_seconds=30
 do_build=0
 do_purge=0
 enforce=0
+given=""
 
 die() {
   echo "measure-budgets: $*" >&2
@@ -90,6 +115,11 @@ while (($#)); do
     --build) do_build=1 ;;
     --purge) do_purge=1 ;;
     --enforce) enforce=1 ;;
+    --app)
+      [[ -n ${2:-} ]] || die "--app needs a bundle"
+      given=$2
+      shift
+      ;;
     --runs)
       [[ ${2:-} =~ ^[1-9][0-9]*$ ]] || die "--runs needs a positive integer"
       runs=$2
@@ -114,73 +144,86 @@ done
 [[ $(uname -s) == Darwin ]] || die "macOS only"
 
 # Physical path (-P), so BIN matches the executable path that ps reports.
-ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
+cd "$(dirname "$0")/.."
+ROOT=$(pwd -P)
+# shellcheck source=lib/quit-app.sh
+source "$ROOT/scripts/lib/quit-app.sh"
+# shellcheck source=lib/check-identity.sh
+source "$ROOT/scripts/lib/check-identity.sh"
 BUNDLE_DIR="$ROOT/src-tauri/target/release/bundle"
-APP="$BUNDLE_DIR/macos/rlx.app"
-
-if ((do_build)); then
-  (cd "$ROOT" && npm run tauri build -- --bundles app)
+APP="$BUNDLE_DIR/macos/$CHECK_NAME.app"
+if [[ -n $given ]]; then
+  [[ -d $given ]] || die "no app bundle at $given"
+  APP=$(cd "$given" && pwd -P)
 fi
 
-[[ -f $APP/Contents/Info.plist ]] || die "no $APP; run 'npm run tauri build -- --bundles app' or pass --build"
+# Never next to a running rlx-check: a launch would go to it (the single-instance lock is the
+# identity's). rlx itself may run: the check build is a separate app.
+if [[ -n "$(app_running "$CHECK_ID" "$CHECK_NAME")" ]]; then
+  die "an $CHECK_NAME is running; quit it first (this never touches a running app)"
+fi
+if [[ -n $given ]]; then
+  require_check_app measure-budgets "$APP"
+fi
+
+if ((do_build)); then
+  npm run tauri build -- --bundles app --config "$CHECK_CONFIG"
+fi
+
+[[ -f $APP/Contents/Info.plist ]] || die "no $APP; run 'npm run tauri build -- --bundles app --config $CHECK_CONFIG' or pass --build"
+# Again after a build, before anything is read or launched.
+require_check_app measure-budgets "$APP"
 BIN="$APP/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$APP/Contents/Info.plist")"
 [[ -x $BIN ]] || die "no app binary at $BIN"
 
-# A DMG counts only if it was built from this .app (CI builds both in one run).
+# A DMG counts only if it was built from this tree's rlx.app, the same code (CI builds both in
+# one run, before this). Its file is only read for its size: rlx itself is never launched.
 DMG=""
+STOCK_BIN="$BUNDLE_DIR/macos/rlx.app/Contents/MacOS/rlxapp"
 for candidate in $(ls -t "$BUNDLE_DIR"/dmg/rlx_*.dmg 2>/dev/null || true); do
-  [[ $candidate -nt $BIN ]] && DMG=$candidate
+  [[ -f $STOCK_BIN && $candidate -nt $STOCK_BIN ]] && DMG=$candidate
   break
 done
 
 WORK=$(mktemp -d -t rlxapp-budgets)
 
-# PIDs of running instances of this exact binary. This is a plain string compare on
-# ps's executable path: `pgrep -f` applies a regex to every process's arguments and
-# fails on bytes that are invalid in the current locale.
-app_pids() {
-  ps -axo pid=,comm= | LC_ALL=C awk -v bin="$BIN" '{
-    pid = $1
-    sub(/^ *[0-9]+ /, "")
-    if ($0 == bin) print pid
-  }'
+# The pids that run this exact binary (check_app_pids: a plain string compare on ps's
+# executable path).
+running_pid() {
+  check_app_pids "$BIN" | head -n 1
 }
 
-app_pid() {
-  app_pids | head -n 1
-}
-
-# shellcheck source=lib/quit-app.sh
-source "$ROOT/scripts/lib/quit-app.sh"
-
-# SIGTERM, then SIGKILL after 10 s, each only while the pid still runs $BIN (quit_app_pid).
+# SIGTERM, then up to 10 s for it to exit, each only while the pid still runs $BIN.
 quit_app() {
-  local pid
-  for pid in $(app_pids); do
-    quit_app_pid "$pid" "$BIN"
+  local pid ended
+  for pid in $(check_app_pids "$BIN"); do
+    ended=0
+    end_check_app "$pid" "$BIN" 100 || ended=$?
+    ((ended != 1)) || die "the app (pid $pid) did not quit within 10 s of SIGTERM"
   done
 }
 
 cleanup() {
-  quit_app
+  local pid
+  for pid in $(check_app_pids "$BIN"); do
+    stop_check_app "$pid" "$BIN"
+  done
   rm -rf "$WORK"
 }
 trap cleanup EXIT
 
-[[ -z $(app_pid) ]] || die "rlx is already running from $APP; quit it first"
+[[ -z $(running_pid) ]] || die "$CHECK_NAME is already running from $APP; quit it first"
+
+# The app's stand-in rlx, and a socket no tmux server listens on.
+stand_in_rlx "$WORK/bin"
 
 # Launches the app through LaunchServices with the startup probe enabled.
 # Writes the launch wall-clock time (epoch ms) to $2.
 launch() {
   local probe=$1 t0_file=$2
-  ((do_purge)) && sudo purge
-  perl -MTime::HiRes=time -e '
-    my $out = shift;
-    open(my $fh, ">", $out) or die "t0: $!";
-    printf $fh "%.3f\n", time() * 1000;
-    close $fh;
-    exec @ARGV or die "exec open: $!";
-  ' "$t0_file" open -n -F --env "RLXAPP_STARTUP_PROBE=$probe" "$APP"
+  if ((do_purge)); then sudo purge; fi
+  open_check_app "$APP" -n -F --env "RLXAPP_STARTUP_PROBE=$probe" --env "RLXAPP_TMUX_SOCKET=$WORK/rlxapp-test-no-server" \
+    --env SHELL= --env "PATH=$WORK/bin:$PATH" --t0 "$t0_file"
 }
 
 # Waits up to 30 s for the first-paint line; prints "<epoch_ms> <source>".
@@ -198,6 +241,25 @@ wait_for_paint() {
 
 mb() { awk -v b="$1" 'BEGIN { printf "%.2f", b / 1e6 }'; }
 
+# The summed CPU time of the given pids, in seconds (ps cputime is [[h:]m:]s.cc).
+cpu_of() {
+  local total=0 p t
+  for p in "$@"; do
+    t=$(ps -o cputime= -p "$p" 2>/dev/null | tr -d ' ' | awk -F: '{ s = 0; for (i = 1; i <= NF; i++) s = s * 60 + $i; printf "%.2f", s }' || true)
+    total=$(awk -v a="$total" -v b="${t:-0}" 'BEGIN { printf "%.2f", a + b }')
+  done
+  echo "$total"
+}
+now_ms() { node -e 'console.log(Date.now())'; }
+
+# The WebKit helpers launchd started for the app.
+helpers() {
+  launchctl print "pid/$app_pid" | awk '
+    /^\tservices = \{/ { inside = 1; next }
+    inside && /^\t\}/ { inside = 0 }
+    inside && $1 > 0 && $3 ~ /^com\.apple\.WebKit\./ { print $1 }'
+}
+
 # Reads numbers (one per line) on stdin; prints "<min> <median> <max>".
 min_median_max() {
   sort -n | awk '
@@ -214,15 +276,22 @@ note_verdict() { [[ $1 == OK ]] || over=1; }
 
 echo "rlx budgets"
 echo "  host:  $(sysctl -n machdep.cpu.brand_string), macOS $(sw_vers -productVersion) ($(uname -m))"
-echo "  app:   ${APP#"$ROOT"/}"
+echo "  app:   ${APP#"$ROOT"/} ($CHECK_ID: rlx's code under the check identity)"
 echo
 
 # 1. Installer size --------------------------------------------------------------
-app_bytes=$(find "$APP" -type f -exec stat -f %z {} + | awk '{ s += $1 } END { print s + 0 }')
+# The sum of the bundle's regular files' sizes (symlinks not followed).
+app_bytes=$(node -e '
+  const fs = require("fs");
+  const size = (p) => {
+    const s = fs.lstatSync(p);
+    return s.isDirectory() ? fs.readdirSync(p).reduce((t, n) => t + size(p + "/" + n), 0) : s.isFile() ? s.size : 0;
+  };
+  console.log(size(process.argv[1]));' "$APP")
 ditto -c -k --keepParent "$APP" "$WORK/rlx.zip"
 zip_bytes=$(stat -f %z "$WORK/rlx.zip")
 echo "installer:"
-echo "  rlx.app bundle      $(mb "$app_bytes") MB ($app_bytes bytes)"
+echo "  $CHECK_NAME.app bundle  $(mb "$app_bytes") MB ($app_bytes bytes)"
 echo "  zip estimate        $(mb "$zip_bytes") MB ($zip_bytes bytes)"
 if [[ -n $DMG ]]; then
   dmg_bytes=$(stat -f %z "$DMG")
@@ -238,59 +307,62 @@ installer_verdict=$(verdict "$installer_mb" "$BUDGET_DMG_MB")
 note_verdict "$installer_verdict"
 echo
 
-# rlx is single-instance: while any copy runs (e.g. /Applications/rlx.app), a new launch hands
-# off to it and exits without painting. Never quit someone's running copy; say so and stop.
-other_rlx=$(ps -axo pid=,comm= | LC_ALL=C awk -v bin="$BIN" '{
-  pid = $1
-  sub(/^ *[0-9]+ /, "")
-  if ($0 ~ /\/rlx\.app\/Contents\/MacOS\/rlxapp$/ && $0 != bin) print pid " " $0
-}')
-if [[ -n $other_rlx ]]; then
-  die "another rlx is running ($other_rlx). rlx is single-instance, so new launches would hand off to it. Quit it, then measure again."
-fi
-
 # 2. Cold start ------------------------------------------------------------------
-echo "cold start: launch -> first contentful paint, $runs run(s)$( ((do_purge)) && echo ', file cache purged before each')"
+if ((do_purge)); then purged=', file cache purged before each'; else purged=''; fi
+echo "cold start: launch -> first contentful paint, $runs run(s)$purged"
 : >"$WORK/cold.txt"
 for i in $(seq 1 "$runs"); do
   launch "$WORK/probe-$i.txt" "$WORK/t0-$i.txt"
-  read -r paint source < <(wait_for_paint "$WORK/probe-$i.txt") || die "run $i: no first paint within 30 s"
-  t0=$(<"$WORK/t0-$i.txt")
+  painted=$(wait_for_paint "$WORK/probe-$i.txt") || die "run $i: no first paint within 30 s"
+  read -r paint source <<<"$painted"
+  t0=$(cat "$WORK/t0-$i.txt")
   ms=$(awk -v p="$paint" -v t="$t0" 'BEGIN { printf "%.0f", p - t }')
   echo "$ms" >>"$WORK/cold.txt"
   printf '  run %d: %5d ms  (%s)\n' "$i" "$ms" "$source"
   quit_app
-  [[ -z $(app_pid) ]] || die "run $i: the app did not quit"
+  [[ -z $(running_pid) ]] || die "run $i: the app did not quit"
   sleep 1 # let the WebKit helpers exit before the next launch
 done
-read -r cold_min cold_median cold_max < <(min_median_max <"$WORK/cold.txt")
+read -r cold_min cold_median cold_max <<<"$(min_median_max <"$WORK/cold.txt")"
 cold_median=$(printf '%.0f' "$cold_median")
 cold_verdict=$(verdict "$cold_median" "$BUDGET_COLD_MS")
 note_verdict "$cold_verdict"
 echo "  median $cold_median ms (min $cold_min, max $cold_max)"
 echo
 
-# 3. Idle RAM --------------------------------------------------------------------
+# 3. Idle RAM and CPU --------------------------------------------------------------
 echo "idle memory: $idle_runs run(s), sampled ${idle_seconds} s after first paint"
 : >"$WORK/footprint.txt"
 : >"$WORK/rss.txt"
+: >"$WORK/cpu.txt"
 for i in $(seq 1 "$idle_runs"); do
   launch "$WORK/probe-idle-$i.txt" "$WORK/t0-idle-$i.txt"
   wait_for_paint "$WORK/probe-idle-$i.txt" >/dev/null || die "idle run $i: no first paint within 30 s"
-  sleep "$idle_seconds"
-  pid=$(app_pid)
-  [[ -n $pid ]] || die "idle run $i: app exited during the idle period"
+  app_pid=$(running_pid)
+  [[ -n $app_pid ]] || die "idle run $i: the app is not running after its first paint"
+  cpu=""
+  if ((idle_seconds > CPU_SETTLE)); then
+    sleep "$CPU_SETTLE"
+    cpu_pids="$app_pid $(helpers | tr '\n' ' ')"
+    # shellcheck disable=SC2086
+    { c0=$(cpu_of $cpu_pids); w0=$(now_ms); }
+    sleep $((idle_seconds - CPU_SETTLE))
+    # shellcheck disable=SC2086
+    { c1=$(cpu_of $cpu_pids); w1=$(now_ms); }
+    cpu=$(awk -v a="$c0" -v b="$c1" -v s="$w0" -v e="$w1" 'BEGIN { printf "%.2f", (b - a) / ((e - s) / 1000) * 100 }')
+    echo "$cpu" >>"$WORK/cpu.txt"
+  else
+    sleep "$idle_seconds"
+  fi
+  [[ "$(running_pid)" == "$app_pid" ]] || die "idle run $i: app exited during the idle period"
 
-  helpers=$(launchctl print "pid/$pid" | awk '
-    /^\tservices = \{/ { inside = 1; next }
-    inside && /^\t\}/ { inside = 0 }
-    inside && $1 > 0 && $3 ~ /^com\.apple\.WebKit\./ { print $1 }')
-  [[ -n $helpers ]] || die "idle run $i: no WebKit helper processes found for pid $pid"
+  helper_pids=$(helpers)
+  [[ -n $helper_pids ]] || die "idle run $i: no WebKit helper processes found for pid $app_pid"
 
   rss_total=0
   footprint_total=0
   ((i == 1)) && printf '  run 1 by process:\n    %-28s %15s %10s\n' process "footprint MB" "RSS MB"
-  for p in $pid $helpers; do
+  for p in $app_pid $helper_pids; do
     name=$(basename "$(ps -o comm= -p "$p")")
     rss=$(($(ps -o rss= -p "$p" | tr -d ' ') * 1024))
     fp=$(footprint --noCategories -f bytes "$p" 2>/dev/null | awk '/phys_footprint:/ { print $2; exit }' || true)
@@ -301,18 +373,30 @@ for i in $(seq 1 "$idle_runs"); do
   done
   echo "$footprint_total" >>"$WORK/footprint.txt"
   echo "$rss_total" >>"$WORK/rss.txt"
-  printf '  run %d: phys_footprint %7s MB   RSS %7s MB   (%d processes)\n' \
-    "$i" "$(mb "$footprint_total")" "$(mb "$rss_total")" $((1 + $(wc -w <<<"$helpers")))
+  printf '  run %d: phys_footprint %7s MB   RSS %7s MB   (%d processes)   CPU %s\n' \
+    "$i" "$(mb "$footprint_total")" "$(mb "$rss_total")" $((1 + $(wc -w <<<"$helper_pids"))) "${cpu:-n/a}${cpu:+% of a core}"
   quit_app
-  [[ -z $(app_pid) ]] || die "idle run $i: the app did not quit"
+  [[ -z $(running_pid) ]] || die "idle run $i: the app did not quit"
   sleep 1
 done
-read -r _ fp_median _ < <(min_median_max <"$WORK/footprint.txt")
-read -r _ rss_median _ < <(min_median_max <"$WORK/rss.txt")
+read -r _ fp_median _ <<<"$(min_median_max <"$WORK/footprint.txt")"
+read -r _ rss_median _ <<<"$(min_median_max <"$WORK/rss.txt")"
 ram_mb=$(mb "$fp_median")
 ram_verdict=$(verdict "$ram_mb" "$BUDGET_RAM_MB")
 note_verdict "$ram_verdict"
 echo "  median phys_footprint $ram_mb MB (budget measure); median RSS $(mb "$rss_median") MB (secondary)"
+if [[ -s $WORK/cpu.txt ]]; then
+  read -r _ cpu_median _ <<<"$(min_median_max <"$WORK/cpu.txt")"
+  cpu_median=$(printf '%.2f' "$cpu_median")
+  cpu_verdict=$(verdict "$cpu_median" "$BUDGET_CPU_PCT")
+  note_verdict "$cpu_verdict"
+  echo "  median CPU $cpu_median% of a core (app + WebKit, from ${CPU_SETTLE} s after first paint to the sample)"
+else
+  cpu_median="n/a"
+  cpu_verdict="not measured (--idle-seconds $idle_seconds <= $CPU_SETTLE)"
+fi
+calls=$(sort "$WORK/bin/rlx-calls" 2>/dev/null | uniq -c | sed -E 's/^ +//' | tr '\n' ';' || true)
+echo "  rlx calls, each answered by the stand-in (never the real rlx): ${calls:-none}"
 echo
 
 # Summary --------------------------------------------------------------------------
@@ -320,6 +404,7 @@ echo "summary"
 printf '  %-12s %12s   budget %-10s %s\n' "installer" "$installer_mb MB" "<= $BUDGET_DMG_MB MB" "$installer_verdict ($installer_label)"
 printf '  %-12s %12s   budget %-10s %s\n' "cold start" "$cold_median ms" "<= $BUDGET_COLD_MS ms" "$cold_verdict"
 printf '  %-12s %12s   budget %-10s %s\n' "idle RAM" "$ram_mb MB" "<= $BUDGET_RAM_MB MB" "$ram_verdict (phys_footprint)"
+printf '  %-12s %12s   budget %-10s %s\n' "idle CPU" "$cpu_median%" "<= $BUDGET_CPU_PCT%" "$cpu_verdict"
 
 if ((enforce && over)); then
   exit 1

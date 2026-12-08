@@ -1,6 +1,7 @@
-// The checks' own app identity (scripts/lib/check-identity.sh): every scripts/mac-*.sh runs the
-// check build (studio.aisquare.rlx.check), never rlx itself (studio.aisquare.rlx), whose
-// identifier keys the owner's app data. These run the lib and each script on throwaway fakes
+// The checks' own app identity (scripts/lib/check-identity.sh): every check script (each
+// scripts/mac-*.sh, and scripts/measure-budgets.sh) runs the check build
+// (studio.aisquare.rlx.check), never rlx itself (studio.aisquare.rlx), whose identifier keys the
+// owner's app data, and gives the app a stand-in rlx and no login shell. These run the lib and each script on throwaway fakes
 // in a temp folder: a fake rlx bundle and binary that would leave a mark if anything ran them,
 // and fake open, lsappinfo, pgrep, osascript, tmux and npm on PATH. Nothing real is launched,
 // built or read. macOS only, as the scripts are.
@@ -18,8 +19,9 @@ const CHECK_ID = "studio.aisquare.rlx.check";
 const STOCK_ID = "studio.aisquare.rlx";
 const REFUSED = "never rlx itself (studio.aisquare.rlx)";
 
-const macScripts = readdirSync(scripts)
-  .filter((f) => /^mac-.*\.sh$/.test(f))
+/** The check scripts: each launches the app, so each runs only the check build, through the lib. */
+const checkScripts = readdirSync(scripts)
+  .filter((f) => /^(mac-.*|measure-budgets)\.sh$/.test(f))
   .sort();
 
 /** A value the lib sets (`NAME=value` on a line of its own), read as text: this part runs on every OS. */
@@ -137,8 +139,8 @@ describe.skipIf(process.platform !== "darwin")("check-identity.sh", () => {
   });
 });
 
-// Each mac-*.sh, handed rlx itself, refuses (exit 2) before it launches, builds or asks anything.
-describe.skipIf(process.platform !== "darwin")("every scripts/mac-*.sh refuses rlx's own identity", () => {
+// Each check script, handed rlx itself, refuses (exit 2) before it launches, builds or asks anything.
+describe.skipIf(process.platform !== "darwin")("every check script refuses rlx's own identity", () => {
   let work;
   let marks;
   let stock;
@@ -181,13 +183,15 @@ describe.skipIf(process.platform !== "darwin")("every scripts/mac-*.sh refuses r
     "mac-native-check.sh": [["--app", stock.app], ["--app", stock.app, "--dry-run"], ["--app", stock.app, "--skip", "menu"]],
     "mac-terminal-check.sh": [["--app", bare], ["--app", stock.exe], ["--app", bare, "--no-measure"]],
     "mac-window-shot.sh": [[stock.app, join(work, "shot.png")]],
+    "measure-budgets.sh": [["--app", stock.app], ["--app", stock.app, "--runs", "1", "--idle-runs", "1"]],
   });
 
-  it("covers every mac-*.sh", () => {
-    expect(Object.keys(cases()).sort()).toEqual(macScripts);
+  it("covers every check script: each mac-*.sh and measure-budgets.sh", () => {
+    expect(checkScripts).toContain("measure-budgets.sh");
+    expect(Object.keys(cases()).sort()).toEqual(checkScripts);
   });
 
-  for (const script of macScripts) {
+  for (const script of checkScripts) {
     it(`${script}: refuses rlx itself before launching anything`, () => {
       const runs = cases()[script];
       expect(runs?.length).toBeGreaterThan(0);
@@ -201,11 +205,13 @@ describe.skipIf(process.platform !== "darwin")("every scripts/mac-*.sh refuses r
     });
   }
 
-  // The test builds' scripts check for a running rlx-check (it would take their launch: the
-  // single-instance lock is the identity's), never for rlx itself, which they may run next to.
-  for (const script of ["mac-dashboard-idle.sh", "mac-fleet-idle.sh", "mac-terminal-check.sh"]) {
+  // The test builds' scripts and measure-budgets.sh check for a running rlx-check (it would take
+  // their launch: the single-instance lock is the identity's), never for rlx itself, which they
+  // may run next to.
+  for (const script of ["mac-dashboard-idle.sh", "mac-fleet-idle.sh", "mac-terminal-check.sh", "measure-budgets.sh"]) {
     it(`${script}: refuses while an rlx-check runs, and goes on while rlx itself runs`, () => {
-      const run = (running) => spawnSync("bash", [join(scripts, script), "--app", bare], { encoding: "utf8", env: env(running) });
+      const app = script === "measure-budgets.sh" ? stock.app : bare;
+      const run = (running) => spawnSync("bash", [join(scripts, script), "--app", app], { encoding: "utf8", env: env(running) });
       const check = { FAKE_ID: CHECK_ID, FAKE_PATH: "/x/rlx-check.app/Contents/MacOS/rlxapp" };
       for (const found of [check, { FAKE_ID: check.FAKE_ID }, { FAKE_PATH: check.FAKE_PATH }]) {
         const result = run(found);
@@ -222,7 +228,7 @@ describe.skipIf(process.platform !== "darwin")("every scripts/mac-*.sh refuses r
 
   // The same, read from each script: it takes the identity from the lib and checks the app
   // before its first launch (open_check_app or start_check_app, which check it again).
-  for (const script of macScripts) {
+  for (const script of checkScripts) {
     it(`${script}: checks the app's identity before its first launch`, () => {
       const lines = readFileSync(join(scripts, script), "utf8").split("\n");
       const at = (re) => lines.findIndex((l) => !/^\s*#/.test(l) && re.test(l));
@@ -248,7 +254,7 @@ describe.skipIf(process.platform !== "darwin")("every scripts/mac-*.sh refuses r
 // xargs with a command). Some may take only the forms the scripts use (FORMS).
 const LIB_FUNCTIONS = new Set([...readFileSync(lib, "utf8").matchAll(/^([a-z_]+)\(\) \{/gm)].map((m) => m[1]));
 const BUILTINS = new Set([":", "true", "false", "echo", "printf", "read", "local", "readonly", "declare", "export", "unset", "set", "shift", "return", "exit", "break", "continue", "cd", "pwd", "wait", "disown", "test", "["]);
-const TOOLS = new Set(["awk", "basename", "cat", "chmod", "cmp", "cp", "diff", "dirname", "footprint", "grep", "head", "ls", "mkdir", "mktemp", "plutil", "rm", "screencapture", "sed", "seq", "sips", "sleep", "sort", "sw_vers", "sysctl", "tail", "tr", "uname", "uniq", "wc"]);
+const TOOLS = new Set(["awk", "basename", "cat", "chmod", "cmp", "cp", "diff", "dirname", "footprint", "grep", "head", "ls", "mkdir", "mktemp", "plutil", "rm", "screencapture", "sed", "seq", "sips", "sleep", "sort", "stat", "sw_vers", "sysctl", "tail", "tr", "uname", "uniq", "wc"]);
 const LIBS = ['"$ROOT/scripts/lib/quit-app.sh"', '"$ROOT/scripts/lib/check-identity.sh"'];
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const ENV_VALUE = /^"?[A-Za-z_][A-Za-z0-9_]*=/;
@@ -284,11 +290,14 @@ const FORMS = {
   command: (a) => a.length === 2 && a[0] === "-v" && NAME.test(a[1]),
   xargs: (a) => a.length === 0,
   npm: (a) => a.slice(0, 3).join(" ") === "run tauri build",
+  sudo: (a) => a.join(" ") === "purge",
+  ditto: (a) => a.length === 5 && a.slice(0, 3).join(" ") === "-c -k --keepParent",
   node: (a) => a[0] === "-e" && /^'[^']*'$/.test(a[1] ?? "") && !/child_process|\b(spawn|spawnSync|exec|execSync|execFile|execFileSync|fork)\s*\(|process\.(binding|dlopen|kill)\s*\(|\bFunction\s*\(|\bimport\s*\(|\beval\s*\(|require\s*\((?!"fs"\))/.test(a[1]),
   awk: (a) => !a.some((w) => /\bsystem\s*\(|\bgetline\b|(^|[^|])\|(?!\|)/.test(w)),
   open_check_app: (a) => {
     for (let k = 1; k < a.length; k++) {
       if (a[k] === "--env" && ENV_VALUE.test(a[k + 1] ?? "")) k++;
+      else if (a[k] === "--t0" && /^"?[^-"]/.test(a[k + 1] ?? "")) k++;
       else if (a[k] !== "-n" && a[k] !== "-F") return false;
     }
     return a.length >= 1;
@@ -300,8 +309,10 @@ const FORMS = {
     const end = a.indexOf("--");
     if (!["tmux", "rlxd"].includes(a[0]) || end < 2 || !envWords(a, 2, end)) return false;
     const envs = a.slice(2, end);
-    if (a[0] === "tmux") return (a[end + 1] === "-L" && a[end + 2] === '"$SERVER"') || (a[end + 1] === "-S" && /^"\$tmux_dir\/[^"]+"$/.test(a[end + 2] ?? ""));
-    return envs.join(" ").includes("-u AISQUARE_HOME") && envs.some((w) => /^"?RLX_HOME=/.test(w));
+    // tmux takes the last -L or -S: none after the private server's.
+    const later = a.slice(end + 3).some((w) => /^-[A-Za-z0-9]*[LS]/.test(unquote(w)));
+    if (a[0] === "tmux") return !later && ((a[end + 1] === "-L" && a[end + 2] === '"$SERVER"') || (a[end + 1] === "-S" && /^"\$tmux_dir\/[^"]+"$/.test(a[end + 2] ?? "")));
+    return envs.join(" ").includes("-u AISQUARE_HOME") && !envs.some((w) => /^"?AISQUARE_HOME=/.test(w)) && envs.some((w) => /^"?RLX_HOME=/.test(w));
   },
   system_events: (a) => {
     const text = a.length === 2 && /^\d+$/.test(a[0]) ? unquote(a[1]) : null;
@@ -325,12 +336,14 @@ const HINTS = {
   command: "command takes only -v NAME",
   xargs: "xargs runs no command here",
   npm: "npm takes only run tauri build",
-  node: "node takes only -e '<literal>', with no child process, process.kill, eval, Function( or import(",
+  sudo: "sudo takes only purge",
+  ditto: "ditto takes only -c -k --keepParent <bundle> <zip>: an archive",
+  node: "node takes only -e '<literal>', where require takes only \"fs\", and no child process, process.kill, process.binding or process.dlopen, eval, Function( or import( runs",
   awk: "awk takes no system(, getline or pipe",
-  open_check_app: "open_check_app takes the bundle, then only -n, -F and --env NAME=value",
+  open_check_app: "open_check_app takes the bundle, then only -n, -F, --env NAME=value and --t0 <file>",
   start_check_app: "start_check_app takes the binary and its log, then only -u NAME and NAME=value",
-  run_test_tool: 'run_test_tool runs tmux only on -L "$SERVER" or -S "$tmux_dir/…", and rlxd only with -u AISQUARE_HOME and RLX_HOME=',
-  system_events: "system_events names a process only as ($SE_PROCESS), and sends no keystroke, click or key code but 53",
+  run_test_tool: 'run_test_tool runs tmux only on -L "$SERVER" or -S "$tmux_dir/…" with no -L or -S after it, and rlxd only with -u AISQUARE_HOME (not set again) and RLX_HOME=',
+  system_events: "system_events names a process only as ($SE_PROCESS), and sends no keystroke, click at a point, or key code but 53",
 };
 
 /** Each command of a script's source outside what it may run, as `line: command (what to do instead)`. */
@@ -355,18 +368,24 @@ function outsideTheLib(source) {
   return out;
 }
 
-describe("every scripts/mac-*.sh launches, finds, drives and signals the app only through the lib", () => {
+describe("every check script launches, finds, drives and signals the app only through the lib", () => {
   const read = (script) => readFileSync(join(scripts, script), "utf8");
 
   it("says, for a finding, what its form takes or where to go instead", () => {
     expect(Object.keys(FORMS).filter((word) => !HINTS[word])).toEqual([]);
+    // Each says what its form refuses: node's require and process calls, System Events' input.
+    expect(HINTS.node).toContain('require takes only "fs"');
+    expect(HINTS.node).toMatch(/process\.binding\b.*process\.dlopen\b/);
+    expect(HINTS.system_events).toContain("no keystroke, click at a point, or key code but 53");
+    expect(HINTS.run_test_tool).toContain("no -L or -S after it");
+    expect(outsideTheLib("node -e 'require(\"child_process\")'\n")).toEqual([`1: node -e 'require("child_process")' (${HINTS.node})`]);
     expect(outsideTheLib("kill \"$app_pid\"\npkill -x rlxapp\n")).toEqual([
       `1: kill "$app_pid" (${HINTS.kill})`,
       `2: pkill -x rlxapp (not on the allow-list: ${THROUGH_THE_LIB}, or add a tool that can't reach an app to TOOLS)`,
     ]);
   });
 
-  for (const script of macScripts) {
+  for (const script of checkScripts) {
     it(`${script}: runs nothing else`, () => {
       expect(outsideTheLib(read(script))).toEqual([]);
       const state = readState();
@@ -382,11 +401,12 @@ describe("every scripts/mac-*.sh launches, finds, drives and signals the app onl
   const LAUNCH = 'open_check_app "$APP_BUNDLE" --env "RLXAPP_TMUX_SOCKET=$fleet_socket"';
   const FRONT = '  front=$(system_events 10 "get frontmost of ($SE_PROCESS)" || true)\n';
   const add = (anchor, line) => [anchor, `${anchor}${line}\n`];
+  const AGAIN = '  open_check_app "$APP_BUNDLE" --env "RLXAPP_TMUX_SOCKET=$fleet_socket" --env SHELL= --env "PATH=$work/bin:$PATH"\n';
   const mutants = [
-    ["open", "mac-native-check.sh", '  open_check_app "$APP_BUNDLE"\n', '  open "$APP_BUNDLE"\n'],
-    ["open rlx by name", "mac-native-check.sh", '  open_check_app "$APP_BUNDLE"\n', "  open -a rlx\n"],
-    ["run rlx's build", "mac-native-check.sh", '  open_check_app "$APP_BUNDLE"\n', '  "$STOCK_BUNDLE/Contents/MacOS/rlxapp" &\n'],
-    ["tell rlx to start", "mac-native-check.sh", '  open_check_app "$APP_BUNDLE"\n', "  osascript -e 'tell application \"rlx\" to activate'\n"],
+    ["open", "mac-native-check.sh", AGAIN, '  open "$APP_BUNDLE"\n'],
+    ["open rlx by name", "mac-native-check.sh", AGAIN, "  open -a rlx\n"],
+    ["run rlx's build", "mac-native-check.sh", AGAIN, '  "$STOCK_BUNDLE/Contents/MacOS/rlxapp" &\n'],
+    ["tell rlx to start", "mac-native-check.sh", AGAIN, "  osascript -e 'tell application \"rlx\" to activate'\n"],
     ["a lookup by pgrep", "mac-native-check.sh", 'app_pids() { check_app_pids "$EXE"; }', `app_pids() { check_app_pids "$EXE"; pgrep -f "^${OWNERS}"; }`],
     ["a lookup by ps", "mac-native-check.sh", 'app_pids() { check_app_pids "$EXE"; }', "app_pids() { ps -axo pid=,comm= | awk '/rlxapp/ { print $1 }'; }"],
     ["is_app on the cleanup's line", "mac-native-check.sh", '    stop_check_app "$pid" "$EXE"\n', '    stop_check_app "$pid" "$EXE"; is_app "$pid" "$STOCK_BUNDLE""/Contents/MacOS/rlxapp" && kill "$pid"\n'],
@@ -438,7 +458,7 @@ describe("every scripts/mac-*.sh launches, finds, drives and signals the app onl
     ["trap '' 30", "mac-native-check.sh", "\nfailures=0\n", "\ntrap '' 30\nfailures=0\n"],
     ["a lib function redefined", "mac-window-shot.sh", "\ncleanup() {", "\nstop_check_app() { :; }\ncleanup() {"],
     // A trap's action is code too.
-    ...macScripts.map((script) => [`pkill in the trap's action`, script, "trap cleanup EXIT", "trap 'cleanup; pkill -x rlxapp || true' EXIT"]),
+    ...checkScripts.map((script) => [`pkill in the trap's action`, script, "trap cleanup EXIT", "trap 'cleanup; pkill -x rlxapp || true' EXIT"]),
     ["a pkill as the trap's action", "mac-native-check.sh", "trap cleanup EXIT", "trap 'pkill -x rlxapp' EXIT"],
     ["a kill as the trap's action", "mac-dashboard-idle.sh", "trap cleanup EXIT", "trap 'kill \"$app_pid\"' EXIT"],
     ["an open as the trap's action", "mac-fleet-idle.sh", "trap cleanup EXIT", 'trap "open -a rlx" EXIT'],
@@ -459,6 +479,9 @@ describe("every scripts/mac-*.sh launches, finds, drives and signals the app onl
     ["tmux on a socket outside the run's folder", "mac-terminal-check.sh", '-- -S "$tmux_dir/tmux-$UID/asq"', '-- -S "/tmp/tmux-$UID/default"'],
     ["tmux on another named server", "mac-native-check.sh", '-- -L "$SERVER" -f', "-- -L default -f"],
     ["rlxd on the owner's home", "mac-terminal-check.sh", 'run_test_tool rlxd "$rlxd_bin" -u AISQUARE_HOME RLX_HOME="$rlxd_home"', 'run_test_tool rlxd "$rlxd_bin" RLX_HOME="$rlxd_home"'],
+    ["rlxd with AISQUARE_HOME set again after the -u", "mac-terminal-check.sh", 'run_test_tool rlxd "$rlxd_bin" -u AISQUARE_HOME RLX_HOME="$rlxd_home"', 'run_test_tool rlxd "$rlxd_bin" -u AISQUARE_HOME AISQUARE_HOME="$HOME/.aisquare" RLX_HOME="$rlxd_home"'],
+    ["tmux with a later -L asq", "mac-fleet-idle.sh", '-- -L "$SERVER" -f /dev/null "$@"; }', '-- -L "$SERVER" -f /dev/null -L asq "$@"; }'],
+    ["tmux with a later -S", "mac-terminal-check.sh", '-- -S "$tmux_dir/tmux-$UID/asq" -f /dev/null', '-- -S "$tmux_dir/tmux-$UID/asq" -S "/tmp/tmux-$UID/default" -f /dev/null'],
   ];
 
   for (const [what, script, from, to] of mutants) {
@@ -466,6 +489,74 @@ describe("every scripts/mac-*.sh launches, finds, drives and signals the app onl
       const source = read(script);
       expect(source.includes(from)).toBe(true);
       expect(outsideTheLib(source.replace(from, to))).not.toEqual([]);
+    });
+  }
+});
+
+// Each launch gives the app a stand-in rlx first on its PATH and no login shell (SHELL empty):
+// the app asks rlx for fleet.host whatever server it shows, and a login shell would put the real
+// rlx back on its PATH. So every open_check_app and start_check_app in a check script passes
+// SHELL= and PATH=<dir>:$PATH, where the script made a stand-in rlx in <dir> before that launch
+// (stand_in_rlx <dir>, or its own written to <dir>/rlx).
+/** Each launch in a script's source without that, as `line: what is missing`. */
+function launchesWithoutStandIn(source) {
+  const out = [];
+  const state = readState();
+  const lines = codeLines(source);
+  const bare = (word) => word.replaceAll('"', "").replaceAll("'", "");
+  for (const [n, text] of lines) {
+    for (const [word, ...args] of commands(text, state)) {
+      if (word !== "open_check_app" && word !== "start_check_app") continue;
+      // open_check_app's environment is its --env words; start_check_app's, its own words.
+      const env = word === "open_check_app" ? args.filter((_, k) => args[k - 1] === "--env").map(bare) : args.slice(2).map(bare);
+      const missing = [];
+      if (!env.includes("SHELL=")) missing.push("SHELL= (no login shell)");
+      const dir = env.map((w) => /^PATH=(.+):\$PATH$/.exec(w)?.[1]).find(Boolean);
+      if (!dir) missing.push("PATH=<stand-in dir>:$PATH");
+      else {
+        const made = lines.some(([m, before]) => {
+          if (m >= n) return false;
+          if (/>\s*"?/.test(before) && before.includes(`${dir}/rlx`) && new RegExp(`>\\s*"?${dir.replace(/[$]/g, "\\$")}/rlx"?`).test(before)) return true;
+          return commands(before, readState()).some(([w, ...a]) => w === "stand_in_rlx" && bare(a[0] ?? "") === dir);
+        });
+        if (!made) missing.push(`a stand-in rlx in ${dir} before it (stand_in_rlx ${dir})`);
+      }
+      if (missing.length) out.push(`${n}: ${word} without ${missing.join(", ")}`);
+    }
+  }
+  return out;
+}
+
+describe("every check script gives the app a stand-in rlx and no login shell", () => {
+  const read = (script) => readFileSync(join(scripts, script), "utf8");
+
+  for (const script of checkScripts) {
+    it(`${script}: each launch has SHELL= and a stand-in rlx first on PATH`, () => {
+      const source = read(script);
+      const launches = codeLines(source).flatMap(([, text]) => commands(text, readState()).filter(([w]) => w === "open_check_app" || w === "start_check_app"));
+      expect(launches.length).toBeGreaterThan(0);
+      expect(launchesWithoutStandIn(source)).toEqual([]);
+    });
+  }
+
+  // A launch without one of them is found. [what, script, the text it replaces, the text it puts there]
+  const standInMutants = [
+    ["no SHELL=", "mac-fleet-idle.sh", "  SHELL= PATH=\"$work/bin:$PATH\" \\\n", "  PATH=\"$work/bin:$PATH\" \\\n"],
+    ["no PATH", "mac-dashboard-idle.sh", "  SHELL= PATH=\"$work/bin:$PATH\" \\\n", "  SHELL= \\\n"],
+    ["no stand-in made", "mac-terminal-check.sh", "stand_in_rlx \"$work/bin\"\nstart_check_app", "start_check_app"],
+    ["a PATH whose first folder has no stand-in", "mac-terminal-check.sh", "  SHELL= PATH=\"$work/bin:$PATH\" \\\n", "  SHELL= PATH=\"$HOME/.local/bin:$PATH\" \\\n"],
+    ["the rlxd part's stand-in never written", "mac-terminal-check.sh", "' \"$bin\" \"$listing\" >\"$bin/rlx\"\n", "' \"$bin\" \"$listing\"\n"],
+    ["no --env SHELL=", "mac-window-shot.sh", " --env SHELL= ", " "],
+    ["no --env SHELL=", "mac-native-check.sh", " --env SHELL= ", " "],
+    ["no --env SHELL=", "measure-budgets.sh", "    --env SHELL= --env \"PATH=$WORK/bin:$PATH\"", "    --env \"PATH=$WORK/bin:$PATH\""],
+    ["no --env PATH", "measure-budgets.sh", "    --env SHELL= --env \"PATH=$WORK/bin:$PATH\"", "    --env SHELL="],
+    ["the stand-in made after the launch", "mac-native-check.sh", "stand_in_rlx \"$work/bin\"\n", ""],
+  ];
+  for (const [what, script, from, to] of standInMutants) {
+    it(`${script}: finds ${what}`, () => {
+      const source = read(script);
+      expect(source.includes(from)).toBe(true);
+      expect(launchesWithoutStandIn(source.replace(from, to))).not.toEqual([]);
     });
   }
 });
@@ -583,6 +674,14 @@ describe.skipIf(process.platform !== "darwin")("check-identity.sh launches, find
     const pid = result.stdout.match(/of (\d+)/)?.[1];
     expect({ status: result.status, out: result.stdout }).toEqual({ status: 0, out: `found ${pid} of ${pid}\nis it\nended\ngone\nstopped\n` });
     expect(readFileSync(join(marks, "open"), "utf8")).toBe(`-n --env A=1 ${check.app}\n`);
+    // --t0: the wall-clock time first, then open with the other options, the bundle last.
+    const before = Date.now();
+    const timed = run('open_check_app "$1" -n --t0 "$2" -F --env B=2', [check.app, join(work, "t0")]);
+    expect(timed.status).toBe(0);
+    const t0 = Number(readFileSync(join(work, "t0"), "utf8"));
+    expect(t0).toBeGreaterThanOrEqual(before);
+    expect(t0).toBeLessThanOrEqual(Date.now());
+    expect(readFileSync(join(marks, "open"), "utf8")).toBe(`-n --env A=1 ${check.app}\n-n -F --env B=2 ${check.app}\n`);
     // Started under env with the arguments given: A=2, then none.
     expect(readFileSync(`${exe}.env`, "utf8")).toBe("2\n\n");
     expect(alive(decoy.pid)).toBe(true);
@@ -624,6 +723,9 @@ describe.skipIf(process.platform !== "darwin")("check-identity.sh launches, find
       ["open_check_app", check.app, "--args", "x"],
       ["open_check_app", check.app, "--env", "-a"],
       ["open_check_app", check.app, "--env"],
+      ["open_check_app", check.app, "--t0"],
+      ["open_check_app", check.app, "--t0", "-a"],
+      ["open_check_app", check.app, "--t0", ""],
       ["start_check_app", exe, log, stockBare],
       ["start_check_app", exe, log, "-u", "TMUX", "A=1", stock.exe],
       ["start_check_app", exe, log, "-i"],
@@ -670,18 +772,31 @@ describe.skipIf(process.platform !== "darwin")("check-identity.sh launches, find
       ["run_test_tool", "rlxd", rlxd, "RLX_HOME=/tmp/rlxapp-rlxd.Ab12Cd", "--", "status"],
       ["run_test_tool", "rlxd", rlxd, "-u", "AISQUARE_HOME", `RLX_HOME=${work}/.rlx`, "--", "status"],
       ["run_test_tool", "rlxd", rlxd, "-u", "AISQUARE_HOME", "--", "status"],
+      // tmux takes the last -L or -S: none may follow the private server's, alone or among flags.
+      ["run_test_tool", "tmux", tmux, "--", "-L", "rlxapp-test-x", "-f", "/dev/null", "-L", "asq", "kill-server"],
+      ["run_test_tool", "tmux", tmux, "--", "-L", "rlxapp-test-x", "-S", "/tmp/tmux-501/default", "ls"],
+      ["run_test_tool", "tmux", tmux, "--", "-S", "/tmp/rlxapp-tmux.Ab12Cd/tmux-501/asq", "-L", "asq", "ls"],
+      ["run_test_tool", "tmux", tmux, "--", "-L", "rlxapp-test-x", "-Lasq", "ls"],
+      ["run_test_tool", "tmux", tmux, "--", "-L", "rlxapp-test-x", "-vL", "asq", "ls"],
+      ["run_test_tool", "tmux", tmux, "--", "-L", "rlxapp-test-x", "-f", "/dev/null", "-2S", "/tmp/tmux-501/default", "ls"],
+      // AISQUARE_HOME set again after the -u: env would hand rlxd the owner's.
+      ["run_test_tool", "rlxd", rlxd, "-u", "AISQUARE_HOME", `AISQUARE_HOME=${work}/.aisquare`, "RLX_HOME=/tmp/rlxapp-rlxd.Ab12Cd", "--", "status"],
+      ["run_test_tool", "rlxd", rlxd, "-u", "AISQUARE_HOME", "RLX_HOME=/tmp/rlxapp-rlxd.Ab12Cd", "AISQUARE_HOME=", "--", "status"],
     ];
     expect(outcomes(calls)).toEqual(refusedAll(calls));
     expect(readdirSync(marks)).toEqual([]);
+    // As a script's T() runs it: the private server first, then the words it was given.
+    const viaT = run('tool=$1; T() { run_test_tool tmux "$tool" -u TMUX -u TMUX_PANE -- -L rlxapp-test-x -f /dev/null "$@"; }; T -L asq kill-server; echo went on', [tmux]);
+    expect({ status: viaT.status, out: viaT.stdout, refused: viaT.stderr.includes("may not follow the private server's") }).toEqual({ status: 2, out: "", refused: true });
     const result = run(
       `TMUX=x run_test_tool tmux "$1" -u TMUX A=7 -- -L rlxapp-test-x ls
-      run_test_tool tmux "$1" -u TMUX A=8 -- -S /tmp/rlxapp-tmux.Ab12Cd/tmux-501/asq ls
+      run_test_tool tmux "$1" -u TMUX A=8 -- -S /tmp/rlxapp-tmux.Ab12Cd/tmux-501/asq -f /dev/null new-session -d -s x
       AISQUARE_HOME=y run_test_tool rlxd "$2" -u AISQUARE_HOME RLX_HOME=/tmp/rlxapp-rlxd.Ab12Cd -- status`,
       [tmux, rlxd],
     );
     expect({ status: result.status, out: result.stdout }).toEqual({
       status: 0,
-      out: "tmux -L rlxapp-test-x ls [7] [unset]\ntmux -S /tmp/rlxapp-tmux.Ab12Cd/tmux-501/asq ls [8] [unset]\nrlxd status [/tmp/rlxapp-rlxd.Ab12Cd] [unset]\n",
+      out: "tmux -L rlxapp-test-x ls [7] [unset]\ntmux -S /tmp/rlxapp-tmux.Ab12Cd/tmux-501/asq -f /dev/null new-session -d -s x [8] [unset]\nrlxd status [/tmp/rlxapp-rlxd.Ab12Cd] [unset]\n",
     });
   });
 
@@ -767,9 +882,10 @@ describe.skipIf(process.platform !== "darwin")("check-identity.sh launches, find
 });
 
 // Each test build's script, run up to its launch on fakes: it launches the check binary it vetted
-// (vetted again by start_check_app), on its private server's socket. The fake app then ends the
-// script (SIGTERM to its parent, as Ctrl-C would): what follows the launch is the script's own
-// run's to check.
+// (vetted again by start_check_app), on its private server's socket, with a stand-in rlx first on
+// its PATH (the real rlx is on the test's own PATH after it) and SHELL empty. The fake app then
+// ends the script (SIGTERM to its parent, as Ctrl-C would): what follows the launch is the
+// script's own run's to check.
 describe.skipIf(process.platform !== "darwin")("the test builds' scripts launch the binary they vetted", () => {
   let work;
   let marks;
@@ -788,8 +904,24 @@ describe.skipIf(process.platform !== "darwin")("the test builds' scripts launch 
     for (const tool of ["open", "osascript", "npm", "screencapture"]) writeExecutable(join(bin, tool), `#!/bin/sh\necho "$*" >> "${marks}/${tool}"\nexit 1\n`);
     writeExecutable(join(bin, "lsappinfo"), "#!/bin/sh\nexit 0\n");
     writeExecutable(join(bin, "pgrep"), "#!/bin/sh\nexit 1\n");
-    check = fakeApp(join(work, "rlxapp"), CHECK_ID, `echo "$RLXAPP_TMUX_SOCKET" >> "${marks}/app"\nkill -TERM "$PPID"`);
+    // What the app would run as rlx, and what it answers; and whether it would read a login shell.
+    check = fakeApp(
+      join(work, "rlxapp"),
+      CHECK_ID,
+      `{ echo "$RLXAPP_TMUX_SOCKET"; echo "shell=[\${SHELL-unset}]"; echo "rlx=$(command -v rlx)"; echo "answer=$(rlx --json config get fleet.host)"; } >> "${marks}/app"\nkill -TERM "$PPID"`,
+    );
+    // A real rlx on the test's PATH, after the fakes: the stand-in must come first.
+    writeExecutable(join(bin, "rlx"), `#!/bin/sh\necho "$*" >> "${marks}/real-rlx"\necho '{"fleet.host": "tmux"}'\n`);
   });
+
+  const STAND_IN = '{"error":"stand_in","detail":"a check runs no rlx"}';
+  /** The app's lines: its socket, SHELL, its rlx (in the run's own temp folder, `run`) and its answer. */
+  const appSaw = () => {
+    const lines = (existsSync(join(marks, "app")) ? readFileSync(join(marks, "app"), "utf8") : "").split("\n");
+    const run = /^rlx=(.*\/rlxapp-[a-z-]+\.[A-Za-z0-9]+)\/bin\/rlx$/.exec(lines[2] ?? "")?.[1];
+    const named = run?.replace(/^.*\/(rlxapp-[a-z-]+)\.[A-Za-z0-9]+$/, "<$1>");
+    return { socket: lines[0], shell: lines[1], rlx: run ? `rlx=${named}/bin/rlx` : lines[2], answer: lines[3], run };
+  };
   afterEach(() => rmSync(work, { recursive: true, force: true }));
 
   for (const script of ["mac-dashboard-idle.sh", "mac-fleet-idle.sh", "mac-terminal-check.sh"]) {
@@ -800,13 +932,82 @@ describe.skipIf(process.platform !== "darwin")("the test builds' scripts launch 
         env: { ...process.env, PATH: `${join(work, "bin")}:${process.env.PATH}`, TMPDIR: join(work, "tmp") },
       });
       expect(result.stderr).not.toContain(REFUSED);
-      expect(existsSync(join(marks, "app")) ? readFileSync(join(marks, "app"), "utf8") : "").toBe(`${work}/rlxapp-test-fake\n`);
+      const name = script.replace(/^mac-/, "rlxapp-").replace(/\.sh$/, "");
+      const { run, ...saw } = appSaw();
+      expect(saw).toEqual({ socket: `${work}/rlxapp-test-fake`, shell: "shell=[]", rlx: `rlx=<${name}>/bin/rlx`, answer: `answer=${STAND_IN}` });
+      expect(existsSync(join(marks, "real-rlx"))).toBe(false);
+      // The stand-in went with the run's temp folder.
+      expect(run && existsSync(run)).toBe(false);
       // Ended by the fake app's SIGTERM, after its launch (exit 143, as the lib ends a run on
       // SIGTERM), and cleaned up after.
       expect({ status: result.status, signal: result.signal }).toEqual({ status: 143, signal: null });
       expect(readdirSync(join(work, "tmp"))).toEqual([]);
     });
   }
+});
+
+// measure-budgets.sh, run up to its first launch on a fake check bundle: open (through
+// open_check_app --t0) gets the bundle it vetted, a socket no server listens on, SHELL empty and a
+// stand-in rlx first on PATH. The fake open then ends the script, as Ctrl-C would.
+describe.skipIf(process.platform !== "darwin")("measure-budgets.sh launches the check bundle it vetted", () => {
+  let work;
+  let marks;
+  beforeEach(() => {
+    work = realpathSync(mkdtempSync(join(tmpdir(), "rlx-check-budgets-")));
+    marks = join(work, "marks");
+    const bin = join(work, "bin");
+    for (const dir of [marks, bin, join(work, "tmp")]) mkdirSync(dir);
+    for (const tool of ["osascript", "tmux", "npm", "screencapture"]) writeExecutable(join(bin, tool), `#!/bin/sh\necho "$*" >> "${marks}/${tool}"\nexit 1\n`);
+    writeExecutable(join(bin, "lsappinfo"), "#!/bin/sh\nexit 0\n");
+    writeExecutable(join(bin, "pgrep"), "#!/bin/sh\nexit 1\n");
+    writeExecutable(join(bin, "rlx"), `#!/bin/sh\necho "$*" >> "${marks}/real-rlx"\necho '{"fleet.host": "tmux"}'\n`);
+    writeExecutable(
+      join(bin, "open"),
+      `#!/bin/sh
+echo "$*" >> "${marks}/open"
+while [ $# -gt 1 ]; do
+  case "$1" in
+    --env)
+      case "$2" in
+        SHELL=*) echo "shell=[\${2#SHELL=}]" >> "${marks}/env" ;;
+        RLXAPP_TMUX_SOCKET=*) echo "socket=\${2#*=}" >> "${marks}/env" ;;
+        PATH=*) p=\${2#PATH=}; echo "rlx=$(PATH=$p command -v rlx)" >> "${marks}/env"; echo "answer=$(PATH=$p rlx --json config get fleet.host)" >> "${marks}/env" ;;
+      esac
+      shift 2 ;;
+    *) shift ;;
+  esac
+done
+echo "bundle=$1" >> "${marks}/env"
+kill -TERM "$PPID"
+`,
+    );
+  });
+  afterEach(() => rmSync(work, { recursive: true, force: true }));
+
+  it("opens it with a stand-in rlx first on its PATH, SHELL empty and a private socket, and nothing else", () => {
+    const check = fakeBundle(work, "rlx-check", CHECK_ID, CHECK_ID);
+    const result = spawnSync("bash", [join(scripts, "measure-budgets.sh"), "--app", check.app, "--runs", "1", "--idle-runs", "1"], {
+      encoding: "utf8",
+      timeout: 60_000,
+      env: { ...process.env, PATH: `${join(work, "bin")}:${process.env.PATH}`, TMPDIR: join(work, "tmp") },
+    });
+    expect(result.stderr).not.toContain(REFUSED);
+    expect({ status: result.status, signal: result.signal }).toEqual({ status: 143, signal: null });
+    const raw = readFileSync(join(marks, "env"), "utf8");
+    // The run's own temp folder, where the stand-in is; gone once the script has ended.
+    const run = /=(\/\S*\/rlxapp-budgets\.[A-Za-z0-9]+)\//.exec(raw)?.[1] ?? "";
+    expect(run).not.toBe("");
+    expect(raw.trim().split("\n").map((line) => line.replaceAll(run, "<run>"))).toEqual([
+      "socket=<run>/rlxapp-test-no-server",
+      "shell=[]",
+      "rlx=<run>/bin/rlx",
+      'answer={"error":"stand_in","detail":"a check runs no rlx"}',
+      `bundle=${check.app}`,
+    ]);
+    expect(readFileSync(join(marks, "open"), "utf8")).toMatch(/^-n -F --env RLXAPP_STARTUP_PROBE=\S+ --env RLXAPP_TMUX_SOCKET=\S+ --env SHELL= --env PATH=\S+ /);
+    expect(readdirSync(marks).sort()).toEqual(["env", "open"]);
+    expect(existsSync(run)).toBe(false);
+  });
 });
 
 describe("shell-code.mjs reads code as the shell splits it", () => {

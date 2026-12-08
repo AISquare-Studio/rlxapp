@@ -572,7 +572,7 @@ export class FakeCore implements Core {
     if (!settled.ended.length || state.endsAt === null || this.handled.get(widgetId) === state.endsAt) return;
     this.handled.set(widgetId, state.endsAt);
     await this.setWidgetState(widgetId, settled.state);
-    const last = settled.ended.at(-1);
+    const last = settled.ended[settled.ended.length - 1];
     if (settled.state.phase === "break") this.notify(widgetId, "Focus session done", `Take a ${config.breakMinutes}-minute break.`);
     else if (last === "break") this.notify(widgetId, "Break over", "Ready for the next focus session.");
   }
