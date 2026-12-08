@@ -466,10 +466,15 @@ fn check_name(file: &StoreFile, raw: &str, except: Option<&str>) -> Result<Strin
             "A dashboard's name can be at most {MAX_NAME} characters."
         ));
     }
-    if name
-        .chars()
-        .any(|c| is_control(c) || c == '\n' || c == '\t')
-    {
+    // The validator's controls, tab and newline, and for a name also the C1 controls and the
+    // line and paragraph separators.
+    if name.chars().any(|c| {
+        is_control(c)
+            || matches!(
+                c,
+                '\n' | '\t' | '\u{80}'..='\u{9f}' | '\u{2028}' | '\u{2029}'
+            )
+    }) {
         return Err("A dashboard's name can't contain control characters.".into());
     }
     let lower = name.to_lowercase();
@@ -485,8 +490,8 @@ fn check_name(file: &StoreFile, raw: &str, except: Option<&str>) -> Result<Strin
 
 /// A spec the store keeps: under 64 KB, then through the validator.
 fn check_spec(spec: &Value) -> Result<(), String> {
-    let size = serde_json::to_string(spec).map_or(usize::MAX, |t| t.len());
-    if size > MAX_SPEC_BYTES {
+    // Measured as the app's JSON.stringify writes it, as the validator's 16 KB is.
+    if spec::json_len(spec) > MAX_SPEC_BYTES {
         return Err("That widget's description is over 64 KB.".into());
     }
     spec::validate_spec(spec).map_err(|errors| {

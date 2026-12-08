@@ -45,8 +45,10 @@ export interface MemoryDashboardsOptions {
   seed?: Partial<StoreFile>;
 }
 
+// The validator's controls, tab and newline, and for a name also the C1 controls and the line
+// and paragraph separators.
 // oxlint-disable-next-line no-control-regex
-const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f​-‏‪-‮⁦-⁩﻿\n\t]/;
+const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f\u0080-\u009f\u2028\u2029​-‏‪-‮⁦-⁩﻿\n\t]/;
 const LABEL = /^[A-Za-z0-9_.-]{1,64}$/;
 const SIZE_SET = new Set<string>(["s", "m", "l"]);
 

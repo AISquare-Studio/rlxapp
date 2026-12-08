@@ -248,10 +248,36 @@ function checkEnum<T extends string>(value: unknown, at: string, errors: Errors,
 }
 
 /**
+ * Every object's keys by its shape: the required keys, then the optional ones. The Rust
+ * validator has the same table (`SPEC_KEYS` in src-tauri/src/dashboards/spec.rs), held to this
+ * one through src/core/dashboards/fixtures/spec-keys.json.
+ */
+export const SPEC_KEYS = {
+  "spec": [["specVersion", "id", "title", "source", "refresh", "mode", "layout", "empty"], ["icon", "account", "link"]],
+  "refresh": [["everyMin"], []],
+  "source.connector": [["kind", "connector", "tool", "input"], []],
+  "source.agent": [["kind", "agentId"], []],
+  "labelled": [["label", "field"], []],
+  "layout.list": [["kind", "items", "title"], ["subtitle", "link"]],
+  "layout.table": [["kind", "rows", "columns"], ["link"]],
+  "layout.metric": [["kind", "value"], ["delta", "label", "unit", "better"]],
+  "layout.chart": [["kind", "chart", "points", "x", "y"], []],
+  "layout.checklist": [["kind", "items", "text", "done"], []],
+  "layout.text": [["kind", "text"], []],
+  "layout.keyValue": [["kind", "fields"], []],
+  "layout.progress": [["kind", "value", "max"], ["label"]],
+  "account.auto": [["kind"], []],
+  "account.pinned": [["kind", "account"], []],
+} as const satisfies Record<string, readonly [readonly string[], readonly string[]]>;
+
+type Shape = keyof typeof SPEC_KEYS;
+
+/**
  * Checks an object's keys against its shape: every required key present, no other key. A key
  * asking for markup, code or style gets its own message.
  */
-function checkKeys(value: unknown, at: string, errors: Errors, required: readonly string[], optional: readonly string[] = []): value is Record<string, unknown> {
+function checkKeys(value: unknown, at: string, errors: Errors, shape: Shape): value is Record<string, unknown> {
+  const [required, optional]: readonly [readonly string[], readonly string[]] = SPEC_KEYS[shape];
   if (!isPlainObject(value)) {
     errors.push({ path: at || "spec", message: `must be an object, not ${describe(value)}` });
     return false;
@@ -308,7 +334,7 @@ function checkSource(value: unknown, errors: Errors): void {
     return;
   }
   if (value.kind === "connector") {
-    if (!checkKeys(value, at, errors, ["kind", "connector", "tool", "input"])) return;
+    if (!checkKeys(value, at, errors, "source.connector")) return;
     if (typeof value.connector !== "string" || !isConnectorId(value.connector) || value.connector.length > 64) {
       errors.push({ path: `${at}.connector`, message: `must be a connector id: ${CLAUDE_AI_PREFIX}and its name` });
     } else {
@@ -318,7 +344,7 @@ function checkSource(value: unknown, errors: Errors): void {
     if (!isPlainObject(value.input)) errors.push({ path: `${at}.input`, message: `must be an object, not ${describe(value.input)}` });
     else checkInput(value.input, `${at}.input`, errors, 1);
   } else if (value.kind === "agent") {
-    if (!checkKeys(value, at, errors, ["kind", "agentId"])) return;
+    if (!checkKeys(value, at, errors, "source.agent")) return;
     if (typeof value.agentId !== "string" || !ID.test(value.agentId)) errors.push({ path: `${at}.agentId`, message: "must be an agent id" });
   } else {
     errors.push({ path: `${at}.kind`, message: "must be connector or agent" });
@@ -338,12 +364,12 @@ function checkLayout(value: unknown, errors: Errors): void {
   };
   switch (value.kind) {
     case "list":
-      if (!checkKeys(value, at, errors, ["kind", "items", "title"], ["subtitle", "link"])) return;
+      if (!checkKeys(value, at, errors, "layout.list")) return;
       ["items", "title"].forEach(path);
       ["subtitle", "link"].forEach(optionalPath);
       return;
     case "table": {
-      if (!checkKeys(value, at, errors, ["kind", "rows", "columns"], ["link"])) return;
+      if (!checkKeys(value, at, errors, "layout.table")) return;
       path("rows");
       optionalPath("link");
       const columns = value.columns;
@@ -353,14 +379,14 @@ function checkLayout(value: unknown, errors: Errors): void {
       }
       columns.forEach((column, i) => {
         const where = `${at}.columns[${i}]`;
-        if (!checkKeys(column, where, errors, ["label", "field"])) return;
+        if (!checkKeys(column, where, errors, "labelled")) return;
         checkText(column.label, `${where}.label`, errors, MAX_LABEL);
         checkPath(column.field, `${where}.field`, errors);
       });
       return;
     }
     case "metric":
-      if (!checkKeys(value, at, errors, ["kind", "value"], ["delta", "label", "unit", "better"])) return;
+      if (!checkKeys(value, at, errors, "layout.metric")) return;
       path("value");
       optionalPath("delta");
       if ("label" in value) checkText(value.label, `${at}.label`, errors, MAX_LABEL);
@@ -368,20 +394,20 @@ function checkLayout(value: unknown, errors: Errors): void {
       if ("better" in value) checkEnum(value.better, `${at}.better`, errors, ["up", "down"] as const);
       return;
     case "chart":
-      if (!checkKeys(value, at, errors, ["kind", "chart", "points", "x", "y"])) return;
+      if (!checkKeys(value, at, errors, "layout.chart")) return;
       checkEnum(value.chart, `${at}.chart`, errors, ["line", "bar"] as const);
       ["points", "x", "y"].forEach(path);
       return;
     case "checklist":
-      if (!checkKeys(value, at, errors, ["kind", "items", "text", "done"])) return;
+      if (!checkKeys(value, at, errors, "layout.checklist")) return;
       ["items", "text", "done"].forEach(path);
       return;
     case "text":
-      if (!checkKeys(value, at, errors, ["kind", "text"])) return;
+      if (!checkKeys(value, at, errors, "layout.text")) return;
       path("text");
       return;
     case "keyValue": {
-      if (!checkKeys(value, at, errors, ["kind", "fields"])) return;
+      if (!checkKeys(value, at, errors, "layout.keyValue")) return;
       const fields = value.fields;
       if (!Array.isArray(fields) || fields.length === 0 || fields.length > MAX_FIELDS) {
         errors.push({ path: `${at}.fields`, message: `must list 1 to ${MAX_FIELDS} fields` });
@@ -389,14 +415,14 @@ function checkLayout(value: unknown, errors: Errors): void {
       }
       fields.forEach((field, i) => {
         const where = `${at}.fields[${i}]`;
-        if (!checkKeys(field, where, errors, ["label", "field"])) return;
+        if (!checkKeys(field, where, errors, "labelled")) return;
         checkText(field.label, `${where}.label`, errors, MAX_LABEL);
         checkPath(field.field, `${where}.field`, errors);
       });
       return;
     }
     case "progress":
-      if (!checkKeys(value, at, errors, ["kind", "value", "max"], ["label"])) return;
+      if (!checkKeys(value, at, errors, "layout.progress")) return;
       path("value");
       if (typeof value.max === "number") {
         if (!Number.isFinite(value.max) || value.max <= 0) errors.push({ path: `${at}.max`, message: "must be a number above 0, or a field path" });
@@ -414,9 +440,9 @@ function checkAccount(value: unknown, errors: Errors): void {
     errors.push({ path: at, message: `must be an object, not ${describe(value)}` });
     return;
   }
-  if (value.kind === "auto") checkKeys(value, at, errors, ["kind"]);
+  if (value.kind === "auto") checkKeys(value, at, errors, "account.auto");
   else if (value.kind === "pinned") {
-    if (checkKeys(value, at, errors, ["kind", "account"])) checkText(value.account, `${at}.account`, errors, 128);
+    if (checkKeys(value, at, errors, "account.pinned")) checkText(value.account, `${at}.account`, errors, 128);
   } else errors.push({ path: `${at}.kind`, message: "must be auto or pinned" });
 }
 
@@ -451,13 +477,13 @@ export function validateSpec(raw: unknown): SpecResult {
   const spec = taken.value;
   const errors: Errors = [];
   try {
-    if (!checkKeys(spec, "", errors, ["specVersion", "id", "title", "source", "refresh", "mode", "layout", "empty"], ["icon", "account", "link"])) return { ok: false, errors };
+    if (!checkKeys(spec, "", errors, "spec")) return { ok: false, errors };
     if (spec.specVersion !== WIDGET_SPEC_VERSION) errors.push({ path: "specVersion", message: `must be ${WIDGET_SPEC_VERSION}` });
     if (typeof spec.id !== "string" || !ID.test(spec.id) || spec.id === "host") errors.push({ path: "id", message: "must be 1-64 letters, digits, - or _" });
     checkText(spec.title, "title", errors, MAX_TITLE);
     if ("icon" in spec) checkEnum(spec.icon, "icon", errors, WIDGET_ICONS);
     if ("source" in spec) checkSource(spec.source, errors);
-    if ("refresh" in spec && checkKeys(spec.refresh, "refresh", errors, ["everyMin"])) {
+    if ("refresh" in spec && checkKeys(spec.refresh, "refresh", errors, "refresh")) {
       const every = spec.refresh.everyMin;
       if (typeof every !== "number" || !Number.isInteger(every) || every < MIN_REFRESH_MIN || every > MAX_REFRESH_MIN) {
         errors.push({ path: "refresh.everyMin", message: `must be a whole number of minutes from ${MIN_REFRESH_MIN} to ${MAX_REFRESH_MIN}` });

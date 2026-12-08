@@ -1,7 +1,7 @@
 //! The dashboards store's tests. Every store lives in its own temp dir, never the app's data dir.
 
 use super::catalog;
-use super::spec::{SpecError, validate_spec};
+use super::spec::{SPEC_KEYS, SpecError, json_len, validate_spec};
 use super::store::*;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 /// The shared fixtures: every case with the TS answer (src/core/dashboards/parity.test.ts).
 const SPEC_FIXTURES: &str = include_str!("../../../src/core/dashboards/fixtures/specs.json");
 const CONFIG_FIXTURES: &str = include_str!("../../../src/core/dashboards/fixtures/configs.json");
+const SPEC_KEY_FIXTURES: &str =
+    include_str!("../../../src/core/dashboards/fixtures/spec-keys.json");
 
 const NOW: u64 = 1_765_186_200_123;
 
@@ -150,6 +152,104 @@ fn placed(view: &View, dashboard: &str) -> Vec<String> {
 }
 
 // ---- parity with the TS checks ---------------------------------------------------------------
+
+#[test]
+fn the_spec_validator_allows_the_same_keys_in_every_object_as_the_ts_one() {
+    type Keys = std::collections::BTreeMap<String, (Vec<String>, Vec<String>)>;
+    let words = |list: &[&str]| -> Vec<String> {
+        let mut list: Vec<String> = list.iter().map(|w| (*w).to_string()).collect();
+        list.sort();
+        list
+    };
+    let ours: Keys = SPEC_KEYS
+        .iter()
+        .map(|(shape, required, optional)| {
+            ((*shape).to_string(), (words(required), words(optional)))
+        })
+        .collect();
+    let mut theirs: Keys = serde_json::from_str(SPEC_KEY_FIXTURES).expect("spec-keys.json");
+    for (required, optional) in theirs.values_mut() {
+        required.sort();
+        optional.sort();
+    }
+    assert_eq!(
+        ours, theirs,
+        "spec.rs SPEC_KEYS against src/core/widgetSpec.ts SPEC_KEYS"
+    );
+}
+
+#[test]
+fn a_spec_is_measured_as_json_stringify_writes_it() {
+    // What node's JSON.stringify writes for each.
+    let numbers = [
+        (1.0, "1"),
+        (1e20, "100000000000000000000"),
+        (1e21, "1e+21"),
+        (0.1, "0.1"),
+        (1e-6, "0.000001"),
+        (1e-7, "1e-7"),
+        (-0.0, "0"),
+        (123.456, "123.456"),
+        (-1.5e-9, "-1.5e-9"),
+        (9_007_199_254_740_992.0, "9007199254740992"),
+        (f64::MAX, "1.7976931348623157e+308"),
+        (5e-324, "5e-324"),
+        (1.234_567_890_123_456_7e21, "1.2345678901234568e+21"),
+        (123_456_789_012_345_680_000.0, "123456789012345680000"),
+        (0.000_123, "0.000123"),
+        (1.234_567_8e-6, "0.0000012345678"),
+        (1.0 / 3.0, "0.3333333333333333"),
+    ];
+    for (x, js) in numbers {
+        assert_eq!(json_len(&json!(x)), js.len(), "{x} as {js}");
+    }
+    assert_eq!(json_len(&json!(u64::MAX)), "18446744073709552000".len());
+    assert_eq!(json_len(&json!(-7)), 2);
+    for (text, js) in [
+        ("a\"b\\c", r#""a\"b\\c""#),
+        ("\u{1}\n\t", r#""\u0001\n\t""#),
+        ("é🙂\u{7f}\u{2028}", "\"é🙂\u{7f}\u{2028}\""),
+    ] {
+        assert_eq!(json_len(&json!(text)), js.len(), "{text:?}");
+    }
+    let mixed = json!({ "a": [1, 2.5, null, true, false], "b": { "c": "d" }, "e": [], "f": {} });
+    assert_eq!(
+        json_len(&mixed),
+        r#"{"a":[1,2.5,null,true,false],"b":{"c":"d"},"e":[],"f":{}}"#.len()
+    );
+
+    // A spec of 1.0s: serde writes each as "1.0", the app as "1". At 16 KB as the app measures
+    // it, it is accepted (serde's text is far longer); a byte more is refused.
+    let sized = |one: Value, pad: usize| {
+        let row = Value::Array(vec![one; 32]);
+        let mut input = serde_json::Map::new();
+        for key in ["a", "b", "c", "d", "e", "f", "g"] {
+            input.insert(key.into(), Value::Array(vec![row.clone(); 32]));
+        }
+        // Up to three strings of at most 500 characters (the input's limit) pad it.
+        for (i, key) in ["p", "q", "r"].into_iter().enumerate() {
+            let left = pad.saturating_sub(i * 500).min(500);
+            input.insert(key.into(), json!("x".repeat(left)));
+        }
+        let mut spec = example_spec();
+        spec["source"]["input"] = Value::Object(input);
+        spec
+    };
+    let base = serde_json::to_string(&sized(json!(1), 0))
+        .expect("json")
+        .len();
+    assert!(base < 16 * 1024 && 16 * 1024 - base < 1500, "{base}");
+    let pad = 16 * 1024 - base;
+    let at_limit = sized(json!(1.0), pad);
+    assert!(serde_json::to_string(&at_limit).expect("json").len() > 16 * 1024 + 10_000);
+    assert_eq!(json_len(&at_limit), 16 * 1024);
+    assert_eq!(validate_spec(&at_limit), Ok(()));
+    let over = sized(json!(1.0), pad + 1);
+    assert_eq!(
+        validate_spec(&over).err().map(|e| e[0].message.clone()),
+        Some("must be plain JSON under 16 KB".to_string())
+    );
+}
 
 #[test]
 fn the_spec_validator_agrees_with_the_ts_one_on_every_shared_fixture() {
@@ -799,10 +899,19 @@ fn names_are_trimmed_at_most_60_characters_without_controls_and_unique_ignoring_
         name("a\tb"),
         "A dashboard's name can't contain control characters."
     );
-    assert_eq!(
-        name("a\u{202e}b"),
-        "A dashboard's name can't contain control characters."
-    );
+    for bad in [
+        "a\u{202e}b",
+        "a\u{85}b",
+        "a\u{9b}b",
+        "a\u{2028}b",
+        "a\u{2029}b",
+    ] {
+        assert_eq!(
+            name(bad),
+            "A dashboard's name can't contain control characters.",
+            "{bad:?}"
+        );
+    }
     assert_eq!(name("MAIN"), "There's already a dashboard called “MAIN”.");
     create(&store, &"🙂".repeat(60));
     // Renaming to its own name, in another case, is fine; to another's isn't.

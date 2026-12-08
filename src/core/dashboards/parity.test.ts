@@ -1,18 +1,20 @@
 /**
  * The TS checks and the Rust store's agree: ./fixtures/specs.json and ./fixtures/configs.json hold
- * every case with the TS answer, this test keeps them current, and the Rust tests
- * (src-tauri/src/dashboards/tests.rs) give the same answers. `UPDATE_FIXTURES=1` rewrites them.
+ * every case with the TS answer, and ./fixtures/spec-keys.json every object's allowed keys;
+ * this test keeps them current, and the Rust tests (src-tauri/src/dashboards/tests.rs) give the
+ * same answers and allow the same keys. `UPDATE_FIXTURES=1` rewrites them.
  */
 import { describe, expect, it } from "vitest";
 import { EXAMPLE_SPECS } from "../widgetExamples.ts";
-import { validateSpec, type SpecError } from "../widgetSpec.ts";
+import { SPEC_KEYS, validateSpec, type SpecError } from "../widgetSpec.ts";
 import { checkConfig, checkState, type SchemaError } from "./catalog.ts";
 import { configCases } from "./configCases.ts";
 import configsJson from "./fixtures/configs.json?raw";
+import specKeysJson from "./fixtures/spec-keys.json?raw";
 import specsJson from "./fixtures/specs.json?raw";
 import { specCases } from "./specCases.ts";
 
-const stored: Record<string, string> = { "specs.json": specsJson, "configs.json": configsJson };
+const stored: Record<string, string> = { "specs.json": specsJson, "spec-keys.json": specKeysJson, "configs.json": configsJson };
 const env = (globalThis as { process?: { env: Record<string, string | undefined>; cwd: () => string } }).process;
 
 /** Errors in a stable order: the Rust side keeps object keys sorted, so order isn't compared. */
@@ -56,6 +58,13 @@ describe("the spec fixtures both validators are held to", () => {
     for (const spec of EXAMPLE_SPECS) expect(fixtures.find((f) => f.name === `example ${spec.id}`)?.errors).toEqual([]);
     expect(fixtures.filter((f) => f.errors.length === 0).length).toBeGreaterThan(20);
     expect(fixtures.filter((f) => f.errors.length > 0).length).toBeGreaterThan(300);
+  });
+});
+
+describe("the allowed keys both validators are held to", () => {
+  it("are current: every object's required and optional keys, by shape", async () => {
+    const { stored: file, text } = await current("spec-keys.json", SPEC_KEYS);
+    expect(file, `spec-keys.json is ${OUT_OF_DATE}`).toBe(text);
   });
 });
 

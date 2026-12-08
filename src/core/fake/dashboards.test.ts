@@ -29,7 +29,7 @@ describe("the dashboards store", () => {
     expect(() => create("work")).toThrow("There's already a dashboard called “work”.");
     expect(() => create("   ")).toThrow("A dashboard needs a name.");
     expect(() => create("x".repeat(61))).toThrow("A dashboard's name can be at most 60 characters.");
-    expect(() => create("a\nb")).toThrow("A dashboard's name can't contain control characters.");
+    for (const bad of ["a\nb", "a\u202eb", "a\u0085b", "a\u009bb", "a\u2028b", "a\u2029b"]) expect(() => create(bad)).toThrow("A dashboard's name can't contain control characters.");
     // Renaming to its own name in another case is fine.
     apply({ op: "rename_dashboard", id, name: "WORK" });
     expect(view().dashboards[0]?.name).toBe("WORK");

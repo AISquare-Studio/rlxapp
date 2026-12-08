@@ -342,14 +342,66 @@ fn check_enum(value: Option<&Value>, at: &str, errors: &mut Errors, allowed: &[&
     false
 }
 
+/// Every object's keys by its shape: the name, the required keys, the optional ones. The TS
+/// validator has the same table (`SPEC_KEYS` in src/core/widgetSpec.ts), and a test holds this
+/// one to it through src/core/dashboards/fixtures/spec-keys.json: a key one side accepts and
+/// the other doesn't fails it, whether or not any spec case uses that key.
+pub const SPEC_KEYS: &[(&str, &[&str], &[&str])] = &[
+    (
+        "spec",
+        &[
+            "specVersion",
+            "id",
+            "title",
+            "source",
+            "refresh",
+            "mode",
+            "layout",
+            "empty",
+        ],
+        &["icon", "account", "link"],
+    ),
+    ("refresh", &["everyMin"], &[]),
+    (
+        "source.connector",
+        &["kind", "connector", "tool", "input"],
+        &[],
+    ),
+    ("source.agent", &["kind", "agentId"], &[]),
+    ("labelled", &["label", "field"], &[]),
+    (
+        "layout.list",
+        &["kind", "items", "title"],
+        &["subtitle", "link"],
+    ),
+    ("layout.table", &["kind", "rows", "columns"], &["link"]),
+    (
+        "layout.metric",
+        &["kind", "value"],
+        &["delta", "label", "unit", "better"],
+    ),
+    ("layout.chart", &["kind", "chart", "points", "x", "y"], &[]),
+    ("layout.checklist", &["kind", "items", "text", "done"], &[]),
+    ("layout.text", &["kind", "text"], &[]),
+    ("layout.keyValue", &["kind", "fields"], &[]),
+    ("layout.progress", &["kind", "value", "max"], &["label"]),
+    ("account.auto", &["kind"], &[]),
+    ("account.pinned", &["kind", "account"], &[]),
+];
+
 /// An object's keys against its shape: every required key present, no other key.
 fn check_keys<'a>(
     value: Option<&'a Value>,
     at: &str,
     errors: &mut Errors,
-    required: &[&str],
-    optional: &[&str],
+    shape: &str,
 ) -> Option<&'a Map<String, Value>> {
+    let (required, optional) = SPEC_KEYS
+        .iter()
+        .find(|(name, ..)| *name == shape)
+        .map_or((&[][..], &[][..]), |(_, required, optional)| {
+            (*required, *optional)
+        });
     let Some(object) = value.and_then(Value::as_object) else {
         let path = if at.is_empty() { "spec" } else { at };
         errors.push(SpecError::new(
@@ -451,13 +503,7 @@ fn check_source(value: Option<&Value>, errors: &mut Errors) {
     };
     match object.get("kind").and_then(Value::as_str) {
         Some("connector") => {
-            let Some(source) = check_keys(
-                value,
-                at,
-                errors,
-                &["kind", "connector", "tool", "input"],
-                &[],
-            ) else {
+            let Some(source) = check_keys(value, at, errors, "source.connector") else {
                 return;
             };
             let connector = source.get("connector");
@@ -492,7 +538,7 @@ fn check_source(value: Option<&Value>, errors: &mut Errors) {
             }
         }
         Some("agent") => {
-            let Some(source) = check_keys(value, at, errors, &["kind", "agentId"], &[]) else {
+            let Some(source) = check_keys(value, at, errors, "source.agent") else {
                 return;
             };
             if !source
@@ -525,7 +571,7 @@ fn check_labelled(
     };
     for (i, item) in list.iter().enumerate() {
         let at = format!("{at}[{i}]");
-        let Some(item) = check_keys(Some(item), &at, errors, &["label", "field"], &[]) else {
+        let Some(item) = check_keys(Some(item), &at, errors, "labelled") else {
             continue;
         };
         check_text(
@@ -573,32 +619,20 @@ fn check_layout(value: Option<&Value>, errors: &mut Errors) {
     };
     match kind.and_then(Value::as_str).unwrap_or_default() {
         "list" => {
-            check_keys(
-                value,
-                at,
-                errors,
-                &["kind", "items", "title"],
-                &["subtitle", "link"],
-            );
+            check_keys(value, at, errors, "layout.list");
             path("items", errors);
             path("title", errors);
             optional_path("subtitle", errors);
             optional_path("link", errors);
         }
         "table" => {
-            check_keys(value, at, errors, &["kind", "rows", "columns"], &["link"]);
+            check_keys(value, at, errors, "layout.table");
             path("rows", errors);
             optional_path("link", errors);
             check_labelled(object, "columns", MAX_COLUMNS, "columns", errors);
         }
         "metric" => {
-            check_keys(
-                value,
-                at,
-                errors,
-                &["kind", "value"],
-                &["delta", "label", "unit", "better"],
-            );
+            check_keys(value, at, errors, "layout.metric");
             path("value", errors);
             optional_path("delta", errors);
             label("label", MAX_LABEL, errors);
@@ -613,13 +647,7 @@ fn check_layout(value: Option<&Value>, errors: &mut Errors) {
             }
         }
         "chart" => {
-            check_keys(
-                value,
-                at,
-                errors,
-                &["kind", "chart", "points", "x", "y"],
-                &[],
-            );
+            check_keys(value, at, errors, "layout.chart");
             check_enum(
                 object.get("chart"),
                 "layout.chart",
@@ -631,21 +659,21 @@ fn check_layout(value: Option<&Value>, errors: &mut Errors) {
             path("y", errors);
         }
         "checklist" => {
-            check_keys(value, at, errors, &["kind", "items", "text", "done"], &[]);
+            check_keys(value, at, errors, "layout.checklist");
             path("items", errors);
             path("text", errors);
             path("done", errors);
         }
         "text" => {
-            check_keys(value, at, errors, &["kind", "text"], &[]);
+            check_keys(value, at, errors, "layout.text");
             path("text", errors);
         }
         "keyValue" => {
-            check_keys(value, at, errors, &["kind", "fields"], &[]);
+            check_keys(value, at, errors, "layout.keyValue");
             check_labelled(object, "fields", MAX_FIELDS, "fields", errors);
         }
         "progress" => {
-            check_keys(value, at, errors, &["kind", "value", "max"], &["label"]);
+            check_keys(value, at, errors, "layout.progress");
             path("value", errors);
             match object.get("max") {
                 Some(Value::Number(n)) => {
@@ -675,10 +703,10 @@ fn check_account(value: Option<&Value>, errors: &mut Errors) {
     };
     match object.get("kind").and_then(Value::as_str) {
         Some("auto") => {
-            check_keys(value, at, errors, &["kind"], &[]);
+            check_keys(value, at, errors, "account.auto");
         }
         Some("pinned") => {
-            if check_keys(value, at, errors, &["kind", "account"], &[]).is_some() {
+            if check_keys(value, at, errors, "account.pinned").is_some() {
                 check_text(
                     object.get("account"),
                     "account.account",
@@ -692,33 +720,80 @@ fn check_account(value: Option<&Value>, errors: &mut Errors) {
     }
 }
 
+/// How many UTF-8 bytes `JSON.stringify` writes for `value`, so a size limit measures the same
+/// text here as in the app. serde writes some numbers its own way: `1e20` where JS writes
+/// `100000000000000000000`, `1.0` where JS writes `1`.
+pub fn json_len(value: &Value) -> usize {
+    match value {
+        Value::Null => 4,
+        Value::Bool(true) => 4,
+        Value::Bool(false) => 5,
+        Value::Number(n) => n.as_f64().map_or(4, js_number_len),
+        Value::String(text) => js_string_len(text),
+        Value::Array(items) => {
+            2 + items.len().saturating_sub(1) + items.iter().map(json_len).sum::<usize>()
+        }
+        Value::Object(map) => {
+            2 + map.len().saturating_sub(1)
+                + map
+                    .iter()
+                    .map(|(key, value)| js_string_len(key) + 1 + json_len(value))
+                    .sum::<usize>()
+        }
+    }
+}
+
+/// A string as `JSON.stringify` writes it: quoted, `"` and `\` and the controls escaped.
+fn js_string_len(text: &str) -> usize {
+    2 + text
+        .chars()
+        .map(|c| match c {
+            '"' | '\\' | '\u{8}' | '\u{c}' | '\n' | '\r' | '\t' => 2,
+            c if u32::from(c) < 0x20 => 6,
+            c => c.len_utf8(),
+        })
+        .sum::<usize>()
+}
+
+/// A number as JS writes it (Number::toString): the shortest digits that read back as it, in
+/// full from 1e-6 up to below 1e21, otherwise as d.ddde±n; -0 as 0.
+fn js_number_len(x: f64) -> usize {
+    if x == 0.0 {
+        return 1;
+    }
+    if !x.is_finite() {
+        return 4;
+    }
+    // Rust's `{:e}` gives the same shortest digits: d.ddde<n-1>.
+    let text = format!("{:e}", x.abs());
+    let (mantissa, exponent) = text.split_once('e').unwrap_or((&text, "0"));
+    let k = mantissa.bytes().filter(u8::is_ascii_digit).count();
+    let n = exponent.parse::<i64>().unwrap_or(0) + 1;
+    let k_i = i64::try_from(k).unwrap_or(i64::MAX);
+    let body = if k_i <= n && n <= 21 {
+        usize::try_from(n).unwrap_or(usize::MAX)
+    } else if 0 < n && n <= 21 {
+        k + 1
+    } else if -6 < n && n <= 0 {
+        2 + usize::try_from(-n).unwrap_or(0) + k
+    } else {
+        let exponent = (n - 1).unsigned_abs().to_string().len();
+        (if k == 1 { 1 } else { k + 1 }) + 2 + exponent
+    };
+    usize::from(x < 0.0) + body
+}
+
 /// The strict validator: every key known, every value of its type and within its limits,
 /// nothing that reads as HTML or a script URL, links https only. Never panics.
 pub fn validate_spec(spec: &Value) -> Result<(), Vec<SpecError>> {
-    let size = serde_json::to_string(spec).map_or(usize::MAX, |text| text.len());
-    if size > MAX_SPEC_BYTES {
+    if json_len(spec) > MAX_SPEC_BYTES {
         return Err(vec![SpecError::new(
             "spec",
             format!("must be plain JSON under {} KB", MAX_SPEC_BYTES / 1024),
         )]);
     }
     let mut errors = Vec::new();
-    let Some(object) = check_keys(
-        Some(spec),
-        "",
-        &mut errors,
-        &[
-            "specVersion",
-            "id",
-            "title",
-            "source",
-            "refresh",
-            "mode",
-            "layout",
-            "empty",
-        ],
-        &["icon", "account", "link"],
-    ) else {
+    let Some(object) = check_keys(Some(spec), "", &mut errors, "spec") else {
         return Err(errors);
     };
     if object.get("specVersion").and_then(Value::as_f64) != Some(WIDGET_SPEC_VERSION) {
@@ -745,13 +820,7 @@ pub fn validate_spec(spec: &Value) -> Result<(), Vec<SpecError>> {
         check_source(object.get("source"), &mut errors);
     }
     if object.contains_key("refresh")
-        && let Some(refresh) = check_keys(
-            object.get("refresh"),
-            "refresh",
-            &mut errors,
-            &["everyMin"],
-            &[],
-        )
+        && let Some(refresh) = check_keys(object.get("refresh"), "refresh", &mut errors, "refresh")
     {
         let ok = as_integer(refresh.get("everyMin"))
             .is_some_and(|n| (MIN_REFRESH_MIN..=MAX_REFRESH_MIN).contains(&n));

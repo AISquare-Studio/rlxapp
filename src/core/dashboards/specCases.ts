@@ -81,9 +81,28 @@ function fromTheValidatorTests(): SpecCase[] {
   return cases.map(([name, spec]) => ({ name, spec }));
 }
 
+/**
+ * A spec `JSON.stringify` writes in exactly `size` bytes, with 32 numbers JS writes out in full
+ * (1e20 as 21 digits, where serde writes 1e20): both sides measure the app's text.
+ */
+function bigNumbersSized(size: number): Record<string, unknown> {
+  const strings: string[] = [];
+  const input = { n: Array.from({ length: 32 }, () => 1e20), s: strings, p: "", q: "" };
+  const spec = { ...base(), source: { ...source, input } };
+  const length = () => new TextEncoder().encode(JSON.stringify(spec)).length;
+  // Strings of at most 500 characters, at most 32 of them (the input's limits), make up the rest.
+  while (length() + 503 <= size) strings.push("x".repeat(500));
+  input.p = "x".repeat(Math.min(500, size - length()));
+  input.q = "x".repeat(size - length());
+  if (length() !== size) throw new Error(`bigNumbersSized(${size}) is ${length()} bytes`);
+  return spec;
+}
+
 /** More edges the port must get the same: whitespace, lengths, numbers, accounts, layouts. */
 function edges(): SpecCase[] {
   const cases: [string, unknown][] = [
+    ["numbers JS writes in full, 16 KB in all", bigNumbersSized(16 * 1024)],
+    ["numbers JS writes in full, a byte over 16 KB", bigNumbersSized(16 * 1024 + 1)],
     ["title of only spaces", { ...base(), title: "   " }],
     ["title of a no-break space", { ...base(), title: " " }],
     ["title with a BOM", { ...base(), title: "﻿PRs" }],
