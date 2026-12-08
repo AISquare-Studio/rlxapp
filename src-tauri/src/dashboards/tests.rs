@@ -2386,6 +2386,9 @@ fn the_watcher_looks_only_while_shown_and_an_agents_write_reaches_the_app_within
 
 // ---- the store's dir -------------------------------------------------------------------------
 
+// Not on Windows: see Cargo.toml's dev-dependencies (a mock app can't start in a Windows test
+// binary). The rule there is the same `dirs::data_dir()` joined with the bundle id.
+#[cfg(not(windows))]
 #[test]
 fn the_tool_server_resolves_the_app_data_dir_exactly_as_tauri_does_for_the_app() {
     use tauri::Manager;
