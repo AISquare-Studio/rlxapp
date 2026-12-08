@@ -429,6 +429,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rlxapp-mute-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("rlxd")).unwrap();
+        // Links resolved (macOS's temp dir is under /var, a link to /private/var), as the
+        // socket's path is.
+        let dir = std::fs::canonicalize(&dir).unwrap();
         std::fs::write(dir.join("rlxd").join("token"), "a".repeat(64)).unwrap();
         let home = Home::at(&dir);
         let socket = home.socket();

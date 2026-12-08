@@ -353,8 +353,14 @@ mod tests {
                     resolve_engine_home(Some("~/.rlx-sandbox/runs"), user, &env).is_ok(),
                     "{why}"
                 );
-                // rlx's own folders are refused all the same.
-                for real in ["~/.rlx", "~/.aisquare", "~/alias"] {
+                // rlx's own folders are refused all the same (and the link to one, where
+                // FakeHome makes it).
+                let link = if cfg!(unix) {
+                    "~/alias"
+                } else {
+                    "~/.aisquare/sub"
+                };
+                for real in ["~/.rlx", "~/.aisquare", link] {
                     assert_eq!(
                         resolve_engine_home(Some(real), user, &env),
                         Err(HomeError::RealHome),
