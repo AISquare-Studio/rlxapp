@@ -89,14 +89,22 @@ export const EMPTY_FLEET: FleetState = { status: null, server: false, projects: 
 /**
  * Merges fleet lines into the projects, keyed on project.id. A batch ending in `synced` is
  * complete: its order is rlx's, and a project it didn't name is gone. Otherwise each snapshot
- * replaces its project in place (a new one goes last), and `removed` drops one.
+ * replaces its project in place (a new one goes last), and `removed` drops one. A snapshot rlx
+ * didn't answer for (`listed: false`) keeps the agents it had: they are unknown now, not gone,
+ * so the sidebar keeps them and their open views stay.
  */
 export function applyLines(projects: FleetProject[], lines: FleetLine[]): FleetProject[] {
+  const before = new Map(projects.map((p) => [p.id, p]));
+  const next = (project: FleetProject): FleetProject => {
+    const old = before.get(project.id);
+    if (project.listed || !old) return project;
+    return { ...project, agents: old.agents, ended: old.ended, tmuxSession: project.tmuxSession ?? old.tmuxSession, spawnHost: project.spawnHost ?? old.spawnHost };
+  };
   const synced = lines.some((l) => l.kind === "synced");
   if (synced) {
     const seen = new Map<string, FleetProject>();
     for (const line of lines) {
-      if (line.kind === "project") seen.set(line.project.id, line.project);
+      if (line.kind === "project") seen.set(line.project.id, next(line.project));
       if (line.kind === "removed") seen.delete(line.id);
     }
     return [...seen.values()];
@@ -104,8 +112,9 @@ export function applyLines(projects: FleetProject[], lines: FleetLine[]): FleetP
   let out = projects;
   for (const line of lines) {
     if (line.kind === "project") {
-      const at = out.findIndex((p) => p.id === line.project.id);
-      out = at < 0 ? [...out, line.project] : out.map((p, i) => (i === at ? line.project : p));
+      const project = next(line.project);
+      const at = out.findIndex((p) => p.id === project.id);
+      out = at < 0 ? [...out, project] : out.map((p, i) => (i === at ? project : p));
     } else if (line.kind === "removed") {
       out = out.filter((p) => p.id !== line.id);
     }
@@ -261,7 +270,8 @@ export class PolledFleetSource implements FleetSource {
   }
 
   private onNotice(notice: WatchNotice): void {
-    if (this.disposed || this.presence === "hidden") return;
+    // Stopped: unwatching fires one last notice, which asks for nothing.
+    if (this.disposed || !this.started || this.presence === "hidden") return;
     // A session came or went, or the watcher lost its session: every project, then.
     this.noticeWants = merge(this.noticeWants, notice.kind === "windows" ? this.timedRequest() : {});
     if (this.noticeTimer !== null) return;
@@ -277,7 +287,7 @@ export class PolledFleetSource implements FleetSource {
 
   /** One read at a time; what is asked meanwhile is merged and read right after. */
   private read(request: ReadRequest): void {
-    if (this.disposed) return;
+    if (this.disposed || !this.started) return;
     if (this.inFlight) {
       this.pending = merge(this.pending, request);
       return;

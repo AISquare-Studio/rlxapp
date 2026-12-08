@@ -127,6 +127,17 @@ fn a_view_turns_on_the_mouse_modes_its_pane_asked_for_and_no_other() {
     assert!(!seed.contains("\x1b[?1003h"), "1003 in {seed:?}");
     assert!(!seed.contains("\x1b[?1002h"), "1002 in {seed:?}");
 
+    // Drags (1002): on, and not every move (1003) nor clicks only (1000).
+    let drags = server.window(
+        "asq-demo",
+        "agent-drags",
+        "printf '\\033[?1002h'; sleep 600",
+    );
+    let seed = first_screen(&server, &drags, "#{mouse_button_flag}");
+    assert!(seed.contains("\x1b[?1002h"), "no 1002 in {seed:?}");
+    assert!(!seed.contains("\x1b[?1003h"), "1003 in {seed:?}");
+    assert!(!seed.contains("\x1b[?1000h"), "1000 in {seed:?}");
+
     // Every move (1003): on, and only it.
     let moves = server.window(
         "asq-demo",

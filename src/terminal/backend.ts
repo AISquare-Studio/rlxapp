@@ -6,7 +6,6 @@
 import { isTauri } from "@tauri-apps/api/core";
 import {
   nativeTerminalAck,
-  nativeTerminalAgents,
   nativeTerminalClose,
   nativeTerminalOpen,
   nativeTerminalResize,
@@ -17,7 +16,6 @@ import { sameTarget, type PaneTarget, type TerminalAgent, type TerminalBackend, 
 
 export const nativeTerminalBackend: TerminalBackend = {
   status: nativeTerminalStatus,
-  agents: nativeTerminalAgents,
   open: nativeTerminalOpen,
   write: nativeTerminalWrite,
   resize: nativeTerminalResize,
@@ -80,7 +78,6 @@ export function previewTerminalBackend(): TerminalBackend {
   let next = 1;
   return {
     status: () => Promise.resolve({ state: "ready" }),
-    agents: () => Promise.resolve(PREVIEW_AGENTS),
     open(target, onEvent) {
       const view = next++;
       const agent = PREVIEW_AGENTS.find((a) => sameTarget(a.target, target));

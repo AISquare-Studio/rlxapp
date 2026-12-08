@@ -612,8 +612,8 @@ code {
   font-family: var(--rlx-font-mono);
 }
 
+/* rlx's refusal heads the Spawn form (above the fields), so it's seen without scrolling. */
 .fleet-refusal {
-  margin-top: var(--rlx-space-3);
   white-space: pre-wrap;
 }
 

@@ -65,13 +65,13 @@ function AgentHeader({ project, agent }: { project: FleetProject; agent: FleetAg
         <span className="agent-facts__mono" title={HOST_TITLE[agent.host]}>
           {agent.host}
         </span>
-        {agent.taskId ? <span title="Task">{agent.taskId}</span> : null}
-        {agent.branch ? <span className="agent-facts__mono" title="Branch">{agent.branch}</span> : null}
         {agent.model ? <span title="Model">{agent.model}</span> : null}
         <details className="agent-details">
           <summary>Details</summary>
           <dl className="fleet-facts">
             {agent.detail ? <Fact name="Now" value={agent.detail} /> : null}
+            {agent.taskId ? <Fact name="Task" value={agent.taskId} mono /> : null}
+            {agent.branch ? <Fact name="Branch" value={agent.branch} mono /> : null}
             {agent.cwd ? <Fact name="Folder" value={agent.cwd} mono /> : null}
             <Fact name="Worktree" value={agent.worktree ? "Its own" : "The project's folder"} />
             {agent.persona ? <Fact name="Persona" value={agent.persona} /> : null}

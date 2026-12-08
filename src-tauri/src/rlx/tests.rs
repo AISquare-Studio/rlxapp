@@ -382,6 +382,37 @@ fn host_unavailable_s_hint_comes_back_verbatim() {
     assert!(!outcome.ok);
     assert_eq!(outcome.error.as_deref(), Some("host_unavailable"));
     assert_eq!(outcome.hint.as_deref(), Some(hint));
+
+    // rlx 0.11.0 #88, pin (e): a restart or resume whose agent's own host can't be used says
+    // so the same way, with the agent's label as `ref` (not fleet.host).
+    rig.shell
+        .read(&rig.terminals, &ReadRequest::default())
+        .unwrap();
+    let hint = "tmux isn't installed: install it, or stop manager and spawn it on rlxd.";
+    rig.rlx.answer(
+        "restart",
+        &format!(
+            r#"{{"error": "host_unavailable", "ref": "manager", "hint": "{hint}", "detail": "no tmux on PATH"}}"#
+        ),
+        1,
+    );
+    for action in [
+        Action::Restart {
+            project: "prj_demo".into(),
+            label: "manager".into(),
+        },
+        Action::Resume {
+            project: "prj_demo".into(),
+            label: "manager".into(),
+        },
+    ] {
+        let outcome = rig.shell.act(&rig.terminals, &action);
+        assert!(!outcome.ok, "{action:?}");
+        assert_eq!(outcome.error.as_deref(), Some("host_unavailable"));
+        assert_eq!(outcome.reference.as_deref(), Some("manager"));
+        assert_eq!(outcome.hint.as_deref(), Some(hint));
+        assert_eq!(outcome.detail.as_deref(), Some("no tmux on PATH"));
+    }
 }
 
 #[test]
@@ -447,21 +478,159 @@ fn nothing_that_starts_an_agent_is_sent_while_its_host_is_down() {
             value: "rlxd".into()
         }
     );
-    assert!(
-        shell
-            .act(
-                &terminals,
-                &Action::Spawn {
-                    project: p(),
-                    role: "coder".into(),
-                    label: None,
-                    task: None,
-                    account: None,
-                    prompt: None
-                }
-            )
-            .ok
+    let spawn = || Action::Spawn {
+        project: p(),
+        role: "coder".into(),
+        label: None,
+        task: None,
+        account: None,
+        prompt: None,
+    };
+    assert!(shell.act(&terminals, &spawn()).ok);
+
+    // fleet.host=rlxd doesn't make a tmux agent's restart or resume safe: rlx starts it again
+    // on its OWN host, tmux, so the server must be up.
+    rig.rlx.forget();
+    for action in [
+        Action::Restart {
+            project: p(),
+            label: "manager".into(),
+        },
+        Action::Resume {
+            project: p(),
+            label: "manager".into(),
+        },
+    ] {
+        let outcome = shell.act(&terminals, &action);
+        assert_eq!(
+            outcome.error.as_deref(),
+            Some("host_not_running"),
+            "{action:?}"
+        );
+    }
+    // An agent the last listing didn't show: its host isn't known, so it is refused.
+    let unknown = shell.act(
+        &terminals,
+        &Action::Restart {
+            project: p(),
+            label: "nobody".into(),
+        },
     );
+    assert_eq!(unknown.error.as_deref(), Some("not_listed"));
+    assert_eq!(unknown.detail.as_deref(), Some(NOT_LISTED_AGENT));
+    assert!(rig.rlx.calls().is_empty(), "{:?}", rig.rlx.calls());
+
+    // fleet.host set back to tmux in a terminal since: a spawn asks rlx again (one call) and
+    // is refused, though the last answer said rlxd.
+    rig.rlx.answer("config-get", r#"{"fleet.host": "tmux"}"#, 0);
+    rig.rlx.forget();
+    let outcome = shell.act(&terminals, &spawn());
+    assert_eq!(outcome.error.as_deref(), Some("host_not_running"));
+    assert_eq!(
+        rig.rlx.calls(),
+        [argv(&["--json", "config", "get", "fleet.host"])]
+    );
+
+    // An agent on rlxd restarts on rlxd (rlx starts it detached from its caller), whatever
+    // fleet.host says and with no tmux server.
+    let mut fleet: serde_json::Value =
+        serde_json::from_str(&listing(&rig.server, &rig.manager, &rig.coder)).unwrap();
+    fleet["agents"].as_array_mut().unwrap().push(row_0110(
+        "coder-pty",
+        "coder",
+        None,
+        Some("0123456789abcdef0123456789abcdef"),
+    ));
+    rig.rlx.answer("fleet-ls", &fleet.to_string(), 0);
+    shell.read(&terminals, &ReadRequest::default()).unwrap();
+    rig.rlx.forget();
+    let outcome = shell.act(
+        &terminals,
+        &Action::Restart {
+            project: p(),
+            label: "coder-pty".into(),
+        },
+    );
+    assert!(outcome.ok, "{outcome:?}");
+    assert_eq!(
+        rig.rlx.calls(),
+        [argv(&[
+            "--json",
+            "fleet",
+            "restart",
+            "--project=prj_demo",
+            "--",
+            "coder-pty"
+        ])]
+    );
+}
+
+#[test]
+fn a_project_rlx_did_not_answer_for_keeps_its_agents_targets_and_hosts() {
+    let Some(rig) = rig() else { return };
+    rig.shell
+        .read(&rig.terminals, &ReadRequest::default())
+        .unwrap();
+    let manager = Target::Tmux(PaneTarget {
+        socket: rig.server.socket.clone(),
+        pane_id: rig.manager.clone(),
+    });
+    // rlx fails for the project this time: its agents are unknown, not gone.
+    rig.rlx.answer("fleet-ls", "not json", 1);
+    let read = rig
+        .shell
+        .read(&rig.terminals, &ReadRequest::default())
+        .unwrap();
+    assert!(read.problem.is_some());
+    assert!(!projects(&read)[0].listed);
+    // The gate keeps what the last answer listed: the manager's pane still opens.
+    let view = rig.terminals.open(&manager, recorder().0).unwrap();
+    rig.terminals.close(view);
+    // And its host is still known: a restart goes (the server is up).
+    rig.rlx.forget();
+    let outcome = rig.shell.act(
+        &rig.terminals,
+        &Action::Restart {
+            project: "prj_demo".into(),
+            label: "manager".into(),
+        },
+    );
+    assert!(outcome.ok, "{outcome:?}");
+    assert_eq!(rig.rlx.calls().len(), 1);
+}
+
+#[test]
+fn a_view_whose_agent_left_the_listing_takes_no_keys_and_no_size() {
+    let Some(rig) = rig() else { return };
+    rig.shell
+        .read(&rig.terminals, &ReadRequest::default())
+        .unwrap();
+    let coder = Target::Tmux(PaneTarget {
+        socket: rig.server.socket.clone(),
+        pane_id: rig.coder.clone(),
+    });
+    let view = rig.terminals.open(&coder, recorder().0).unwrap();
+    let key = || Input::Text { data: "x".into() };
+    rig.terminals.write(view, key()).unwrap();
+    // rlx ends the coder; the next read drops its pane from the gate. The view is still open
+    // (the UI hasn't closed it yet), but it takes no keys and no size.
+    let mut fleet: serde_json::Value =
+        serde_json::from_str(&listing(&rig.server, &rig.manager, &rig.coder)).unwrap();
+    fleet["agents"][1]["agent"]["ended_at"] = serde_json::json!("2026-12-07T11:00:00Z");
+    fleet["agents"][1]["state"] = serde_json::json!("exited");
+    rig.rlx.answer("fleet-ls", &fleet.to_string(), 0);
+    rig.shell
+        .read(&rig.terminals, &ReadRequest::default())
+        .unwrap();
+    let not_listed = |result: Result<(), TerminalError>| matches!(result, Err(TerminalError::Refused(ref why)) if why == NOT_LISTED);
+    assert!(not_listed(rig.terminals.write(view, key())));
+    assert!(not_listed(rig.terminals.resize(view, 80, 24)));
+    rig.terminals.ack(view, 10);
+    rig.terminals.close(view);
+    assert!(matches!(
+        rig.terminals.write(view, key()),
+        Err(TerminalError::Refused(ref why)) if why == NOT_OPENED
+    ));
 }
 
 #[test]

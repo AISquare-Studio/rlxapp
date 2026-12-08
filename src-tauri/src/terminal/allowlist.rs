@@ -684,6 +684,48 @@ mod tests {
         assert_eq!(offenders, Vec::<String>::new());
     }
 
+    /// The listed-target gate (which panes and PTYs the webview may open, type into or size)
+    /// has one writer in the app: the fleet read (`Shell::remember` → `Terminals::set_listed`).
+    /// No command the webview can call sets it any other way, as the old `terminal_agents` did.
+    #[test]
+    fn the_listed_target_gate_has_one_writer_the_fleet_read() {
+        let sources = product_sources();
+        let callers: Vec<(&str, usize)> = sources
+            .iter()
+            .map(|(rel, text)| {
+                let calls =
+                    text.matches("set_listed(").count() - text.matches("fn set_listed(").count();
+                (rel.as_str(), calls)
+            })
+            .filter(|(_, calls)| *calls > 0)
+            .collect();
+        assert_eq!(callers, [("rlx/mod.rs", 1)]);
+        let (_, terminal) = sources
+            .iter()
+            .find(|(rel, _)| rel == "terminal/mod.rs")
+            .expect("terminal/mod.rs");
+        // The set itself: read through its accessor, written only in set_listed.
+        assert_eq!(terminal.matches("self.listed.lock()").count(), 1);
+        let uses = terminal.matches("self.listed()").count();
+        let reads = terminal.matches("self.listed().contains(").count();
+        let write = terminal
+            .matches("*self.listed() = targets.into_iter().collect()")
+            .count();
+        assert_eq!((write, uses - reads), (1, 1), "a write outside set_listed");
+        assert!(
+            terminal.contains(
+                "fn set_listed(&self, targets: impl IntoIterator<Item = Target>) {\n        *self.listed() = targets.into_iter().collect();"
+            ),
+            "set_listed is the one write"
+        );
+        // And the old agent list (by codename) is the tests' only, with no command.
+        assert!(
+            !sources
+                .iter()
+                .any(|(_, text)| text.contains("terminal_agents"))
+        );
+    }
+
     /// Product sources (test files and `#[cfg(test)]` modules left out), with their paths
     /// relative to src/.
     fn product_sources() -> Vec<(String, String)> {

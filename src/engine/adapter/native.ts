@@ -5,7 +5,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { ActionOutcome, Board, FleetAction, FleetRead, HostSetting, ReadRequest, WatchNotice } from "../../fleet/types.ts";
-import type { PaneTarget, TerminalAgent, TerminalInput, TerminalStatus, ViewEvent } from "../../terminal/types.ts";
+import type { PaneTarget, TerminalInput, TerminalStatus, ViewEvent } from "../../terminal/types.ts";
 
 /** Shape returned by the Rust `app_info` command (src-tauri/src/lib.rs). */
 export interface NativeAppInfo {
@@ -56,10 +56,6 @@ export async function nativeOnMaximizedChange(listener: (maximized: boolean) => 
 
 export function nativeTerminalStatus(): Promise<TerminalStatus> {
   return invoke<TerminalStatus>("terminal_status");
-}
-
-export function nativeTerminalAgents(): Promise<TerminalAgent[]> {
-  return invoke<TerminalAgent[]>("terminal_agents");
 }
 
 /** Opens a view of `target`; its screen and output arrive on `onEvent`, in order. */

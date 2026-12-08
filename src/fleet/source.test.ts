@@ -85,6 +85,8 @@ function project(id: string, states: string[]): FleetProject {
 function countingBackend(projects: FleetProject[]) {
   const reads: { at: number; request: ReadRequest; rlx: number }[] = [];
   let onNotice: ((n: WatchNotice) => void) | null = null;
+  // The last listener the source gave, kept after unwatch: a notice already on its way still lands.
+  let lastListener: ((n: WatchNotice) => void) | null = null;
   let watches = 0;
   let unwatches = 0;
   let clock: FakeClock;
@@ -99,11 +101,15 @@ function countingBackend(projects: FleetProject[]) {
     watch(listener) {
       watches += 1;
       onNotice = listener;
+      lastListener = listener;
       return Promise.resolve();
     },
     unwatch() {
       unwatches += 1;
+      // As the core's: the watcher's end is one last notice (`ended`), after the UI stopped.
+      const last = onNotice;
       onNotice = null;
+      queueMicrotask(() => last?.({ kind: "ended" }));
       return Promise.resolve();
     },
     act: () => Promise.reject(new Error("not here")),
@@ -116,6 +122,8 @@ function countingBackend(projects: FleetProject[]) {
     backend,
     reads,
     notice: (n: WatchNotice) => onNotice?.(n),
+    /** A notice that reaches the source's listener even after it unwatched (one in flight). */
+    lateNotice: (n: WatchNotice) => lastListener?.(n),
     listening: () => onNotice !== null,
     counts: () => ({ watches, unwatches }),
     rlxCalls: () => reads.reduce((sum, r) => sum + r.rlx, 0),
@@ -190,6 +198,39 @@ describe("PolledFleetSource: no rlx call more often than the rules allow", () =>
     source.dispose();
   });
 
+  it("hidden while a read is in flight: its answer starts no timer, so an hour hidden is that one read", async () => {
+    const { clock, fake, source } = rig();
+    let asked = 0;
+    const answer = fake.backend.read.bind(fake.backend);
+    fake.backend.read = (request) => {
+      asked += 1;
+      return new Promise((resolve) => clock.setTimeout(() => resolve(answer(request)), 800));
+    };
+    source.start("focused");
+    await clock.advance(100);
+    expect(asked).toBe(1);
+    source.setPresence("hidden");
+    await clock.advance(60 * MINUTE);
+    expect(asked).toBe(1);
+    expect(fake.reads).toHaveLength(1);
+    source.dispose();
+  });
+
+  it("notices that still reach it while hidden read nothing, 30 of them over a minute", async () => {
+    const { clock, fake, source } = rig();
+    source.start("focused");
+    await clock.advance(0);
+    source.setPresence("hidden");
+    await clock.advance(MINUTE);
+    for (let i = 0; i < 30; i += 1) {
+      fake.lateNotice(i % 3 === 0 ? { kind: "sessions" } : { kind: "windows" });
+      await clock.advance(2_000);
+    }
+    await clock.advance(10 * MINUTE);
+    expect(fake.reads).toHaveLength(1);
+    source.dispose();
+  });
+
   it("showing the window again, or focusing it, is one read even while that read takes a while", async () => {
     const { clock, fake, source } = rig();
     // rlx answers 0.8 s later, as a real fleet ls does.
@@ -216,6 +257,9 @@ describe("PolledFleetSource: no rlx call more often than the rules allow", () =>
     await clock.advance(0);
     source.stop();
     expect(fake.listening()).toBe(false);
+    // Not even for the watcher's last notice, nor a refresh or an action's project.
+    source.refresh();
+    source.changed("app");
     await clock.advance(10 * MINUTE);
     expect(fake.reads).toHaveLength(1);
     // React's StrictMode starts it again at once: a fresh start, listening again.
@@ -341,6 +385,19 @@ describe("applyLines (what the follow stream will merge too)", () => {
       { kind: "synced", projects: 2 },
     ];
     expect(applyLines([a, b], lines).map((p) => p.id)).toEqual(["c", "a"]);
+  });
+
+  it("a snapshot rlx didn't answer for keeps the agents it had: unknown, not gone", () => {
+    const unanswered: FleetProject = { ...a, listed: false, agents: [], ended: 0, tmuxSession: null };
+    for (const lines of [[{ kind: "project", project: unanswered }], [{ kind: "project", project: unanswered }, { kind: "synced", projects: 1 }]] as FleetLine[][]) {
+      const [kept] = applyLines([a, b], lines);
+      expect(kept!.listed).toBe(false);
+      expect(kept!.agents).toEqual(a.agents);
+      expect(kept!.tmuxSession).toBe(a.tmuxSession);
+    }
+    // A project never answered for has nothing to keep; the next answer is taken whole.
+    expect(applyLines([], [{ kind: "project", project: unanswered }])[0]!.agents).toEqual([]);
+    expect(applyLines([unanswered], [{ kind: "project", project: { ...a, agents: [] } }])[0]!.agents).toEqual([]);
   });
 
   it("a snapshot replaces its project in place, keyed on project.id; removed drops one", () => {

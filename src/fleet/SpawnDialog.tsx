@@ -4,7 +4,7 @@
  * it says how to start the fleet, and starts nothing. rlx's refusal shows with its hint as rlx
  * wrote it.
  */
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useApp } from "../state/context.ts";
 import { Modal } from "../ui/Modal.tsx";
 import { outcomeText, useFleet } from "./context.ts";
@@ -26,7 +26,14 @@ export function SpawnDialog({ projectId, onClose }: { projectId?: string; onClos
   const [loaded, setLoaded] = useState<{ project: string; tasks: BoardTask[] } | null>(null);
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
+  const refused = useRef<HTMLParagraphElement>(null);
   const id = useId();
+
+  // rlx's refusal sits at the top of the body; when it comes, the body scrolls to it, so a
+  // person who scrolled down to the first message still sees why nothing started.
+  useEffect(() => {
+    if (refusal) refused.current?.scrollIntoView?.({ block: "nearest" });
+  }, [refusal]);
 
   // The project's open tasks, once per project chosen (one `rlx board`).
   useEffect(() => {
@@ -91,6 +98,11 @@ export function SpawnDialog({ projectId, onClose }: { projectId?: string; onClos
         {!host.running ? (
           <p className="fleet-note" role="status" data-testid="spawn-gate">
             {START_FLEET}
+          </p>
+        ) : null}
+        {refusal ? (
+          <p ref={refused} className="error-text fleet-refusal" role="alert" data-testid="spawn-refusal">
+            {refusal}
           </p>
         ) : null}
         <label className="field">
@@ -163,11 +175,6 @@ export function SpawnDialog({ projectId, onClose }: { projectId?: string; onClos
           Starts in {host.value === "rlxd" ? "rlxd" : "the fleet's tmux"}
           {host.known ? "" : " (rlx's default)"}. Change it in Settings › Developer.
         </p>
-        {refusal ? (
-          <p className="error-text fleet-refusal" role="alert" data-testid="spawn-refusal">
-            {refusal}
-          </p>
-        ) : null}
       </form>
     </Modal>
   );

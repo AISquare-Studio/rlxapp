@@ -11,14 +11,17 @@
 //!   follow stream replaces the reads later without changing what the UI merges.
 //! - **Nothing starts here.** rlx starts and stops agents (`rlx fleet …`); the app never starts
 //!   or ends a tmux server, rlxd or a pane. A spawn, restart or resume that would make rlx
-//!   start the tmux server from inside the app is refused ([`Shell::host_running`]).
+//!   start the tmux server from inside the app is refused ([`Shell::starts_on_a_running_host`]):
+//!   a restart or resume by the agent's own host, a spawn by `fleet.host`.
 
 pub mod actions;
 pub mod listing;
 #[cfg(all(test, unix))]
 mod tests;
 
-use crate::terminal::backend::{PaneInfo, PtyId, Status, Target, TerminalBackend, TerminalError};
+use crate::terminal::backend::{
+    Host, PaneInfo, PtyId, Status, Target, TerminalBackend, TerminalError,
+};
 use crate::terminal::fleet::{self, Ptys};
 use crate::terminal::tmux::control::{Notice, Watcher};
 use crate::terminal::{NO_RLX, Terminals, Tools};
@@ -39,6 +42,10 @@ const ACTION_LIMIT: Duration = Duration::from_secs(180);
 
 /// What the app says instead of starting a fleet (the stability rule, 2026-12-05).
 pub const START_FLEET: &str = "Start the fleet from a terminal first (rlx fleet spawn …)";
+
+/// What a restart or resume of an agent the last listing didn't show says.
+pub const NOT_LISTED_AGENT: &str =
+    "rlx didn't list that agent at the last read. Refresh, then try again.";
 
 /// Which projects a read asks rlx about.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -144,13 +151,12 @@ type OnNotice = Arc<dyn Fn(Notice) + Send + Sync>;
 pub struct Shell {
     /// The fleet's projects as rlx last listed them, in its order.
     projects: Mutex<Vec<ProjectEntry>>,
-    /// Each project's panes and PTYs, as its last read showed them: together, the listed-target
-    /// gate (the only ones a view may open, type into, size or acknowledge).
-    targets: Mutex<HashMap<String, Vec<Target>>>,
+    /// Each project's agents as its last answered read listed them (a project rlx didn't
+    /// answer for keeps its earlier ones): their panes and PTYs, together the listed-target
+    /// gate, and where each agent runs (what a restart or resume of it would start).
+    known: Mutex<HashMap<String, Known>>,
     /// Where new agents start, as rlx last said (`spawn_host`, `config get fleet.host`).
     host: Mutex<Option<String>>,
-    /// The fleet server was up at the last read.
-    server: Mutex<bool>,
     /// The server's sessions and panes at the last read, and which project each session is.
     layout: Mutex<Layout>,
     sessions: Mutex<HashMap<String, String>>,
@@ -164,6 +170,15 @@ pub struct Shell {
     on_rlxd: Mutex<HashSet<String>>,
     /// ACTIVITY_GRACE, unless a test set another.
     grace: Mutex<Option<u64>>,
+}
+
+/// One project's agents, as its last answered read listed them.
+#[derive(Default)]
+struct Known {
+    /// Their panes and PTYs: this project's part of the listed-target gate.
+    targets: Vec<Target>,
+    /// Each agent's host, by label.
+    hosts: HashMap<String, Host>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -189,11 +204,10 @@ impl Shell {
             Ok(panes) => (panes, true),
             Err(_) => (Vec::new(), false),
         };
-        *lock(&self.server) = server;
         if !tools.fleet {
             // A private server (RLXAPP_TMUX_SOCKET): its sessions are the projects.
             let projects = listing::from_panes(&panes);
-            self.remember(&projects, true, terminals);
+            self.remember(&projects, true, &HashSet::new(), terminals);
             let count = projects.len();
             let mut lines: Vec<FleetLine> = projects
                 .into_iter()
@@ -342,7 +356,15 @@ impl Shell {
                 }
             }
         }
-        self.remember(&projects, full && problem.is_none(), terminals);
+        // A project rlx didn't answer for keeps what it listed before: its agents are unknown
+        // now, not gone.
+        let unanswered: HashSet<&str> = entries
+            .iter()
+            .zip(&reads)
+            .filter(|(_, read)| read.is_none())
+            .map(|(entry, _)| entry.id.as_str())
+            .collect();
+        self.remember(&projects, full && problem.is_none(), &unanswered, terminals);
         let any_agent = projects.iter().any(|p| !p.agents.is_empty());
         let count = projects.len();
         let mut lines: Vec<FleetLine> = projects
@@ -368,26 +390,43 @@ impl Shell {
         })
     }
 
-    /// Keeps each project's panes and PTYs and sets the listed-target gate to every project's,
-    /// rlxd's included (on every read), and starts the watcher when the UI listens and there is
-    /// none.
-    fn remember(&self, projects: &[FleetProject], all: bool, terminals: &Terminals) {
+    /// Keeps each answered project's agents (their panes, PTYs and hosts) and sets the
+    /// listed-target gate to every project's, rlxd's included (on every read), and starts the
+    /// watcher when the UI listens and there is none. `all`: these are every project there is.
+    /// `unanswered`: projects rlx didn't answer for, which keep what they had.
+    fn remember(
+        &self,
+        projects: &[FleetProject],
+        all: bool,
+        unanswered: &HashSet<&str>,
+        terminals: &Terminals,
+    ) {
         {
-            let mut targets = lock(&self.targets);
+            let mut known = lock(&self.known);
             if all {
-                targets.clear();
+                known.clear();
             }
-            for project in projects {
-                targets.insert(
+            for project in projects
+                .iter()
+                .filter(|p| !unanswered.contains(p.id.as_str()))
+            {
+                known.insert(
                     project.id.clone(),
-                    project
-                        .agents
-                        .iter()
-                        .filter_map(|a| a.target.clone())
-                        .collect(),
+                    Known {
+                        targets: project
+                            .agents
+                            .iter()
+                            .filter_map(|a| a.target.clone())
+                            .collect(),
+                        hosts: project
+                            .agents
+                            .iter()
+                            .map(|a| (a.label.clone(), a.host))
+                            .collect(),
+                    },
                 );
             }
-            terminals.set_listed(targets.values().flatten().cloned());
+            terminals.set_listed(known.values().flat_map(|k| k.targets.iter().cloned()));
         }
         if lock(&self.sink).is_some() {
             self.ensure_watcher(terminals);
@@ -433,15 +472,50 @@ impl Shell {
             .map(Watcher::pid)
     }
 
-    /// Would what starts an agent start it on a host that is already running? tmux: the fleet's
-    /// server is up (rlx would otherwise start it from inside the app, which then becomes its
-    /// macOS "responsible process"). rlxd: `fleet.host` is rlxd, so rlx is 0.11.0 or later and
-    /// starts rlxd detached from its caller.
-    fn host_running(&self, terminals: &Terminals) -> bool {
-        let rlxd = lock(&self.host).as_deref() == Some("rlxd");
-        rlxd || terminals
-            .tools()
-            .is_ok_and(|tools| tools.tmux.status() == Status::Ready)
+    /// Would `action` start an agent only on a host that already runs? rlx would otherwise
+    /// start the fleet's tmux server from inside the app, which then becomes its macOS
+    /// "responsible process" (the 2026-12-05 outage). An rlxd host is fine: an rlx that has
+    /// one (0.11.0 or later) starts rlxd detached from its caller (rlx #869).
+    /// - Restart and Resume start the agent on its OWN host, whatever `fleet.host` says (rlx
+    ///   0.11.0's rule): a tmux agent needs the fleet's server up. An agent the last listing
+    ///   didn't show is refused: its host isn't known.
+    /// - Spawn starts on `fleet.host`: tmux needs the server up. When only the cached setting
+    ///   says rlxd, rlx is asked again first (it may have changed in a terminal since).
+    ///
+    /// The refusal, when it wouldn't.
+    fn starts_on_a_running_host(&self, terminals: &Terminals, action: &Action) -> Option<Outcome> {
+        let tmux_up = || {
+            terminals
+                .tools()
+                .is_ok_and(|tools| tools.tmux.status() == Status::Ready)
+        };
+        let down = || Outcome::failed("host_not_running", START_FLEET);
+        match action {
+            Action::Restart { project, label } | Action::Resume { project, label } => {
+                let host = lock(&self.known)
+                    .get(project)
+                    .and_then(|k| k.hosts.get(label))
+                    .copied();
+                match host {
+                    None => Some(Outcome::failed("not_listed", NOT_LISTED_AGENT)),
+                    Some(Host::Tmux) if !tmux_up() => Some(down()),
+                    Some(_) => None,
+                }
+            }
+            Action::Spawn { .. } => {
+                if tmux_up() {
+                    return None;
+                }
+                if lock(&self.host).as_deref() != Some("rlxd") {
+                    return Some(down());
+                }
+                match self.host(terminals) {
+                    Ok(HostSetting::Set { value }) if value == "rlxd" => None,
+                    _ => Some(down()),
+                }
+            }
+            Action::Stop { .. } | Action::Tell { .. } => None,
+        }
     }
 
     /// Asks rlx to do `action`, and what it answered.
@@ -450,12 +524,8 @@ impl Shell {
             Ok(argv) => argv,
             Err(why) => return Outcome::failed("refused", why),
         };
-        let starts = matches!(
-            action,
-            Action::Spawn { .. } | Action::Restart { .. } | Action::Resume { .. }
-        );
-        if starts && !self.host_running(terminals) {
-            return Outcome::failed("host_not_running", START_FLEET);
+        if let Some(refused) = self.starts_on_a_running_host(terminals, action) {
+            return refused;
         }
         let tools = match terminals.tools() {
             Ok(tools) => tools,

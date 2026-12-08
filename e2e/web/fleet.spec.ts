@@ -125,14 +125,45 @@ test("Spawn is disabled while its host is down, and says how to start the fleet"
   if (gallery) await page.screenshot({ path: "docs/gallery/rlx-71-spawn-host-down-960.png" });
 });
 
-test("Spawn shows host_unavailable's hint as rlx wrote it", async ({ page }) => {
-  const hint = "rlxd isn't running: start it with `rlx daemon start`, or set fleet.host = tmux.";
-  await spawnFrom(page, { spawnHint: hint, host: { state: "set", value: "rlxd" } });
-  await page.getByRole("button", { name: "Spawn", exact: true }).click();
-  await expect(page.getByTestId("spawn-refusal")).toHaveText(hint);
-  if (gallery) await page.waitForTimeout(400);
-  if (gallery) await page.screenshot({ path: "docs/gallery/rlx-72-spawn-hint-960.png" });
-});
+for (const [width, height] of [
+  [960, 640],
+  [480, 640],
+] as const) {
+  test(`Spawn shows host_unavailable's hint as rlx wrote it, in view at ${width}x${height}`, async ({ page }) => {
+    const hint = "rlxd isn't running: start it with `rlx daemon start`, or set fleet.host = tmux.";
+    await page.setViewportSize({ width, height });
+    const form = await spawnFrom(page, { spawnHint: hint, host: { state: "set", value: "rlxd" } });
+    // Scrolled down to the last field, as a person who wrote a first message is.
+    await form.getByRole("textbox", { name: "First message (optional)" }).fill("Fix the login redirect.");
+    await page.getByRole("button", { name: "Spawn", exact: true }).click();
+    const refusal = page.getByTestId("spawn-refusal");
+    await expect(refusal).toHaveText(hint);
+    await expect(refusal).toBeInViewport({ ratio: 1 });
+    if (gallery && width === 960) {
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: "docs/gallery/rlx-72-spawn-hint-960.png" });
+    }
+  });
+
+  test(`Restart and Resume show host_unavailable's hint as rlx wrote it, in view at ${width}x${height}`, async ({ page }) => {
+    const hint = "tmux isn't installed: install it, or stop the agent and spawn it on rlxd.";
+    const narrow = width < 720;
+    await page.setViewportSize({ width, height });
+    await openShell(page, { fleet: { restartHint: hint } });
+    await tree(page).getByRole("button", { name: /^coder-rate-limit:/ }).click();
+    await page.getByRole("button", { name: "Restart…" }).click();
+    await page.getByRole("button", { name: "Restart coder-rate-limit" }).click();
+    const said = page.locator(".toast", { hasText: hint });
+    await expect(said).toHaveText(hint);
+    await expect(said).toBeInViewport({ ratio: 1 });
+    await said.getByRole("button").click();
+    await toTree(page, narrow);
+    await tree(page).getByRole("button", { name: /^reviewer-pricing:/ }).click();
+    await page.getByRole("button", { name: "Resume" }).click();
+    await expect(said).toHaveText(hint);
+    await expect(said).toBeInViewport({ ratio: 1 });
+  });
+}
 
 test("New agents start in: tmux, unchangeable, on an rlx before 0.11.0", async ({ page }) => {
   await openShell(page, { fleet: { host: { state: "unsupported" } } });

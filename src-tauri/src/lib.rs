@@ -111,7 +111,6 @@ pub fn run() {
             app_info,
             report_first_paint,
             terminal::terminal_status,
-            terminal::terminal_agents,
             terminal::terminal_open,
             terminal::terminal_write,
             terminal::terminal_resize,
@@ -205,7 +204,6 @@ mod tests {
                 "allow-report-first-paint",
                 // Terminals (src/terminal/): a fleet agent's tmux pane.
                 "allow-terminal-status",
-                "allow-terminal-agents",
                 "allow-terminal-open",
                 "allow-terminal-write",
                 "allow-terminal-resize",

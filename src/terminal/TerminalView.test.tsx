@@ -84,7 +84,6 @@ function backend() {
   const closed: number[] = [];
   const b: TerminalBackend = {
     status: () => Promise.resolve({ state: "ready" }),
-    agents: () => Promise.resolve([]),
     open(_target, onEvent: (e: ViewEvent) => void) {
       onEvent({ kind: "screen", cols: 100, rows: 30, data: "\x1b[31mhello" });
       return Promise.resolve(7);

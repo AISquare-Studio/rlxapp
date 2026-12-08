@@ -150,6 +150,30 @@ describe("an agent's actions", () => {
     fireEvent.click(resume);
     expect(acts).not.toHaveBeenCalled();
   });
+
+  it("Restart and Resume go by the agent's own host: a tmux agent waits for tmux even when new agents start in rlxd; an rlxd agent doesn't", async () => {
+    const { nav, acts } = await open({ server: false, host: { state: "set", value: "rlxd" } });
+    // A paused tmux agent: rlx would resume it on tmux, so it waits for the fleet's server.
+    await openAgent(nav, "reviewer-pricing");
+    expect((screen.getByRole("button", { name: "Resume" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId("start-gate").textContent).toBe(START_FLEET);
+    // An exited tmux agent: the same for Restart.
+    await openAgent(nav, "coder-rate-limit");
+    expect((screen.getByRole("button", { name: "Restart…" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(acts).not.toHaveBeenCalled();
+    // An agent on rlxd: rlx starts rlxd detached from its caller, so Restart goes.
+    await openAgent(nav, "reviewer");
+    fireEvent.click(screen.getByRole("button", { name: "reviewer actions" }));
+    const restart = screen.getByRole("menuitem", { name: "Restart…" });
+    expect(restart.getAttribute("aria-disabled")).not.toBe("true");
+    expect((restart as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(restart);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Restart reviewer" }));
+    });
+    expect(acts).toHaveBeenCalledWith({ kind: "restart", project: APP, label: "reviewer" });
+    expect(await acts.mock.results[0]!.value).toMatchObject({ ok: true });
+  });
 });
 
 describe("Spawn", () => {
@@ -247,6 +271,28 @@ describe("New agents start in (fleet.host)", () => {
     const { field } = await hostField({ host: { state: "unknown", detail: "rlx config get failed" } });
     expect(within(field).getByTestId("fleet-host-note").textContent).toContain("rlx config get failed");
     expect((within(field).getByLabelText("rlxd") as HTMLInputElement).disabled).toBe(true);
+  });
+
+  it("an unknown answer isn't for the session: focusing the window asks rlx again", async () => {
+    const { field, services } = await hostField({ host: { state: "unknown", detail: "rlx config get failed" } });
+    const asked = vi.spyOn(services.fleet, "host").mockResolvedValue({ state: "set", value: "tmux" });
+    await act(async () => {
+      fireEvent.focus(window);
+    });
+    expect(asked).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect((within(field).getByLabelText("rlxd") as HTMLInputElement).disabled).toBe(false));
+  });
+
+  it("a set rlx couldn't do asks rlx again, so the choice isn't stuck", async () => {
+    const { field, services } = await hostField({ host: { state: "set", value: "tmux" } });
+    vi.spyOn(services.fleet, "setHost").mockRejectedValue(new Error("rlx config set failed"));
+    const asked = vi.spyOn(services.fleet, "host").mockResolvedValue({ state: "set", value: "tmux" });
+    await act(async () => {
+      fireEvent.click(within(field).getByLabelText("rlxd"));
+    });
+    await waitFor(() => expect(asked).toHaveBeenCalled());
+    await waitFor(() => expect((within(field).getByLabelText("rlxd") as HTMLInputElement).disabled).toBe(false));
+    expect((within(field).getByLabelText("tmux") as HTMLInputElement).checked).toBe(true);
   });
 });
 

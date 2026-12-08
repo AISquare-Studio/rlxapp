@@ -16,6 +16,8 @@ export interface PreviewFleetOptions {
   host?: HostSetting;
   /** rlx refuses spawns with host_unavailable and this hint. */
   spawnHint?: string;
+  /** rlx refuses Restart and Resume with host_unavailable and this hint (the agent's own host can't start). */
+  restartHint?: string;
   /** No projects at all. */
   empty?: boolean;
 }
@@ -123,7 +125,8 @@ export function previewFleetBackend(options: PreviewFleetOptions = {}): FleetBac
   let projects = options.empty ? [] : seed();
   let next = 10;
   const listeners = new Set<(notice: WatchNotice) => void>();
-  const hostRunning = () => server || (host.state === "set" && host.value === "rlxd");
+  // As the core gates them: a spawn by fleet.host, a restart or resume by the agent's own host.
+  const spawnHostRunning = () => server || (host.state === "set" && host.value === "rlxd");
   const find = (project: string, label: string) => projects.find((p) => p.id === project)?.agents.find((a) => a.label === label);
   const set = (project: string, label: string, patch: Partial<FleetAgent>) => {
     projects = projects.map((p) => (p.id === project ? { ...p, agents: p.agents.map((a) => (a.label === label ? { ...a, ...patch } : a)) } : p));
@@ -146,8 +149,14 @@ export function previewFleetBackend(options: PreviewFleetOptions = {}): FleetBac
       return Promise.resolve();
     },
     act(action) {
-      const starts = action.kind === "spawn" || action.kind === "restart" || action.kind === "resume";
-      if (starts && !hostRunning()) return Promise.resolve(failed("host_not_running", "Start the fleet from a terminal first (rlx fleet spawn …)"));
+      const down = () => Promise.resolve(failed("host_not_running", "Start the fleet from a terminal first (rlx fleet spawn …)"));
+      if (action.kind === "spawn" && !spawnHostRunning()) return down();
+      if (action.kind === "restart" || action.kind === "resume") {
+        const a = find(action.project, action.label);
+        if (!a) return Promise.resolve(failed("not_listed", "rlx didn't list that agent at the last read. Refresh, then try again."));
+        if (a.host === "tmux" && !server) return down();
+        if (options.restartHint) return Promise.resolve(failed("host_unavailable", "no tmux on PATH", options.restartHint, action.label));
+      }
       switch (action.kind) {
         case "stop": {
           const a = find(action.project, action.label);

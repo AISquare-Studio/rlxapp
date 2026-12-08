@@ -10,7 +10,6 @@ fn main() {
         "app_info",
         "report_first_paint",
         "terminal_status",
-        "terminal_agents",
         "terminal_open",
         "terminal_write",
         "terminal_resize",

@@ -58,9 +58,11 @@ export function FleetProvider({ children, source: given }: { children: ReactNode
       const setting = await backend.setHost(value).catch((error: unknown) => ({ state: "unknown" as const, detail: failureText(error) }));
       setHostSetting(setting);
       source.refresh();
+      // A failed set says nothing of the setting: ask rlx again, so the choice isn't stuck.
+      if (setting.state === "unknown") void readHost();
       return setting;
     },
-    [backend, source],
+    [backend, source, readHost],
   );
 
   const act = useCallback(

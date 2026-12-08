@@ -13,8 +13,8 @@ export interface ShellOptions {
   widgets?: unknown[];
   /** Preview an OS's title bar (src/platform/chrome.ts); the browser has none by default. */
   chrome?: "macos" | "windows" | "linux";
-  /** The made-up fleet's situation: its tmux server down, fleet.host, Spawn's refusal, none at all. */
-  fleet?: { server?: boolean; host?: { state: "set"; value: string } | { state: "unsupported" } | { state: "unknown"; detail: string }; spawnHint?: string; empty?: boolean };
+  /** The made-up fleet's situation: its tmux server down, fleet.host, Spawn's and Restart's refusals, none at all. */
+  fleet?: { server?: boolean; host?: { state: "set"; value: string } | { state: "unsupported" } | { state: "unknown"; detail: string }; spawnHint?: string; restartHint?: string; empty?: boolean };
 }
 
 export async function openShell(page: Page, options: ShellOptions = {}) {

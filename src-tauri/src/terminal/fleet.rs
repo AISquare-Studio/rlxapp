@@ -20,7 +20,8 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-/// How long one rlx listing (`project list`, `fleet ls`) may take.
+/// How long one rlx listing (`project list`, `fleet ls`) may take (the terminal tests').
+#[cfg(test)]
 const RLX_LIMIT: Duration = Duration::from_secs(15);
 
 /// One agent row for the UI.
@@ -245,6 +246,7 @@ pub fn with_ptys(agents: &mut [Agent], ptys: &Ptys) {
 
 /// A project as `rlx --json project list` prints it (rlx's `projects_json`), the part read
 /// here: its fleet codename, once it has entered the fleet.
+#[cfg(test)]
 #[derive(Debug, Deserialize)]
 pub struct Project {
     #[serde(default)]
@@ -252,12 +254,14 @@ pub struct Project {
 }
 
 /// The fleet codenames of rlx's projects (`rlx --json project list`), or None when rlx
-/// couldn't say.
+/// couldn't say. The terminal tests' (Terminals::agents); the app lists by project id (src/rlx).
+#[cfg(test)]
 pub fn projects(rlx: &Path, env: &ToolEnv) -> Option<Vec<String>> {
     let projects: Vec<Project> = run_json(rlx, env, &["--json", "project", "list"])?;
     Some(fleet_codenames(projects))
 }
 
+#[cfg(test)]
 fn fleet_codenames(projects: Vec<Project>) -> Vec<String> {
     let mut codenames: Vec<String> = projects
         .into_iter()
@@ -270,7 +274,8 @@ fn fleet_codenames(projects: Vec<Project>) -> Vec<String> {
 }
 
 /// `rlx --json fleet ls --all --project <codename>` for each codename, in parallel. A project
-/// rlx can't answer for is left out (its panes are listed from tmux).
+/// rlx can't answer for is left out (its panes are listed from tmux). The terminal tests'.
+#[cfg(test)]
 pub fn listings(rlx: &Path, env: &ToolEnv, codenames: &[String]) -> Vec<FleetListing> {
     let handles: Vec<_> = codenames
         .iter()
@@ -287,6 +292,7 @@ pub fn listings(rlx: &Path, env: &ToolEnv, codenames: &[String]) -> Vec<FleetLis
 }
 
 /// Runs one rlx listing and reads its JSON, within [`RLX_LIMIT`]; None unless it succeeded.
+#[cfg(test)]
 fn run_json<T: serde::de::DeserializeOwned, S: AsRef<std::ffi::OsStr>>(
     rlx: &Path,
     env: &ToolEnv,

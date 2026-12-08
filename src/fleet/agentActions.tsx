@@ -2,8 +2,10 @@
  * An agent's lifecycle actions, as the TUI's agent menu offers them (cli/ui/agent_menu.py), each
  * one `rlx fleet …`: Tell while it has a process; Resume on a paused one (rlx 0.10.2.1 resumes
  * an agent with `fleet restart`); Stop on a live, paused or exited one; Restart on every one but
- * a paused one. Stop and Restart confirm; the rest don't. Restart and Resume start a process, so
- * they wait for a running host, as Spawn does.
+ * a paused one. Stop and Restart confirm; the rest don't. Restart and Resume start the agent again
+ * on its OWN host, whatever fleet.host says (rlx 0.11.0's rule): a tmux agent waits for the
+ * fleet's tmux server to run, so rlx never starts it from inside the app. An rlxd agent doesn't
+ * wait: rlx starts rlxd detached from its caller. The core checks the same (src-tauri/src/rlx).
  */
 import { useState, type ReactNode } from "react";
 import type { MenuItem } from "../ui/MoreMenu.tsx";
@@ -27,11 +29,11 @@ export interface AgentActions {
 const STOPPABLE = new Set(["working", "waiting", "attention", "limited", "unknown", "exited", "paused"]);
 
 export function useAgentActions(project: FleetProject, agent: FleetAgent): AgentActions {
-  const { act, host } = useFleet();
+  const { act, state } = useFleet();
   const [dialog, setDialog] = useState<Dialog>(null);
   const live = isLive(agent);
   const paused = agent.state === "paused";
-  const gate = host.running ? null : START_FLEET;
+  const gate = agent.host === "tmux" && !state.server ? START_FLEET : null;
   const at = { project: project.id, label: agent.label };
 
   const resume = () => void act({ kind: "resume", ...at }, `Resuming ${agent.label}`);
