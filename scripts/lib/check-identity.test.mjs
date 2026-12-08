@@ -558,6 +558,7 @@ describe.skipIf(process.platform !== "darwin")("check-identity.sh launches, find
     const inApp = fakeBinary(join(stock.app, "Contents", "MacOS"), "tmux", `${STOCK_ID}\necho "$$" >> "${marks}/stock"`);
     const calls = [
       ["run_test_tool", "tmux", stock.exe, "--", "ls"],
+      ["run_test_tool", "rlxd", stock.exe, "--", "status"],
       ["run_test_tool", "tmux", inApp, "--", "ls"],
       ["run_test_tool", "rlxd", tmux, "--", "status"],
       ["run_test_tool", "sh", "/bin/sh", "--", "-c", "x"],
