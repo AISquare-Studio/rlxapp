@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import mcpRs from "../../../src-tauri/src/mcp/mod.rs?raw";
-import { MCP_SERVER_NAME, registerCommand, temporaryExe } from "./agentTools.ts";
+import { MCP_SERVER_NAME, registerCommand, temporaryAdvice } from "./agentTools.ts";
 
 describe("agent tools", () => {
   it("registers under the name the server gives itself", () => {
@@ -13,12 +13,11 @@ describe("agent tools", () => {
     expect(registerCommand("C:\\Program Files\\rlx\\rlxapp.exe", "windows")).toBe('claude mcp add --scope user rlx-dashboards -- "C:\\Program Files\\rlx\\rlxapp.exe" mcp');
   });
 
-  it("knows a place that goes away when the app quits", () => {
-    expect(temporaryExe("/private/var/folders/ab/cd/T/AppTranslocation/1234-5678/d/rlx.app/Contents/MacOS/rlxapp")).toBe(true);
-    expect(temporaryExe("/Volumes/rlx/rlx.app/Contents/MacOS/rlxapp")).toBe(true);
-    expect(temporaryExe("/tmp/.mount_rlxAbC/usr/bin/rlxapp")).toBe(true);
-    expect(temporaryExe("/Applications/rlx.app/Contents/MacOS/rlxapp")).toBe(false);
-    expect(temporaryExe("/home/me/Apps/rlx.AppImage")).toBe(false);
-    expect(temporaryExe("C:\\Users\\me\\AppData\\Local\\rlx\\rlxapp.exe")).toBe(false);
+  it("says what to do in the platform's own words when the app runs from a place that goes when it quits", () => {
+    expect(temporaryAdvice("macos").todo).toBe("Move rlx to Applications and open it from there to get the command.");
+    expect(temporaryAdvice("macos").why).toMatch(/disk image .* copy macOS set aside/);
+    expect(temporaryAdvice("linux").todo).toBe("Open rlx from its AppImage file to get the command.");
+    expect(temporaryAdvice("linux").why).toMatch(/AppImage's mount/);
+    expect(temporaryAdvice("linux").todo).not.toMatch(/Applications|macOS/);
   });
 });

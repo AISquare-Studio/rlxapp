@@ -29,6 +29,8 @@ export interface AppInfo {
   measuring: boolean;
   /** The app's executable: `<exe> mcp` serves the agents' dashboard tools. Null when unknown. */
   exe: string | null;
+  /** `exe` goes when the app quits (a disk image, a copy macOS set aside, an AppImage's mount): no command names it. */
+  exeTemporary: boolean;
 }
 
 /** How the first-paint timestamp was obtained (see ./firstPaint.ts). */
@@ -78,6 +80,7 @@ export const browserPlatform: Platform = {
       measuring: false,
       // Where the macOS app's executable is once installed: the preview shows the command as it reads there.
       exe: "/Applications/rlx.app/Contents/MacOS/rlxapp",
+      exeTemporary: false,
     });
   },
   reportFirstPaint() {

@@ -417,15 +417,33 @@ describe("Settings › Agents", () => {
     expect(fold?.textContent).toContain("CLAUDE_CONFIG_DIR");
   });
 
-  it("shows no command while the app runs from a place that goes away when it quits, and says to move it", async () => {
-    const translocated = "/private/var/folders/ab/cd/T/AppTranslocation/1234/d/rlx.app/Contents/MacOS/rlxapp";
-    const appInfo = async () => ({ ...(await browserPlatform.appInfo()), os: "macos", exe: translocated });
+  it.each([
+    ["macos", "/private/var/folders/ab/cd/T/AppTranslocation/1234/d/rlx.app/Contents/MacOS/rlxapp", "Move rlx to Applications and open it from there to get the command.", "disk image"],
+    ["linux", "/tmp/.mount_rlxAbC/usr/bin/rlxapp", "Open rlx from its AppImage file to get the command.", "AppImage's mount"],
+  ])("on %s, shows no command while the app says it runs from a place that goes when it quits, and says what to do", async (os, exe, todo, why) => {
+    const appInfo = async () => ({ ...(await browserPlatform.appInfo()), os, exe, exeTemporary: true });
     await launch({}, { ...browserPlatform, appInfo });
     await openDashboard("Main");
     fireEvent.click(within(screen.getByRole("navigation", { name: "Navigation" })).getByRole("button", { name: "Settings" }));
     const section = await screen.findByRole("region", { name: "Agents" });
-    expect((await within(section).findByTestId("mcp-temporary")).textContent).toMatch(/^rlx is running from a place that goes away when it quits/);
+    expect((await within(section).findByTestId("mcp-temporary")).textContent).toBe(todo);
     expect(within(section).queryByTestId("mcp-command")).toBeNull();
+    // The why is secondary: folded.
+    const fold = within(section).getByText("Why").closest("details");
+    expect(fold?.open).toBe(false);
+    expect(fold?.textContent).toContain(why);
+    expect(within(section).queryByText("More than one Claude account")).toBeNull();
+  });
+
+  it("on a writable external drive, the app says it stays, and the command shows", async () => {
+    const exe = "/Volumes/Work/Apps/rlx.app/Contents/MacOS/rlxapp";
+    const appInfo = async () => ({ ...(await browserPlatform.appInfo()), os: "macos", exe, exeTemporary: false });
+    await launch({}, { ...browserPlatform, appInfo });
+    await openDashboard("Main");
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Navigation" })).getByRole("button", { name: "Settings" }));
+    const section = await screen.findByRole("region", { name: "Agents" });
+    expect((await within(section).findByTestId("mcp-command")).textContent).toBe(`claude mcp add --scope user rlx-dashboards -- '${exe}' mcp`);
+    expect(within(section).queryByTestId("mcp-temporary")).toBeNull();
   });
 });
 

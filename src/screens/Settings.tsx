@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { registerCommand, temporaryExe } from "../core/dashboards/agentTools.ts";
+import { registerCommand, temporaryAdvice } from "../core/dashboards/agentTools.ts";
 import { SANDBOX_HOME, engineHome, homeProblem } from "../engine/adapter/home.ts";
 import { useFleet } from "../fleet/context.ts";
 import { CopyCommand } from "../fleet/FleetScreen.tsx";
@@ -176,11 +176,11 @@ export function Settings({ osDark }: { osDark: boolean }) {
  */
 function AgentsSection() {
   const { platform } = useApp();
-  const [where, setWhere] = useState<{ exe: string | null; os: string } | null>(null);
+  const [where, setWhere] = useState<{ exe: string | null; os: string; temporary: boolean } | null>(null);
   useEffect(() => {
     let live = true;
     void platform.appInfo().then((info) => {
-      if (live) setWhere({ exe: info.exe, os: info.os });
+      if (live) setWhere({ exe: info.exe, os: info.os, temporary: info.exeTemporary });
     });
     return () => {
       live = false;
@@ -194,19 +194,33 @@ function AgentsSection() {
         <p className="muted">Run this once in a terminal. Agents started after it can make and arrange dashboards; a delete always waits for you to confirm.</p>
         {!where?.exe ? (
           <p className="muted">Asking the app where it is…</p>
-        ) : temporaryExe(where.exe) ? (
-          <p className="muted" data-testid="mcp-temporary">
-            rlx is running from a place that goes away when it quits (a disk image, or a copy macOS set aside), so a command made now would stop working. Move rlx to Applications and open it from there; the command shows here then.
-          </p>
+        ) : where.temporary ? (
+          <TemporaryAdvice os={where.os} />
         ) : (
-          <CopyCommand command={registerCommand(where.exe, where.os)} testId="mcp-command" />
+          <>
+            <CopyCommand command={registerCommand(where.exe, where.os)} testId="mcp-command" />
+            <details className="fold">
+              <summary>More than one Claude account</summary>
+              <p className="muted">Run it again for each account with its own config, with that account's CLAUDE_CONFIG_DIR set.</p>
+            </details>
+          </>
         )}
-        <details className="fold">
-          <summary>More than one Claude account</summary>
-          <p className="muted">Run it again for each account with its own config, with that account's CLAUDE_CONFIG_DIR set.</p>
-        </details>
       </div>
     </section>
+  );
+}
+
+/** In place of the command while rlx runs from a place that goes when it quits: what to do, the why folded. */
+function TemporaryAdvice({ os }: { os: string }) {
+  const { todo, why } = temporaryAdvice(os);
+  return (
+    <>
+      <p data-testid="mcp-temporary">{todo}</p>
+      <details className="fold">
+        <summary>Why</summary>
+        <p className="muted">{why}</p>
+      </details>
+    </>
   );
 }
 

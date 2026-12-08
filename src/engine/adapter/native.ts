@@ -19,6 +19,8 @@ export interface NativeAppInfo {
   measuring: boolean;
   /** This executable's path (Settings › Agents: `<exe> mcp` is the agents' dashboard tools); null when the OS can't say. */
   exe: string | null;
+  /** `exe` goes when the app quits, so no command should name it (src-tauri/src/lib.rs temporary_exe). */
+  exeTemporary: boolean;
 }
 
 export function nativeAppInfo(): Promise<NativeAppInfo> {

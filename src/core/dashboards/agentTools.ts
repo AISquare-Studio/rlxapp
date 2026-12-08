@@ -17,10 +17,18 @@ export function registerCommand(exe: string, os: string): string {
 }
 
 /**
- * Whether the app runs from a place that goes away when it quits, so a command naming it would
- * register a server that's gone: a disk image (/Volumes/…), a copy macOS moved aside before
- * opening it (App Translocation), or an AppImage's mount.
+ * What to say instead of the command while the app runs from a place that goes when it quits
+ * (the app decides: src-tauri/src/lib.rs temporary_exe): what to do, and, folded, why. On macOS
+ * that's a disk image or a copy the system set aside; on Linux an AppImage's mount.
  */
-export function temporaryExe(exe: string): boolean {
-  return exe.includes("/AppTranslocation/") || exe.startsWith("/Volumes/") || exe.startsWith("/tmp/.mount_");
+export function temporaryAdvice(os: string): { todo: string; why: string } {
+  return os === "macos"
+    ? {
+        todo: "Move rlx to Applications and open it from there to get the command.",
+        why: "rlx is running from a disk image or from a copy macOS set aside, which goes when rlx quits, so a command made now would stop working.",
+      }
+    : {
+        todo: "Open rlx from its AppImage file to get the command.",
+        why: "rlx is running from its AppImage's mount, which goes when rlx quits, so a command made now would stop working.",
+      };
 }

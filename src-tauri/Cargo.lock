@@ -2970,6 +2970,7 @@ dependencies = [
  "dirs",
  "rlxd-client",
  "rmcp",
+ "rustix",
  "serde",
  "serde_json",
  "tauri",

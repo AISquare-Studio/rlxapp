@@ -12,6 +12,9 @@ pub mod rlx;
 pub mod session;
 pub mod terminal;
 
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
 use probe::Probe;
 use serde::Serialize;
 use tauri::{AppHandle, Manager, Runtime, WindowEvent};
@@ -22,7 +25,9 @@ pub const PRODUCT_NAME: &str = "rlx";
 
 /// The bundle identifier in tauri.conf.json. Fixed before the first release: it keys app data and
 /// Keychain items. A build made with another config (a check build's overlay, `--config`) has its
-/// own: the running build's is its compiled [`context`]'s ([`dashboards::identifier`]).
+/// own: the running build's is its compiled [`context`]'s ([`dashboards::identifier`]). Tests only,
+/// so no code can take it for the running build's.
+#[cfg(test)]
 pub const BUNDLE_ID: &str = "studio.aisquare.rlx";
 
 /// The app's compiled Tauri context: its config as the build merged it (tauri.conf.json, the
@@ -34,6 +39,7 @@ pub fn context<R: Runtime>() -> tauri::Context<R> {
 
 /// Static facts about the running build, shown in the About box.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppInfo {
     pub name: &'static str,
     pub version: &'static str,
@@ -46,35 +52,82 @@ pub struct AppInfo {
     /// This executable's path: Settings › Agents shows the command that registers the agents'
     /// dashboard tools (`<exe> mcp`) with it. None when the OS can't say.
     pub exe: Option<String>,
+    /// `exe` is somewhere that goes when the app quits ([`temporary_exe`]), so a command naming it
+    /// would stop working: Settings › Agents says where to open rlx from instead.
+    pub exe_temporary: bool,
 }
 
 impl AppInfo {
     pub fn current() -> Self {
+        let exe = lasting_exe(
+            std::env::current_exe().ok(),
+            std::env::var_os("APPIMAGE").filter(|_| cfg!(target_os = "linux")),
+            std::env::var_os("APPDIR"),
+        );
         Self {
             name: PRODUCT_NAME,
             version: env!("CARGO_PKG_VERSION"),
             os: std::env::consts::OS,
             arch: std::env::consts::ARCH,
             measuring: std::env::var_os(probe::ENV_VAR).is_some(),
-            exe: lasting_exe(
-                std::env::current_exe().ok(),
-                std::env::var_os("APPIMAGE").filter(|_| cfg!(target_os = "linux")),
-            ),
+            exe_temporary: exe.as_deref().is_some_and(|exe| {
+                temporary_exe(Path::new(exe), std::env::consts::OS, read_only_volume)
+            }),
+            exe,
         }
     }
 }
 
-/// The executable's path as it stays after the app quits: an AppImage's own file (`$APPIMAGE`,
-/// which the AppImage runtime sets) rather than the mount it runs from, which goes when it quits.
+/// The executable's path as it stays after the app quits. An AppImage runs from a mount
+/// (`$APPDIR`) that goes when it quits, and its runtime names the AppImage's own file in
+/// `$APPIMAGE`: that is taken, but only for an executable under `$APPDIR`. Anything started from
+/// inside an AppImage (a terminal there) inherits both, and an rlx installed elsewhere and started
+/// from that terminal is its own file.
 fn lasting_exe(
-    current: Option<std::path::PathBuf>,
-    appimage: Option<std::ffi::OsString>,
+    current: Option<PathBuf>,
+    appimage: Option<OsString>,
+    appdir: Option<OsString>,
 ) -> Option<String> {
-    appimage
-        .filter(|image| !image.is_empty())
-        .map(std::path::PathBuf::from)
-        .or(current)
-        .map(|path| path.display().to_string())
+    let current = current?;
+    let in_mount = appdir.is_some_and(|dir| !dir.is_empty() && current.starts_with(dir));
+    let image = appimage.filter(|image| in_mount && !image.is_empty());
+    Some(image.map_or(current, PathBuf::from).display().to_string())
+}
+
+/// Whether the executable runs from somewhere that goes when the app quits, so a command naming
+/// it would stop working. On macOS: a copy the system set aside before opening it
+/// (`AppTranslocation`: an app opened where it was downloaded), or a read-only volume under
+/// `/Volumes` (`read_only`: a disk image it wasn't copied out of). An app on a writable external
+/// drive stays where it is. On Linux: an AppImage's mount (`.mount_…`) that `$APPIMAGE` couldn't
+/// stand in for ([`lasting_exe`]).
+fn temporary_exe(exe: &Path, os: &str, read_only: impl FnOnce(&Path) -> bool) -> bool {
+    let has_part = |test: fn(&str) -> bool| {
+        exe.components()
+            .any(|part| part.as_os_str().to_str().is_some_and(test))
+    };
+    match os {
+        "macos" => {
+            has_part(|part| part == "AppTranslocation")
+                || (exe.starts_with("/Volumes") && read_only(exe))
+        }
+        "linux" => has_part(|part| part.starts_with(".mount_")),
+        _ => false,
+    }
+}
+
+/// Whether `path` is on a volume mounted read-only (statfs's MNT_RDONLY): a disk image.
+#[cfg(target_os = "macos")]
+fn read_only_volume(path: &Path) -> bool {
+    rustix::fs::statvfs(path).is_ok_and(|volume| {
+        volume
+            .f_flag
+            .contains(rustix::fs::StatVfsMountFlags::RDONLY)
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn read_only_volume(_: &Path) -> bool {
+    false
 }
 
 #[tauri::command]
@@ -215,27 +268,121 @@ mod tests {
         let json = serde_json::to_value(AppInfo::current()).unwrap();
         let mut keys: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
         keys.sort();
-        assert_eq!(keys, ["arch", "exe", "measuring", "name", "os", "version"]);
+        assert_eq!(
+            keys,
+            [
+                "arch",
+                "exe",
+                "exeTemporary",
+                "measuring",
+                "name",
+                "os",
+                "version"
+            ]
+        );
     }
 
     #[test]
     fn an_appimage_registers_its_own_file_not_the_mount_it_runs_from() {
-        let mount = Some(std::path::PathBuf::from(
-            "/tmp/.mount_rlxAbC/usr/bin/rlxapp",
-        ));
+        let at = |path: &str| Some(PathBuf::from(path));
+        let mount = at("/tmp/.mount_rlxAbC/usr/bin/rlxapp");
+        let image = || Some(OsString::from("/home/me/Apps/rlx.AppImage"));
+        let appdir = || Some(OsString::from("/tmp/.mount_rlxAbC"));
         assert_eq!(
-            lasting_exe(mount.clone(), Some("/home/me/Apps/rlx.AppImage".into())),
+            lasting_exe(mount.clone(), image(), appdir()),
             Some("/home/me/Apps/rlx.AppImage".into())
         );
+        // An rlx installed elsewhere, started from a terminal inside another AppImage: the
+        // variables are inherited, and name that AppImage, not this rlx.
         assert_eq!(
-            lasting_exe(mount.clone(), Some("".into())),
-            Some("/tmp/.mount_rlxAbC/usr/bin/rlxapp".into())
+            lasting_exe(
+                at("/usr/bin/rlxapp"),
+                image(),
+                Some("/tmp/.mount_otherXyZ".into())
+            ),
+            Some("/usr/bin/rlxapp".into())
         );
         assert_eq!(
-            lasting_exe(mount, None),
-            Some("/tmp/.mount_rlxAbC/usr/bin/rlxapp".into())
+            lasting_exe(at("/tmp/.mount_rlxAbCd/usr/bin/rlxapp"), image(), appdir()),
+            Some("/tmp/.mount_rlxAbCd/usr/bin/rlxapp".into()),
+            "a mount whose name only starts the same is another mount"
         );
-        assert_eq!(lasting_exe(None, None), None);
+        let as_is = Some("/tmp/.mount_rlxAbC/usr/bin/rlxapp".into());
+        assert_eq!(lasting_exe(mount.clone(), image(), None), as_is);
+        assert_eq!(lasting_exe(mount.clone(), image(), Some("".into())), as_is);
+        assert_eq!(lasting_exe(mount.clone(), Some("".into()), appdir()), as_is);
+        assert_eq!(lasting_exe(mount, None, appdir()), as_is);
+        assert_eq!(lasting_exe(None, image(), appdir()), None);
+    }
+
+    #[test]
+    fn only_a_place_that_goes_when_rlx_quits_holds_back_the_command() {
+        let never = |_: &Path| -> bool { panic!("only a /Volumes path is looked at") };
+        let temporary = |exe: &str, os: &str, read_only: bool| {
+            temporary_exe(Path::new(exe), os, |path: &Path| {
+                assert_eq!(path, Path::new(exe));
+                read_only
+            })
+        };
+        // macOS: a copy set aside before opening, or a read-only volume (a disk image).
+        let translocated = "/private/var/folders/ab/cd/T/AppTranslocation/1234-5678/d/rlx.app/Contents/MacOS/rlxapp";
+        assert!(temporary_exe(Path::new(translocated), "macos", never));
+        assert!(temporary(
+            "/Volumes/rlx/rlx.app/Contents/MacOS/rlxapp",
+            "macos",
+            true
+        ));
+        // An app on a writable external drive stays where it is.
+        assert!(!temporary(
+            "/Volumes/Work/Apps/rlx.app/Contents/MacOS/rlxapp",
+            "macos",
+            false
+        ));
+        assert!(!temporary_exe(
+            Path::new("/Applications/rlx.app/Contents/MacOS/rlxapp"),
+            "macos",
+            never
+        ));
+        assert!(!temporary_exe(
+            Path::new("/Users/me/Apps/AppTranslocationNotes/rlx.app/Contents/MacOS/rlxapp"),
+            "macos",
+            never
+        ));
+        // Linux: an AppImage's mount, never its own file or an installed binary.
+        assert!(temporary_exe(
+            Path::new("/tmp/.mount_rlxAbC/usr/bin/rlxapp"),
+            "linux",
+            never
+        ));
+        assert!(temporary_exe(
+            Path::new("/run/user/1000/.mount_rlxAbC/usr/bin/rlxapp"),
+            "linux",
+            never
+        ));
+        assert!(!temporary_exe(
+            Path::new("/home/me/Apps/rlx.AppImage"),
+            "linux",
+            never
+        ));
+        assert!(!temporary_exe(Path::new("/usr/bin/rlxapp"), "linux", never));
+        assert!(!temporary_exe(
+            Path::new("C:\\Users\\me\\AppData\\Local\\rlx\\rlxapp.exe"),
+            "windows",
+            never
+        ));
+    }
+
+    /// The real check, on the host: macOS's system volume is mounted read-only (sealed), a temp
+    /// dir's volume is not.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_read_only_volume_is_told_from_a_writable_one() {
+        assert!(read_only_volume(Path::new("/System/Library")));
+        assert!(!read_only_volume(&std::env::temp_dir()));
+        assert!(
+            !read_only_volume(Path::new("/no/such/place")),
+            "unknown: the command shows"
+        );
     }
 
     #[test]

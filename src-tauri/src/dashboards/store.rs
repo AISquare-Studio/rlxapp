@@ -624,6 +624,21 @@ struct Inner {
     /// The file went away after this process saw it ([`VANISHED`]): what it had is kept, not
     /// taken as empty, until a file is read or written again.
     kept: bool,
+    /// The file was last found unreadable ([`CHANGED_UNREADABLE`]). If it then goes away, that is
+    /// the app setting it aside and starting fresh: what this process had from before is stale.
+    found_unreadable: bool,
+}
+
+/// What opening the store does with a file this rlx can't read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OnUnreadable {
+    /// The app, holding the lock: set it aside, start fresh, and say so.
+    SetAside,
+    /// The app, while another process holds the lock: leave it (setting it aside unlocked could
+    /// rename a writer's fresh file) and say so ([`CHANGED_UNREADABLE`]).
+    Say,
+    /// The agents' tool server: leave it, say nothing (the notice is the app's).
+    Leave,
 }
 
 /// The store. One per process; in the app, the UI's commands and the watcher share it, and each
@@ -766,7 +781,16 @@ impl Dashboards {
         if lock.is_ok() {
             remove_temps(&dir);
         }
-        let (mut file, notice, read_only) = load(&path, now(), set_aside && !busy);
+        let on_unreadable = match (set_aside, busy) {
+            (false, _) => OnUnreadable::Leave,
+            (true, true) => OnUnreadable::Say,
+            (true, false) => OnUnreadable::SetAside,
+        };
+        let (mut file, notice, read_only) = load(&path, now(), on_unreadable);
+        // Left unreadable (only ever with an empty start, so a normal open reads the file once).
+        let found_unreadable = on_unreadable != OnUnreadable::SetAside
+            && file == StoreFile::default()
+            && matches!(read_file(&path), Err(CHANGED_UNREADABLE));
         let seen = signature(&path);
         drop(lock);
         tidy(&mut file);
@@ -784,6 +808,7 @@ impl Dashboards {
                 read_only,
                 seen,
                 kept: false,
+                found_unreadable,
             }),
         }
     }
@@ -852,10 +877,16 @@ impl Dashboards {
     fn reread(&self, inner: &mut Inner) -> Result<bool, &'static str> {
         let had_file = inner.seen.is_some() || inner.kept;
         inner.seen = signature(&self.path);
-        let Some(mut file) = read_file(&self.path)? else {
+        let read = read_file(&self.path);
+        if matches!(read, Err(CHANGED_UNREADABLE)) {
+            inner.found_unreadable = true;
+        }
+        let Some(mut file) = read? else {
             // Gone since this process saw it: never taken as an empty store. What it had stays
-            // (said once), and the next write saves it again.
-            if had_file && inner.file != StoreFile::default() {
+            // (said once), and the next write saves it again. Gone after it was found unreadable,
+            // it is the app's set-aside: the fresh store is taken in, never the stale copy.
+            let set_aside = std::mem::take(&mut inner.found_unreadable);
+            if had_file && !set_aside && inner.file != StoreFile::default() {
                 if inner.kept {
                     return Ok(false);
                 }
@@ -866,8 +897,14 @@ impl Dashboards {
             return self.take_in(inner, StoreFile::default());
         };
         inner.kept = false;
+        inner.found_unreadable = false;
+        // It reads again: the notice that it couldn't goes.
+        let unsaid = inner.notice.as_deref() == Some(CHANGED_UNREADABLE) && {
+            inner.notice = None;
+            true
+        };
         tidy(&mut file);
-        self.take_in(inner, file)
+        Ok(self.take_in(inner, file)? || unsaid)
     }
 
     fn take_in(&self, inner: &mut Inner, mut file: StoreFile) -> Result<bool, &'static str> {
@@ -1092,14 +1129,15 @@ fn caps(before: &StoreFile, file: &StoreFile) -> Result<(), String> {
 
 /// Reads the file. One that isn't a store this rlx reads (bad JSON, the wrong shape, a newer
 /// version) is set aside (never written over) and the store starts empty, with a notice; if it
-/// can't be set aside, the store won't write at all. Without `set_aside` (the tool server, or
-/// another process holding the lock) it is left as it is: the store starts empty, and each read
-/// and write finds it again and refuses until it reads. One that can't be opened (permissions,
+/// can't be set aside, the store won't write at all. While another process holds the lock, the
+/// app leaves it as it is and says so ([`OnUnreadable::Say`]); the tool server leaves it and says
+/// nothing. Either way the store starts empty, and each read and write finds it again and refuses
+/// until it reads. One that can't be opened (permissions,
 /// another program holding it) is left exactly as it is: the store starts empty and won't write.
 fn load(
     path: &Path,
     now_ms: u64,
-    set_aside: bool,
+    on_unreadable: OnUnreadable,
 ) -> (StoreFile, Option<String>, Option<&'static str>) {
     let text = match std::fs::read(path) {
         Ok(bytes) => bytes,
@@ -1117,8 +1155,10 @@ fn load(
     if let Some(file) = parse(&text) {
         return (file, None, None);
     }
-    if !set_aside {
-        return (StoreFile::default(), None, None);
+    match on_unreadable {
+        OnUnreadable::SetAside => {}
+        OnUnreadable::Say => return (StoreFile::default(), Some(CHANGED_UNREADABLE.into()), None),
+        OnUnreadable::Leave => return (StoreFile::default(), None, None),
     }
     let mut aside = path.with_file_name(format!("{FILE_NAME}.bad-{now_ms}"));
     let mut n = 1;
