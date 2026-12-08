@@ -34,26 +34,26 @@ fi
 echo "mac-window-shot: preflight $(osascript -l JavaScript "$JXA" preflight $$)"
 
 # PIDs of this exact binary (a plain compare on ps's executable path, as measure-budgets.sh does).
-app_pid() {
+find_app_pid() {
   ps -axo pid=,comm= | LC_ALL=C awk -v bin="$bin" '{ pid = $1; sub(/^ *[0-9]+ /, ""); if ($0 == bin) print pid }' | head -1
 }
 
 probe=$(mktemp -t rlx-shot-probe)
-pid=""
+app_pid=""
 cleanup() {
   # The app only while its pid still runs it: once it has exited, the pid may be another's.
-  is_app "$pid" "$bin" && kill "$pid" 2>/dev/null || true
+  is_app "$app_pid" "$bin" && kill "$app_pid" 2>/dev/null || true
   rm -f "$probe"
 }
 trap cleanup EXIT
 
 open -n -F --env "RLXAPP_STARTUP_PROBE=$probe" "$app"
 for _ in $(seq 1 80); do
-  pid=$(app_pid)
-  [[ -n "$pid" ]] && break
+  app_pid=$(find_app_pid)
+  [[ -n "$app_pid" ]] && break
   sleep 0.25
 done
-[[ -n "$pid" ]] || { echo "mac-window-shot: rlx didn't start" >&2; exit 1; }
+[[ -n "$app_pid" ]] || { echo "mac-window-shot: rlx didn't start" >&2; exit 1; }
 for _ in $(seq 1 120); do
   grep -q '^first_paint ' "$probe" 2>/dev/null && break
   sleep 0.25
@@ -62,11 +62,11 @@ grep -q '^first_paint ' "$probe" || { echo "mac-window-shot: no first paint with
 sleep 2 # the first screen settles
 
 # The largest on-screen window at the normal layer: the main window.
-id=$(osascript -l JavaScript "$JXA" windows "$pid" | node -e '
+id=$(osascript -l JavaScript "$JXA" windows "$app_pid" | node -e '
   const ws = JSON.parse(require("fs").readFileSync(0, "utf8")).filter((w) => w.onScreen && w.layer === 0);
   ws.sort((a, b) => b.width * b.height - a.width * a.height);
   console.log(ws.length ? ws[0].id : "");')
-[[ -n "$id" ]] || { echo "mac-window-shot: no on-screen window for pid $pid" >&2; exit 1; }
+[[ -n "$id" ]] || { echo "mac-window-shot: no on-screen window for pid $app_pid" >&2; exit 1; }
 
 mkdir -p "$(dirname "$out")"
 if ! screencapture -l "$id" -o -x "$out" || [[ ! -s "$out" ]]; then

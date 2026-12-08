@@ -110,4 +110,10 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: with_timeou
       expect(seconds).toBeLessThan(2);
     });
   }
+
+  it("lets the caller go on under set -e when the command ends at once (already reaped), as the script runs", () => {
+    // Five times over: a command this quick is often reaped before with_timeout looks at it.
+    const { status, stdout } = time("set -euo pipefail; for _ in 1 2 3 4 5; do with_timeout 3 true; done; echo ok");
+    expect([status, stdout.trim()]).toEqual([0, "ok"]);
+  });
 });

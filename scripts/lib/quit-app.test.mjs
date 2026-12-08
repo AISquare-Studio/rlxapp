@@ -117,7 +117,7 @@ describe.skipIf(process.platform !== "darwin")("quit-app.sh: the app by its pid,
     // The app left its pid before the check: here it becomes /bin/sleep in the same pid, as
     // another process given that pid would be.
     const bin = app("/bin/bash");
-    const { pid, running } = await start([bin, "-c", "sleep 0.5; exec /bin/sleep 600"], bin);
+    const { pid, running } = await start([bin, "-c", "sleep 2; exec /bin/sleep 600"], bin);
     await until("the pid to run /bin/sleep", () => runs(pid) === "/bin/sleep");
     expect(await end(pid, bin, 5)).toBe(2);
     expect(await running()).toBe(true);
