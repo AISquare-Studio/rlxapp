@@ -161,7 +161,7 @@ pub const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "widget_update",
-        description: "Change a widget: a built-in by config (a partial config: the keys you give are merged onto its current config), a declarative widget by its whole new spec. A pushed widget keeps its data while its source stays pushed.",
+        description: "Change a widget: a built-in by config (a partial config: the keys you give are merged onto its current config), a declarative widget by its whole new spec. The merge is one level deep: each key you give replaces that key's whole value, arrays and objects included. A key can't be removed (null isn't a valid value); to put one back to its default, give the default (catalog_search lists each entry's schema with its defaults). A pushed widget keeps its data while its source stays pushed.",
         schema: || {
             object(
                 json!({
@@ -236,7 +236,7 @@ pub const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "widget_push_data",
-        description: "Send the data a pushed widget shows (a widget whose spec source is {\"kind\": \"pushed\"} and that you made). It replaces the last push; the spec's layout maps its fields. At most 64 KB as JSON, and one push per widget every 5 seconds.",
+        description: "Send the data a pushed widget shows (a widget whose spec source is {\"kind\": \"pushed\"} and that you made). It replaces the last push; the spec's layout maps its fields. At most 64 KB as JSON, nested at most 32 levels (arrays and objects inside each other), and one push per widget every 5 seconds.",
         schema: || {
             object(
                 json!({
@@ -646,7 +646,7 @@ impl Tools {
 
     fn dashboards_list(&self, args: &Map<String, Value>) -> Answer {
         input::<Empty>(args)?;
-        self.store.reload();
+        self.store.read_fresh().map_err(Refusal::store)?;
         let view = self.store.view();
         let dashboards: Vec<Value> = view
             .dashboards
@@ -665,7 +665,7 @@ impl Tools {
 
     fn dashboard_get(&self, args: &Map<String, Value>) -> Answer {
         let id = input::<ById>(args)?.id;
-        self.store.reload();
+        self.store.read_fresh().map_err(Refusal::store)?;
         let view = self.store.view();
         let dashboard = view
             .dashboards

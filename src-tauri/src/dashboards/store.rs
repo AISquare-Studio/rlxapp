@@ -49,6 +49,9 @@ pub const MAX_NAME: usize = 60;
 pub const MAX_LABEL: usize = 64;
 /// The data an agent pushes to a widget, as `JSON.stringify` writes it.
 pub const MAX_DATA_BYTES: usize = 64 * 1024;
+/// How deep pushed data may nest (an array or object in another counts one more). The file
+/// holds it four levels down, and serde_json reads at most 128 levels: this keeps far clear.
+pub const MAX_DATA_DEPTH: usize = 32;
 
 /// The ops an agent may send. Everything else is the person's, in the app.
 pub const AGENT_OPS: [&str; 11] = [
@@ -83,6 +86,10 @@ pub const CHANGED_UNREADABLE: &str = "Your dashboards file was changed in a way 
 pub const NOT_PUSHED: &str = "Only a widget whose source is pushed takes pushed data.";
 pub const NOT_CREATOR: &str = "Only the agent that made this widget can push its data.";
 pub const DATA_TOO_LARGE: &str = "That data is over 64 KB, so it wasn't saved.";
+pub const DATA_TOO_DEEP: &str = "That data nests deeper than 32 levels (arrays and objects inside each other), so it wasn't saved.";
+/// The last check before a write: what would be written must read back.
+pub const WOULD_NOT_READ_BACK: &str =
+    "That change would leave a dashboards file rlx can't read back, so it wasn't made.";
 
 // ---- the file's shape ------------------------------------------------------------------------
 
@@ -700,6 +707,28 @@ fn read_file(path: &Path) -> Result<Option<StoreFile>, &'static str> {
     }
 }
 
+/// How deep `value` nests: 0 for a number, string, bool or null; one more for each array or
+/// object around it.
+pub fn depth(value: &Value) -> usize {
+    match value {
+        Value::Array(items) => 1 + items.iter().map(depth).max().unwrap_or(0),
+        Value::Object(map) => 1 + map.values().map(depth).max().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// The file as a write writes it. Whatever an op let through, it is refused when it wouldn't
+/// read back (serde_json reads at most 128 levels deep, for one): the next process to open it
+/// would set it aside, and the person would see nothing.
+pub(super) fn encode(file: &StoreFile) -> Result<Vec<u8>, String> {
+    let bytes = serde_json::to_vec_pretty(file)
+        .map_err(|e| format!("rlx couldn't save your dashboards: {e}"))?;
+    if parse(&bytes).is_none() {
+        return Err(WOULD_NOT_READ_BACK.into());
+    }
+    Ok(bytes)
+}
+
 fn parse(bytes: &[u8]) -> Option<StoreFile> {
     serde_json::from_slice::<StoreFile>(bytes)
         .ok()
@@ -707,17 +736,32 @@ fn parse(bytes: &[u8]) -> Option<StoreFile> {
 }
 
 impl Dashboards {
-    /// Opens (or starts) the store in `dir`. `now` gives milliseconds since the epoch;
-    /// `on_change` hears every change, whoever made it, after it is written.
+    /// Opens (or starts) the store in `dir`, as the app: a file this rlx can't read is set
+    /// aside, with a notice. `now` gives milliseconds since the epoch; `on_change` hears every
+    /// change, whoever made it, after it is written.
     pub fn open(dir: PathBuf, now: Clock, on_change: Option<OnChange>) -> Self {
+        Self::open_as(dir, now, on_change, true)
+    }
+
+    /// Opens the store as the agents' tool server: a file this rlx can't read is never set
+    /// aside or written over (setting it aside, and saying so, is the app's), so every read and
+    /// write is refused until it reads again.
+    pub fn open_for_tools(dir: PathBuf, now: Clock) -> Self {
+        Self::open_as(dir, now, None, false)
+    }
+
+    fn open_as(dir: PathBuf, now: Clock, on_change: Option<OnChange>, set_aside: bool) -> Self {
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join(FILE_NAME);
-        // Under the lock, no other process is writing: a temp file now is a crashed write's.
-        let lock = lock_beside(&path, true, LOCK_WAIT).ok();
-        if lock.is_some() {
+        // Tried once, never waited for: the app's window waits on this. Under the lock no other
+        // process is writing, so a temp file is a crashed write's; while another holds it, the
+        // temp files and an unreadable file are left for the next open.
+        let lock = lock_beside(&path, true, Duration::ZERO);
+        let busy = matches!(&lock, Err(why) if why == BUSY);
+        if lock.is_ok() {
             remove_temps(&dir);
         }
-        let (mut file, notice, read_only) = load(&path, now());
+        let (mut file, notice, read_only) = load(&path, now(), set_aside && !busy);
         let seen = signature(&path);
         drop(lock);
         tidy(&mut file);
@@ -770,22 +814,30 @@ impl Dashboards {
     }
 
     /// Reads the file again under the shared lock and announces a change. True when there was
-    /// one. The agents' tools read so before they answer.
+    /// one.
     pub fn reload(&self) -> bool {
+        self.read_fresh().unwrap_or(false)
+    }
+
+    /// [`Self::reload`], saying why when the file can't be read now (the lock held too long, or
+    /// a file this rlx can't read). The agents' tools read so before they answer, and refuse
+    /// rather than answer from an old or empty copy.
+    pub fn read_fresh(&self) -> Result<bool, String> {
         let view = {
             let mut inner = self.lock();
-            let Ok(_lock) = lock_beside(&self.path, false, self.lock_wait) else {
-                return false;
-            };
-            match self.reread(&mut inner) {
-                Ok(true) => view_of(&inner),
-                _ => return false,
+            if let Some(why) = inner.read_only {
+                return Err(why.into());
             }
+            let _lock = lock_beside(&self.path, false, self.lock_wait)?;
+            if !self.reread(&mut inner)? {
+                return Ok(false);
+            }
+            view_of(&inner)
         };
         if let Some(on_change) = &self.on_change {
             on_change(&view);
         }
-        true
+        Ok(true)
     }
 
     /// Takes in the file as it is on disk (under the lock). True when it differs from what this
@@ -897,8 +949,7 @@ impl Dashboards {
         }
         caps(&inner.file, &file)?;
         file.rev = inner.file.rev + 1;
-        let bytes = serde_json::to_vec_pretty(&file)
-            .map_err(|e| format!("rlx couldn't save your dashboards: {e}"))?;
+        let bytes = encode(&file)?;
         // Over 2 MB only refuses a change that makes the file larger: one already over (edited
         // by hand) can still shrink.
         if bytes.len() > MAX_FILE_BYTES
@@ -1016,9 +1067,15 @@ fn caps(before: &StoreFile, file: &StoreFile) -> Result<(), String> {
 
 /// Reads the file. One that isn't a store this rlx reads (bad JSON, the wrong shape, a newer
 /// version) is set aside (never written over) and the store starts empty, with a notice; if it
-/// can't be set aside, the store won't write at all. One that can't be opened (permissions,
+/// can't be set aside, the store won't write at all. Without `set_aside` (the tool server, or
+/// another process holding the lock) it is left as it is: the store starts empty, and each read
+/// and write finds it again and refuses until it reads. One that can't be opened (permissions,
 /// another program holding it) is left exactly as it is: the store starts empty and won't write.
-fn load(path: &Path, now_ms: u64) -> (StoreFile, Option<String>, Option<&'static str>) {
+fn load(
+    path: &Path,
+    now_ms: u64,
+    set_aside: bool,
+) -> (StoreFile, Option<String>, Option<&'static str>) {
     let text = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -1034,6 +1091,9 @@ fn load(path: &Path, now_ms: u64) -> (StoreFile, Option<String>, Option<&'static
     };
     if let Some(file) = parse(&text) {
         return (file, None, None);
+    }
+    if !set_aside {
+        return (StoreFile::default(), None, None);
     }
     let mut aside = path.with_file_name(format!("{FILE_NAME}.bad-{now_ms}"));
     let mut n = 1;
@@ -1461,6 +1521,9 @@ fn run(file: &mut StoreFile, op: Op, actor: &Actor, now: &str) -> Result<Outcome
             }
             if spec::json_len(&data) > MAX_DATA_BYTES {
                 return Err(DATA_TOO_LARGE.into());
+            }
+            if depth(&data) > MAX_DATA_DEPTH {
+                return Err(DATA_TOO_DEEP.into());
             }
             *state = Some(serde_json::json!({ "data": data, "pushedAt": now }));
             Ok(Outcome::Write(None))

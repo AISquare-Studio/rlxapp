@@ -30,10 +30,10 @@ function dashboard(id: string, name: string, widgets: string[]): Dashboard {
   return { id, name, created_at: at, updated_at: at, placements: widgets.map((widget_id, order) => ({ widget_id, order, size: "s" })) };
 }
 
-async function launch(seed: { widgets?: StoredWidget[]; dashboards?: Dashboard[]; pending?: DashboardsView["pending"] } = {}) {
+async function launch(seed: { widgets?: StoredWidget[]; dashboards?: Dashboard[]; pending?: DashboardsView["pending"] } = {}, platform = browserPlatform) {
   const dashboards = new MemoryDashboards({ seed: { migrated: true, widgets: [], dashboards: [dashboard("d_main", "Main", [])], ...seed } });
   const services = fakeServices({ settings, stepMs: 20, seed: false, dashboards });
-  render(<App platform={browserPlatform} {...services} />);
+  render(<App platform={platform} {...services} />);
   return { dashboards, services, view: () => dashboards.view() };
 }
 
@@ -408,13 +408,24 @@ describe("Settings › Agents", () => {
     fireEvent.click(within(screen.getByRole("navigation", { name: "Navigation" })).getByRole("button", { name: "Settings" }));
     const section = await screen.findByRole("region", { name: "Agents" });
     const command = await within(section).findByTestId("mcp-command");
-    expect(command.textContent).toBe('claude mcp add --scope user rlx-dashboards -- "/Applications/rlx.app/Contents/MacOS/rlxapp" mcp');
+    expect(command.textContent).toBe("claude mcp add --scope user rlx-dashboards -- '/Applications/rlx.app/Contents/MacOS/rlxapp' mcp");
     expect(within(section).getByRole("button", { name: "Copy the command" })).toBeTruthy();
     expect(section.textContent).toContain("a delete always waits for you to confirm");
     // Secondary: folded.
     const fold = within(section).getByText("More than one Claude account").closest("details");
     expect(fold?.open).toBe(false);
     expect(fold?.textContent).toContain("CLAUDE_CONFIG_DIR");
+  });
+
+  it("shows no command while the app runs from a place that goes away when it quits, and says to move it", async () => {
+    const translocated = "/private/var/folders/ab/cd/T/AppTranslocation/1234/d/rlx.app/Contents/MacOS/rlxapp";
+    const appInfo = async () => ({ ...(await browserPlatform.appInfo()), os: "macos", exe: translocated });
+    await launch({}, { ...browserPlatform, appInfo });
+    await openDashboard("Main");
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Navigation" })).getByRole("button", { name: "Settings" }));
+    const section = await screen.findByRole("region", { name: "Agents" });
+    expect((await within(section).findByTestId("mcp-temporary")).textContent).toMatch(/^rlx is running from a place that goes away when it quits/);
+    expect(within(section).queryByTestId("mcp-command")).toBeNull();
   });
 });
 

@@ -19,7 +19,7 @@ mod tests;
 pub use store::{Actor, Applied, Dashboards, Op, View};
 
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::{Emitter, Manager, Runtime};
 
@@ -46,21 +46,29 @@ pub fn dir_override() -> Option<PathBuf> {
     None
 }
 
-/// The app's data dir without Tauri, as Tauri's `app_data_dir` makes it: the OS data dir
-/// (`~/Library/Application Support`, `$XDG_DATA_HOME` or `~/.local/share`, `%APPDATA%`) and the
-/// bundle id; in the app's container when the app is sandboxed. A test holds it equal to
-/// Tauri's.
+/// The running build's bundle identifier: its compiled config's ([`crate::context`]), which is
+/// what Tauri's `app_data_dir` joins. Read once (making the context is cheap but not free).
+pub fn identifier() -> &'static str {
+    static IDENTIFIER: OnceLock<String> = OnceLock::new();
+    IDENTIFIER.get_or_init(|| crate::context::<tauri::Wry>().config().identifier.clone())
+}
+
+/// The app's data dir without Tauri's runtime, as Tauri's `app_data_dir` makes it: the OS data
+/// dir (`~/Library/Application Support`, `$XDG_DATA_HOME` or `~/.local/share`, `%APPDATA%`) and
+/// the build's [`identifier`]; in the app's container when the app is sandboxed. A test holds it
+/// equal to Tauri's for the app's own context.
 pub fn data_dir() -> Option<PathBuf> {
+    let id = identifier();
     if SANDBOXED && cfg!(target_os = "macos") {
         let home = std::env::var_os("HOME").map(PathBuf::from)?;
         return Some(
             home.join("Library/Containers")
-                .join(crate::BUNDLE_ID)
+                .join(id)
                 .join("Data/Library/Application Support")
-                .join(crate::BUNDLE_ID),
+                .join(id),
         );
     }
-    dirs::data_dir().map(|dir| dir.join(crate::BUNDLE_ID))
+    dirs::data_dir().map(|dir| dir.join(id))
 }
 
 /// Where the store lives: the app's own data dir (in the sandbox when the app runs sandboxed).

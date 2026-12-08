@@ -20,8 +20,17 @@ use tauri::{AppHandle, Manager, Runtime, WindowEvent};
 /// the crate and repository keep the name `rlxapp`.
 pub const PRODUCT_NAME: &str = "rlx";
 
-/// The bundle identifier. Fixed before the first release: it keys app data and Keychain items.
+/// The bundle identifier in tauri.conf.json. Fixed before the first release: it keys app data and
+/// Keychain items. A build made with another config (a check build's overlay, `--config`) has its
+/// own: the running build's is its compiled [`context`]'s ([`dashboards::identifier`]).
 pub const BUNDLE_ID: &str = "studio.aisquare.rlx";
+
+/// The app's compiled Tauri context: its config as the build merged it (tauri.conf.json, the
+/// platform's file, any `--config`). The one place it is made, so the app and its agents' tool
+/// server (`<exe> mcp`, which reads only its identifier) always agree on where the app's data is.
+pub fn context<R: Runtime>() -> tauri::Context<R> {
+    tauri::generate_context!()
+}
 
 /// Static facts about the running build, shown in the About box.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -47,11 +56,25 @@ impl AppInfo {
             os: std::env::consts::OS,
             arch: std::env::consts::ARCH,
             measuring: std::env::var_os(probe::ENV_VAR).is_some(),
-            exe: std::env::current_exe()
-                .ok()
-                .map(|path| path.display().to_string()),
+            exe: lasting_exe(
+                std::env::current_exe().ok(),
+                std::env::var_os("APPIMAGE").filter(|_| cfg!(target_os = "linux")),
+            ),
         }
     }
+}
+
+/// The executable's path as it stays after the app quits: an AppImage's own file (`$APPIMAGE`,
+/// which the AppImage runtime sets) rather than the mount it runs from, which goes when it quits.
+fn lasting_exe(
+    current: Option<std::path::PathBuf>,
+    appimage: Option<std::ffi::OsString>,
+) -> Option<String> {
+    appimage
+        .filter(|image| !image.is_empty())
+        .map(std::path::PathBuf::from)
+        .or(current)
+        .map(|path| path.display().to_string())
 }
 
 #[tauri::command]
@@ -157,7 +180,7 @@ pub fn run() {
     let builder = builder.on_page_load(terminal::drive::page_loaded);
 
     let app = builder
-        .build(tauri::generate_context!())
+        .build(context())
         .expect("error while building tauri application");
 
     app.run(|_app, _event| {
@@ -193,6 +216,26 @@ mod tests {
         let mut keys: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
         keys.sort();
         assert_eq!(keys, ["arch", "exe", "measuring", "name", "os", "version"]);
+    }
+
+    #[test]
+    fn an_appimage_registers_its_own_file_not_the_mount_it_runs_from() {
+        let mount = Some(std::path::PathBuf::from(
+            "/tmp/.mount_rlxAbC/usr/bin/rlxapp",
+        ));
+        assert_eq!(
+            lasting_exe(mount.clone(), Some("/home/me/Apps/rlx.AppImage".into())),
+            Some("/home/me/Apps/rlx.AppImage".into())
+        );
+        assert_eq!(
+            lasting_exe(mount.clone(), Some("".into())),
+            Some("/tmp/.mount_rlxAbC/usr/bin/rlxapp".into())
+        );
+        assert_eq!(
+            lasting_exe(mount, None),
+            Some("/tmp/.mount_rlxAbC/usr/bin/rlxapp".into())
+        );
+        assert_eq!(lasting_exe(None, None), None);
     }
 
     #[test]

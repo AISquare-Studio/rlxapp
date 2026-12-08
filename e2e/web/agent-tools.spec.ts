@@ -80,7 +80,7 @@ for (const theme of ["dark", "light"] as const) {
       await page.getByRole("navigation", { name: "Navigation" }).getByRole("button", { name: "Settings" }).click();
       const agents = page.getByRole("region", { name: "Agents" });
       await agents.scrollIntoViewIfNeeded();
-      await expect(agents.getByTestId("mcp-command")).toHaveText(/^claude mcp add --scope user rlx-dashboards -- ".+" mcp$/);
+      await expect(agents.getByTestId("mcp-command")).toHaveText(/^claude mcp add --scope user rlx-dashboards -- '.+' mcp$/);
       await expect(agents.getByRole("button", { name: "Copy the command" })).toBeVisible();
       await noOverflow(page, width, "Settings › Agents");
       await shot("87-settings-agents");

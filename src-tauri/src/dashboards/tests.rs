@@ -2060,6 +2060,90 @@ fn the_agent_that_made_a_pushed_widget_pushes_its_data_and_the_file_keeps_it_wit
     assert!(store.view().problems.is_empty(), "a pushed spec is valid");
 }
 
+/// `[[…[0]…]]`: `levels` arrays deep.
+fn nested(levels: usize) -> Value {
+    (0..levels).fold(json!(0), |inside, _| Value::Array(vec![inside]))
+}
+
+#[test]
+fn pushed_data_nests_at_most_32_levels_so_the_file_always_reads_back() {
+    let dir = TempDir::new("push-depth");
+    let store = open(&dir);
+    let main = create(&store, "Main");
+    let id = add_pushed(&store, &agent());
+    assert_eq!(depth(&nested(MAX_DATA_DEPTH)), MAX_DATA_DEPTH);
+    assert_eq!(depth(&json!({ "a": [1, { "b": [] }] })), 4);
+    push(&store, &id, nested(MAX_DATA_DEPTH), &agent()).expect("32 levels fit");
+    let bytes = read(&dir.file());
+    // 124 levels: a request the tool server reads (serde_json's 128, less the envelope), which
+    // four levels down in the file would make it unreadable.
+    for levels in [MAX_DATA_DEPTH + 1, 124] {
+        assert_eq!(
+            push(&store, &id, nested(levels), &agent()).expect_err("too deep"),
+            DATA_TOO_DEEP
+        );
+    }
+    assert_eq!(read(&dir.file()), bytes, "a refused push writes nothing");
+    // The file reads back, in this process and the next: nothing is set aside.
+    drop(store);
+    let again = open(&dir);
+    assert_eq!(again.view().notice, None);
+    assert_eq!(again.view().dashboards[0].id, main);
+    assert_eq!(dir.names(), [FILE_NAME]);
+    // The browser preview's store has the same limit and words.
+    let types = include_str!("../../../src/core/dashboards/types.ts");
+    assert!(types.contains(&format!("dataDepth: {MAX_DATA_DEPTH},")));
+    let fake = include_str!("../../../src/core/fake/dashboards.ts");
+    assert!(fake.contains(&format!("refuse(\"{DATA_TOO_DEEP}\")")));
+}
+
+#[test]
+fn no_write_leaves_a_file_the_store_cant_read_back() {
+    let mut file = StoreFile::default();
+    encode(&file).expect("an empty store");
+    // A state nested past what serde_json reads (an op that let one through): refused.
+    file.widgets.push(Widget {
+        id: "w_deep0000000".into(),
+        body: Body::Declarative {
+            spec: pushed_spec(),
+            state: Some(json!({ "data": nested(130), "pushedAt": "2026-12-08T10:00:00.000Z" })),
+        },
+        created_at: "2026-12-08T10:00:00.000Z".into(),
+        created_by: agent(),
+    });
+    assert_eq!(
+        encode(&file).expect_err("can't read back"),
+        WOULD_NOT_READ_BACK
+    );
+}
+
+#[test]
+fn the_tool_server_never_sets_an_unreadable_file_aside_and_refuses_until_it_reads() {
+    let dir = TempDir::new("tools-unreadable");
+    std::fs::write(dir.file(), b"{ not a store").expect("a file this rlx can't read");
+    let tools = Dashboards::open_for_tools(dir.0.clone(), Box::new(|| NOW));
+    assert_eq!(read(&dir.file()), b"{ not a store", "left exactly as it is");
+    assert_eq!(dir.names(), [FILE_NAME], "nothing set aside");
+    assert_eq!(tools.view().notice, None, "the notice is the app's");
+    assert_eq!(tools.read_fresh().expect_err("a read"), CHANGED_UNREADABLE);
+    assert_eq!(
+        apply(
+            &tools,
+            json!({ "op": "create_dashboard", "name": "Ops" }),
+            &agent()
+        )
+        .expect_err("a write"),
+        CHANGED_UNREADABLE
+    );
+    assert_eq!(read(&dir.file()), b"{ not a store");
+    // The app sets it aside and says so; the tools then read the fresh store.
+    let app = open(&dir);
+    assert!(app.view().notice.is_some());
+    create(&app, "Main");
+    assert_eq!(tools.read_fresh(), Ok(true));
+    assert_eq!(tools.view().dashboards.len(), 1);
+}
+
 #[test]
 fn only_the_creator_pushes_only_to_a_pushed_widget_and_at_most_64_kb() {
     let dir = TempDir::new("push-rules");
@@ -2304,9 +2388,9 @@ fn a_write_waits_for_another_processs_lock_and_says_so_calmly_when_it_is_held_to
 }
 
 #[test]
-fn opening_leaves_a_temp_file_alone_while_another_process_holds_the_lock() {
+fn opening_never_waits_for_another_processs_lock_and_leaves_what_it_guards_alone() {
     let dir = TempDir::new("open-lock");
-    drop(open(&dir));
+    create(&open(&dir), "Main");
     let lock = std::fs::File::options()
         .read(true)
         .write(true)
@@ -2315,8 +2399,21 @@ fn opening_leaves_a_temp_file_alone_while_another_process_holds_the_lock() {
     lock.lock().expect("another process is writing");
     let temp = dir.0.join(format!("{FILE_NAME}.tmp-999-0"));
     std::fs::write(&temp, b"{ half").expect("its temp file");
+    // The app's window waits on open: it tries the lock once and goes on.
+    let started = std::time::Instant::now();
     drop(open(&dir));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(1),
+        "open waited {:?}",
+        started.elapsed()
+    );
     assert!(temp.exists(), "not a crashed write's: left alone");
+    // Nor is a file it can't read set aside while another process holds the lock.
+    let good = read(&dir.file());
+    std::fs::write(dir.file(), b"{ mid-edit").expect("unreadable for now");
+    drop(open(&dir));
+    assert_eq!(read(&dir.file()), b"{ mid-edit", "left for the next open");
+    std::fs::write(dir.file(), &good).expect("restored");
     lock.unlock().expect("done");
     drop(open(&dir));
     assert!(!temp.exists(), "now it is, and it goes");
@@ -2387,16 +2484,17 @@ fn the_watcher_looks_only_while_shown_and_an_agents_write_reaches_the_app_within
 // ---- the store's dir -------------------------------------------------------------------------
 
 // Not on Windows: see Cargo.toml's dev-dependencies (a mock app can't start in a Windows test
-// binary). The rule there is the same `dirs::data_dir()` joined with the bundle id.
+// binary). The rule there is the same `dirs::data_dir()` joined with the identifier.
 #[cfg(not(windows))]
 #[test]
 fn the_tool_server_resolves_the_app_data_dir_exactly_as_tauri_does_for_the_app() {
     use tauri::Manager;
-    let mut context = tauri::test::mock_context(tauri::test::noop_assets());
-    context.config_mut().identifier = crate::BUNDLE_ID.into();
+    // The app's own compiled context (its identifier as this build has it, whatever config made
+    // it), on Tauri's mock runtime.
     let app = tauri::test::mock_builder()
-        .build(context)
+        .build(crate::context())
         .expect("a mock app");
+    assert_eq!(super::identifier(), app.config().identifier);
     assert_eq!(
         app.path().app_data_dir().expect("tauri's"),
         super::data_dir().expect("the server's")
@@ -2416,14 +2514,4 @@ fn sandboxed_says_what_the_macos_bundle_config_says() {
         entitled,
         "an entitlements file (the App Sandbox) moves the app's data into its container: set SANDBOXED"
     );
-}
-
-#[test]
-fn the_server_takes_the_test_dir_under_the_same_rule_as_the_app() {
-    // Both read dir_override(): a debug or terminal-drive build honours RLXAPP_DASHBOARDS_DIR.
-    assert_eq!(
-        cfg!(any(debug_assertions, feature = "terminal-drive")),
-        cfg!(debug_assertions) || cfg!(feature = "terminal-drive")
-    );
-    assert_eq!(super::DIR_VAR, "RLXAPP_DASHBOARDS_DIR");
 }

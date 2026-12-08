@@ -132,7 +132,8 @@ pub fn main() -> i32 {
         eprintln!("rlx mcp: no app data dir on this system");
         return 1;
     };
-    let store = Dashboards::open(dir, Box::new(store::unix_ms), None);
+    // Never sets an unreadable file aside: that, and saying so, is the app's.
+    let store = Dashboards::open_for_tools(dir, Box::new(store::unix_ms));
     let server = Server::new(Tools::new(store, identity::Identity::from_env()));
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()

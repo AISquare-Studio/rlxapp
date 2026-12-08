@@ -719,6 +719,77 @@ fn only_the_agent_that_made_a_pushed_widget_can_push_to_it() {
     );
 }
 
+/// `[[…[0]…]]`: `levels` arrays deep.
+fn nested(levels: usize) -> Value {
+    (0..levels).fold(json!(0), |inside, _| Value::Array(vec![inside]))
+}
+
+#[cfg(unix)]
+#[test]
+fn a_push_nested_too_deep_is_refused_and_the_store_always_reads_back() {
+    let dir = TempDir::new("deep");
+    fake_rlx(&dir, false);
+    let mut client = Client::start(&dir, Some(ROW));
+    client.ok("dashboard_create", json!({ "name": "Ops" }));
+    let widget = client.ok("widget_create", json!({ "spec": pushed_spec("Deep") }))["id"].clone();
+    // 120 levels: a request the server reads, which four levels down in the file would make it
+    // unreadable for the next process to open it.
+    let (code, text) = client.refused(
+        "widget_push_data",
+        json!({ "widget_id": widget, "data": nested(120) }),
+    );
+    assert_eq!(code, "refused");
+    assert!(
+        text.starts_with("That data nests deeper than 32 levels"),
+        "{text}"
+    );
+    client.ok(
+        "widget_push_data",
+        json!({ "widget_id": widget, "data": nested(32) }),
+    );
+    drop(client);
+    // The file reads back, and a fresh server (or the app) sees everything: nothing set aside.
+    assert_eq!(dir.file().dashboards.len(), 1);
+    let mut fresh = Client::start(&dir, None);
+    assert_eq!(
+        fresh.ok("dashboards_list", json!({}))["dashboards"][0]["name"],
+        "Ops"
+    );
+    let names: Vec<String> = std::fs::read_dir(dir.store())
+        .expect("store dir")
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.contains(".bad-"))
+        .collect();
+    assert!(names.is_empty(), "nothing set aside: {names:?}");
+}
+
+#[test]
+fn the_server_never_sets_an_unreadable_file_aside_it_refuses_until_the_app_does() {
+    let dir = TempDir::new("unreadable");
+    std::fs::create_dir_all(dir.store()).expect("store dir");
+    let file = dir.store().join("dashboards.json");
+    std::fs::write(&file, b"{ a newer rlx's file").expect("a file this rlx can't read");
+    let mut client = Client::start(&dir, None);
+    let (code, text) = client.refused("dashboards_list", json!({}));
+    assert_eq!(code, "refused");
+    assert!(
+        text.starts_with("Your dashboards file was changed in a way this rlx can't read"),
+        "{text}"
+    );
+    assert_eq!(
+        std::fs::read(&file).expect("still there"),
+        b"{ a newer rlx's file",
+        "left exactly as it is"
+    );
+    let aside = std::fs::read_dir(dir.store())
+        .expect("store dir")
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().contains(".bad-"))
+        .count();
+    assert_eq!(aside, 0, "setting it aside is the app's");
+}
+
 #[cfg(unix)]
 #[test]
 fn sixty_writes_a_minute_then_slow_down_and_nothing_is_written() {

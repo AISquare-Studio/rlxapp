@@ -11,6 +11,7 @@ import { catalogEntry, checkConfig, checkState, errorLine } from "../dashboards/
 import {
   AGENT_OPS,
   LIMITS,
+  depth,
   STORE_VERSION,
   type Actor,
   type ApplyResult,
@@ -270,6 +271,7 @@ export class MemoryDashboards implements DashboardBackend {
         else {
           if (w.created_by !== actor) refuse("Only the agent that made this widget can push its data.");
           if (bytes(op.data ?? null) > LIMITS.dataBytes) refuse("That data is over 64 KB, so it wasn't saved.");
+          if (depth(op.data ?? null) > LIMITS.dataDepth) refuse("That data nests deeper than 32 levels (arrays and objects inside each other), so it wasn't saved.");
           w.state = { data: structuredClone(op.data ?? null), pushedAt: now };
         }
         return undefined;

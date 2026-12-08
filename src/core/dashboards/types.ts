@@ -175,7 +175,16 @@ export const LIMITS = {
   label: 64,
   /** The data an agent pushes to a widget, serialized. */
   dataBytes: 64 * 1024,
+  /** How deep that data may nest: one level for each array or object around a value. */
+  dataDepth: 32,
 } as const;
+
+/** How deep `value` nests: 0 for a number, string, bool or null; one more for each array or object around it (store.rs `depth`). */
+export function depth(value: unknown): number {
+  if (Array.isArray(value)) return 1 + Math.max(0, ...value.map(depth));
+  if (value !== null && typeof value === "object") return 1 + Math.max(0, ...Object.values(value).map(depth));
+  return 0;
+}
 
 /** A widget made by an agent this long ago or less, that no dashboard places, is "Newly created". */
 export const NEWLY_CREATED_MS = 24 * 60 * 60 * 1000;

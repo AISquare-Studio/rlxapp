@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { OPEN_PRS_SPEC } from "../widgetExamples.ts";
 import { MemoryDashboards } from "./dashboards.ts";
 import { newlyCreated, unplaced } from "../dashboards/select.ts";
-import { AGENT_OPS, LIMITS, type DashboardOp, type DashboardsView } from "../dashboards/types.ts";
+import { AGENT_OPS, LIMITS, depth, type DashboardOp, type DashboardsView } from "../dashboards/types.ts";
 
 /**
  * The preview's and the tests' store, held to the same rules as the app's Rust store
@@ -239,6 +239,12 @@ describe("pushed data", () => {
     // 64 KiB exactly fits; one byte more doesn't (JSON.stringify's length: the quotes count).
     push("x".repeat(LIMITS.dataBytes - 2));
     expect(() => push("x".repeat(LIMITS.dataBytes - 1))).toThrow("That data is over 64 KB, so it wasn't saved.");
+    // At most 32 levels deep, as the Rust store: its file must always read back.
+    const nested = (levels: number): unknown => Array.from({ length: levels }).reduce<unknown>((inside) => [inside], 0);
+    expect(depth(nested(LIMITS.dataDepth))).toBe(32);
+    expect(depth({ a: [1, { b: [] }] })).toBe(4);
+    push(nested(LIMITS.dataDepth));
+    expect(() => push(nested(LIMITS.dataDepth + 1))).toThrow("That data nests deeper than 32 levels (arrays and objects inside each other), so it wasn't saved.");
     push({ items: [1] });
     expect(view().widgets.find((w) => w.id === id)).toMatchObject({ state: { data: { items: [1] }, pushedAt: "2026-12-08T09:30:00.000Z" } });
     expect(AGENT_OPS).toContain("push_data");
