@@ -86,6 +86,13 @@ end_script() {
   exit 2
 }
 trap 'exit 2' USR1
+# A signal that ends a run (Ctrl-C, SIGTERM, a closed terminal) ends it after the command it
+# came in, as an exit with 128 + its number. The script's EXIT trap, its cleanup, then runs as on
+# any exit. Untrapped, bash runs that cleanup from inside the signal's handler, where the lib's
+# own vetting (a grep of the app's binary) at times reads as failed and refuses the check app.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # The only ways a script launches, finds, drives or signals the app. Each vets the exact path it
 # is given (require_check_app), every time, so a path of rlx's is refused however a script came by

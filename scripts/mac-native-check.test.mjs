@@ -273,7 +273,7 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: the run, on
   it("cut short while the app runs (SIGTERM, as Ctrl-C), ends that app through the lib, and nothing else", async () => {
     // The app ends the script before its first paint, while the script waits for it.
     const result = run(UI, { NPM_BUILDS: "check", CUT_SHORT: "1" });
-    expect({ signal: result.signal, refused: result.stderr.includes("never rlx itself") }).toEqual({ signal: "SIGTERM", refused: false });
+    expect({ status: result.status, refused: result.stderr.includes("never rlx itself") }).toEqual({ status: 143, refused: false });
     const runs = appRuns();
     expect(runs.map((r) => r.id)).toEqual([CHECK_ID]);
     expect(marked("open-other")).toBe(false);

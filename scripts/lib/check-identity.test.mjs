@@ -115,6 +115,18 @@ describe.skipIf(process.platform !== "darwin")("check-identity.sh", () => {
     writeFileSync(join(support, "dashboards.json"), '{"version":2}');
     expect(listing()).not.toBe(before);
   });
+
+  it("ends a run on HUP, INT or TERM after the command it came in, as an exit (128 + its number), so the cleanup's vetting runs as on any exit", () => {
+    const check = fakeBinary(work, "check-rlxapp", `the config: ${CHECK_ID}`);
+    for (const [signal, status] of [
+      ["HUP", 129],
+      ["INT", 130],
+      ["TERM", 143],
+    ]) {
+      const result = run(`cleanup() { require_check_app cleanup "$CHECK"; echo vetted; }; trap cleanup EXIT; kill -${signal} $$; echo went on`, { CHECK: check });
+      expect({ status: result.status, signal: result.signal, stdout: result.stdout, stderr: result.stderr }).toEqual({ status, signal: null, stdout: "vetted\n", stderr: "" });
+    }
+  });
 });
 
 // Each mac-*.sh, handed rlx itself, refuses (exit 2) before it launches, builds or asks anything.
@@ -747,8 +759,9 @@ describe.skipIf(process.platform !== "darwin")("the test builds' scripts launch 
       });
       expect(result.stderr).not.toContain(REFUSED);
       expect(existsSync(join(marks, "app")) ? readFileSync(join(marks, "app"), "utf8") : "").toBe(`${work}/rlxapp-test-fake\n`);
-      // Ended by the fake app's SIGTERM, after its launch, and cleaned up after.
-      expect(result.signal).toBe("SIGTERM");
+      // Ended by the fake app's SIGTERM, after its launch (exit 143, as the lib ends a run on
+      // SIGTERM), and cleaned up after.
+      expect({ status: result.status, signal: result.signal }).toEqual({ status: 143, signal: null });
       expect(readdirSync(join(work, "tmp"))).toEqual([]);
     });
   }
