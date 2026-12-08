@@ -71,6 +71,20 @@ describe.skipIf(process.platform !== "darwin")("quit-app.sh: the app by its pid,
     return { pid: child.pid, ended, running };
   }
 
+  it("never takes another app's process for the app: the owner's rlx.app, running next to the check build", async () => {
+    // Both bundles' executables are named rlxapp; only the check build's path is the app's.
+    mkdirSync(join(work, "rlx.app", "Contents", "MacOS"), { recursive: true });
+    const owners = join(work, "rlx.app", "Contents", "MacOS", "rlxapp");
+    symlinkSync("/bin/sleep", owners);
+    const check = join(work, "rlx-check.app", "Contents", "MacOS", "rlxapp");
+    const { pid, running } = await start([owners, "600"], owners);
+    expect(await call("is_app", pid, check, 0)).toBe(1);
+    expect(await end(pid, check, 5)).toBe(2);
+    expect(await quit(pid, check, 5)).toBe(0);
+    expect(await running()).toBe(true);
+    expect(runs(pid)).toBe(owners);
+  });
+
   it("an app that exits on SIGTERM is sent nothing more", async () => {
     const bin = app("/bin/sleep");
     const { pid, ended } = await start([bin, "600"], bin);
