@@ -272,6 +272,13 @@ mod tests {
             resolve_engine_home(None, user, &no_vars()),
             Ok(elsewhere.canonicalize().unwrap())
         );
+        // A shell that names that folder, not the link, names the sandbox all the same: the
+        // exemption compares where each leads, not how it is spelled.
+        let named = no_vars().with(home::HOME_VAR, elsewhere.clone().into_os_string());
+        assert_eq!(
+            resolve_engine_home(None, user, &named),
+            Ok(elsewhere.canonicalize().unwrap())
+        );
     }
 
     #[test]

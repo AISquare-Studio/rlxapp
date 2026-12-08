@@ -88,14 +88,14 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: with_timeou
   });
 
   for (const [form, body] of [
-    ["directly", "with_timeout 1 sleep 5"],
-    ["inside $( )", "x=$(with_timeout 1 sleep 5)"],
-    ["with &", "with_timeout 1 sleep 5 & wait $!"],
+    ["directly", "with_timeout 2 sleep 6"],
+    ["inside $( )", "x=$(with_timeout 2 sleep 6)"],
+    ["with &", "with_timeout 2 sleep 6 & wait $!"],
   ]) {
-    it(`stops a stuck command at its limit, called ${form}`, () => {
+    it(`stops a stuck command at its 2 s limit, in 2 s, called ${form}`, () => {
       const { seconds } = time(body);
-      expect(seconds).toBeGreaterThanOrEqual(0.9);
-      expect(seconds).toBeLessThan(3);
+      expect(seconds).toBeGreaterThanOrEqual(1.9);
+      expect(seconds).toBeLessThan(3.5);
     });
   }
 
