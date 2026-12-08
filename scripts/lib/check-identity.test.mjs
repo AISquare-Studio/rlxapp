@@ -116,6 +116,14 @@ describe.skipIf(process.platform !== "darwin")("check-identity.sh", () => {
     expect(listing()).not.toBe(before);
   });
 
+  it("pause: a TERM ends the run at once, not after the sleep, and the sleep holds none of its output", () => {
+    const start = Date.now();
+    const result = run("trap 'echo cleaned' EXIT; (sleep 0.3; kill -TERM $$) </dev/null >/dev/null 2>&1 & pause 6; echo went on");
+    expect({ status: result.status, stdout: result.stdout }).toEqual({ status: 143, stdout: "cleaned\n" });
+    expect(Date.now() - start).toBeLessThan(3000);
+    expect(run("pause 0.1; echo slept").stdout).toBe("slept\n");
+  });
+
   it("ends a run on HUP, INT or TERM after the command it came in, as an exit (128 + its number), so the cleanup's vetting runs as on any exit", () => {
     const check = fakeBinary(work, "check-rlxapp", `the config: ${CHECK_ID}`);
     for (const [signal, status] of [
@@ -170,7 +178,7 @@ describe.skipIf(process.platform !== "darwin")("every scripts/mac-*.sh refuses r
   const cases = () => ({
     "mac-dashboard-idle.sh": [["--app", bare], ["--app", stock.exe]],
     "mac-fleet-idle.sh": [["--app", bare], ["--app", stock.exe]],
-    "mac-native-check.sh": [["--app", stock.app], ["--app", stock.app, "--dry-run"], ["--app", stock.app, "--install"]],
+    "mac-native-check.sh": [["--app", stock.app], ["--app", stock.app, "--dry-run"], ["--app", stock.app, "--skip", "menu"]],
     "mac-terminal-check.sh": [["--app", bare], ["--app", stock.exe], ["--app", bare, "--no-measure"]],
     "mac-window-shot.sh": [[stock.app, join(work, "shot.png")]],
   });

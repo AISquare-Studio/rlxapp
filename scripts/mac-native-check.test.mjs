@@ -49,7 +49,7 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: a running a
   const launched = () => existsSync(join(work, "launched"));
 
   it("refuses --install while rlx runs, before touching the install folder", () => {
-    for (const args of [["--install", "--no-build", "--dry-run"], ["--install", "--no-build"], ["--install"], ["--install", "--dry-run"]]) {
+    for (const args of [["--install"], ["--install", "--dry-run"]]) {
       for (const found of [rlx, { FAKE_ID: rlx.FAKE_ID }, { FAKE_PATH: rlx.FAKE_PATH }]) {
         const result = run(args, found);
         expect(result.status).toBe(2);
@@ -73,22 +73,15 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: a running a
     }
   });
 
-  it("refuses --app with --install, which installs this tree's build, not the bundle checked", () => {
-    // A check bundle from elsewhere: its identity passes, so the refusal is --install's.
-    const given = join(work, "elsewhere", "rlx-check.app");
-    mkdirSync(join(given, "Contents", "MacOS"), { recursive: true });
-    writeFileSync(
-      join(given, "Contents", "Info.plist"),
-      '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>studio.aisquare.rlx.check</string><key>CFBundleExecutable</key><string>rlxapp</string></dict></plist>\n',
-    );
-    writeFileSync(join(given, "Contents", "MacOS", "rlxapp"), "#!/bin/sh\n# studio.aisquare.rlx.check\nexit 1\n");
-    chmodSync(join(given, "Contents", "MacOS", "rlxapp"), 0o755);
-    for (const args of [["--app", given, "--install"], ["--install", "--app", given, "--dry-run"]]) {
-      const result = run(args);
-      expect(result.status).toBe(2);
-      expect(result.stderr).toContain("--install installs this tree's build, not the bundle --app checks");
-      expect(existsSync(marker)).toBe(true);
-      expect(launched()).toBe(false);
+  it("refuses --install with --app or --no-build, before anything else: it installs only this run's build of the tree it checked", () => {
+    for (const args of [["--app", work, "--install"], ["--install", "--app", work, "--dry-run"], ["--no-build", "--install"], ["--install", "--no-build", "--dry-run"]]) {
+      for (const found of [{}, rlx]) {
+        const result = run(args, found);
+        expect(result.status).toBe(2);
+        expect(result.stderr).toContain("--install builds and checks this tree before it installs, so it takes neither --app nor --no-build");
+        expect(existsSync(marker)).toBe(true);
+        expect(launched()).toBe(false);
+      }
     }
   });
 

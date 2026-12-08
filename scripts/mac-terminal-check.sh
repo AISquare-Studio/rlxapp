@@ -217,12 +217,12 @@ table="$work/table.md"
 sample() {
   local views=$1 step=$2 h c a0 w0 c0 s0 a1 w1 c1 s1 total mem
   [[ "$(sed -n "s/^window $step //p" "$notes" | tail -1)" == covered ]] && views+=" (window covered)"
-  sleep 15 # start-up work, and the views' first frames, settle
+  pause 15 # start-up work, and the views' first frames, settle
   h=$(helpers | xargs)
   c=$(clients | xargs)
   # shellcheck disable=SC2086
   { a0=$(cpu_of "$app_pid"); w0=$(cpu_of $h); c0=$(cpu_of $c); s0=$(cpu_of "$server_pid"); }
-  sleep "$idle"
+  pause "$idle"
   # shellcheck disable=SC2086
   { a1=$(cpu_of "$app_pid"); w1=$(cpu_of $h); c1=$(cpu_of $c); s1=$(cpu_of "$server_pid"); }
   total=$(awk -v a="$a0" -v b="$a1" -v c="$w0" -v d="$w1" -v e="$c0" -v f="$c1" -v g="$s0" -v k="$s1" -v s="$idle" \
@@ -297,12 +297,12 @@ json() { node -e 'const v = JSON.parse(require("fs").readFileSync(0, "utf8")); c
 rlxd_table="$work/rlxd-table.md"
 rlxd_sample() {
   local view=$1 h c a0 w0 c0 t0 r0 a1 w1 c1 t1 r1 total mem
-  sleep 15
+  pause 15
   h=$(helpers | xargs)
   c=$(clients | xargs)
   # shellcheck disable=SC2086
   { a0=$(cpu_of "$app_pid"); w0=$(cpu_of $h); c0=$(cpu_of $c); t0=$(cpu_of "$tmux_server"); r0=$(cpu_of "$rlxd_pid"); }
-  sleep "$idle"
+  pause "$idle"
   # shellcheck disable=SC2086
   { a1=$(cpu_of "$app_pid"); w1=$(cpu_of $h); c1=$(cpu_of $c); t1=$(cpu_of "$tmux_server"); r1=$(cpu_of "$rlxd_pid"); }
   total=$(awk -v a="$a0" -v b="$a1" -v c="$w0" -v d="$w1" -v e="$c0" -v f="$c1" -v g="$t0" -v k="$t1" -v m="$r0" -v n="$r1" -v s="$idle" \

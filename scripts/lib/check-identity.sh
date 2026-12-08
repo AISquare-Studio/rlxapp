@@ -275,6 +275,15 @@ end_test_server() {
   fi
 }
 
+# pause <seconds>: a long sleep that a HUP, INT or TERM cuts short. The lib's traps act when a
+# command ends, and `wait` ends on them at once, where a plain sleep would be waited out first.
+# The sleep holds none of the script's output, so one left running after such an end holds up
+# nothing (a pipe, a $( )); it ends on its own.
+pause() {
+  sleep "$1" </dev/null >/dev/null 2>&1 &
+  wait "$!"
+}
+
 # with_timeout <seconds> <command…>: runs the command with a time limit, so a permission prompt or
 # a stuck menu can't hang the run.
 with_timeout() {

@@ -172,13 +172,13 @@ samples="$work/samples.txt"
 : >"$samples"
 sample() {
   local state=$1 h c a0 w0 c0 s0 a1 w1 c1 s1 t0 t1 total mem
-  sleep 10 # the change of state settles
+  pause 10 # the change of state settles
   h=$(helpers | xargs)
   c=$(clients | xargs)
   t0=$(now_ms)
   # shellcheck disable=SC2086
   { a0=$(cpu_of "$app_pid"); w0=$(cpu_of $h); c0=$(cpu_of $c); s0=$(cpu_of "$server_pid"); }
-  sleep "$idle"
+  pause "$idle"
   # shellcheck disable=SC2086
   { a1=$(cpu_of "$app_pid"); w1=$(cpu_of $h); c1=$(cpu_of $c); s1=$(cpu_of "$server_pid"); }
   t1=$(now_ms)

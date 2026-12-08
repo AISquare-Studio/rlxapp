@@ -2,7 +2,7 @@
 # macOS native checks of the built app: window, second launch, app menu, no tray or login item,
 # close, reopen and quit, and the owner's app data left as it was.
 #
-#   scripts/mac-native-check.sh [--no-build | --app <rlx-check.app>] [--install] [--dry-run] [--skip CHECK]...
+#   scripts/mac-native-check.sh [--no-build | --app <rlx-check.app> | --install] [--dry-run] [--skip CHECK]...
 #
 # It checks the check build, rlx-check (studio.aisquare.rlx.check), never rlx itself
 # (studio.aisquare.rlx). The check build is the app built with the config overlay
@@ -44,9 +44,9 @@
 #      preferences, saved state and logs) with a listing taken before the launch, file by file
 #      with SHA-256: it must be unchanged;
 #   9. with --install, and only when every check passed: builds rlx itself
-#      (`npm run tauri build -- --bundles app`; --no-build takes the one already built) and
-#      copies it to /Applications/rlx.app, replacing it. That copy is never launched. It installs
-#      this tree's build, so it doesn't take --app (a bundle checked from elsewhere).
+#      (`npm run tauri build -- --bundles app`) and copies it to /Applications/rlx.app, replacing
+#      it. That copy is never launched. It installs only a build this run made, of the tree whose
+#      check build it just checked, so it takes neither --app nor --no-build.
 #
 # (The widget isolation probe that ran last is kept in deprecated/e2e/native/ with the widget
 # host it measured.)
@@ -96,6 +96,10 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
+if ((install && build == 0)); then
+  echo "mac-native-check: --install builds and checks this tree before it installs, so it takes neither --app nor --no-build." >&2
+  exit 2
+fi
 if [[ -n "$given" ]]; then
   [[ -d "$given" ]] || { echo "mac-native-check: no app bundle at $given" >&2; exit 2; }
   APP_BUNDLE=$(cd "$given" && pwd -P)
@@ -131,13 +135,6 @@ refuse_if_running
 if ((build == 0)); then
   [[ -d "$APP_BUNDLE" ]] || { echo "no app at $APP_BUNDLE; drop --no-build" >&2; exit 2; }
   require_check_app mac-native-check "$APP_BUNDLE"
-  if ((install)) && [[ -n "$given" ]]; then
-    echo "mac-native-check: --install installs this tree's build, not the bundle --app checks; drop one" >&2
-    exit 2
-  fi
-  if ((install)); then
-    [[ "$(bundle_id "$STOCK_BUNDLE")" == "$STOCK_ID" ]] || { echo "mac-native-check: no rlx build at $STOCK_BUNDLE to install; drop --no-build" >&2; exit 2; }
-  fi
 fi
 if ((dry_run)); then
   if ((install)); then echo "dry run: no $CHECK_NAME is running, and no rlx"; else echo "dry run: no $CHECK_NAME is running"; fi
@@ -471,10 +468,8 @@ fi
 
 # --- 9. Install rlx itself (--install), never launched --------------------------------
 if ((install)); then
-  if ((build)); then
-    echo "mac-native-check: building rlx.app (npm run tauri build -- --bundles app)"
-    npm run tauri build -- --bundles app
-  fi
+  echo "mac-native-check: building rlx.app (npm run tauri build -- --bundles app)"
+  npm run tauri build -- --bundles app
   [[ "$(bundle_id "$STOCK_BUNDLE")" == "$STOCK_ID" ]] || { echo "mac-native-check: $STOCK_BUNDLE isn't $STOCK_ID; not installing it" >&2; exit 1; }
   # Again right before replacing anything: rlx may have started during the checks or the build.
   refuse_if_running
