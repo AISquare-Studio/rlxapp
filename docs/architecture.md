@@ -376,7 +376,7 @@ These are turned into one escape sequence that rebuilds the screen, the scroll r
 
 **rlxd.** `RlxdBackend` (src-tauri/src/terminal/rlxd/) shows rlxd's PTYs, rlx 0.11.0's agent host. It speaks rlxd's protocol v1: newline-delimited JSON frames, `hello` first. It maps:
 - list → `pty.list`;
-- open → `pty.subscribe {pty_id, read_only: false}`. Its `pty.snapshot` comes first; then `pty.screen {pty_id, scrollback: 2000}` gives the same screen with its history, as tmux's capture does. That screen is the view's Screen, and the stream's `pty.output` (`bytes_b64`) is its Output. An output event no later (`seq`) than the screen is already in it and is dropped;
+- open → `pty.subscribe {pty_id, read_only: false}`. Its `pty.snapshot` comes first; then `pty.screen {pty_id, scrollback: 2000}` gives the same screen with its history, as tmux's capture does. That screen is the view's Screen, and the stream's `pty.output` (`bytes_b64`) is its Output. An output event no later (`seq`) than the screen is already in it and is dropped. One difference from tmux's first screen: rlxd's screen text is `capture-pane -e -p`'s, without `-N`, so a row's trailing spaces are dropped even when an earlier SGR coloured them (a background bar that runs to the row's last cell loses that cell until the program redraws it). The tmux backend captures with `-N` and keeps them. The live stream is exact;
 - write → `pty.write {pty_id, text | keys | paste}`;
 - resize → `pty.resize {pty_id, cols, rows}`, then a fresh screen;
 - ack → the same 4 Mi-unit high-water mark as tmux's, and the same recovery: a view that fell behind is redrawn from `pty.screen` once it has acknowledged what it was sent;
