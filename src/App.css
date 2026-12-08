@@ -505,12 +505,35 @@ input[type="color"] {
   margin: var(--rlx-space-4) 0 var(--rlx-space-2);
 }
 
-.widget-grid {
+/*
+ * A dashboard's grid: columns of at least 240 px. A small tile takes one, a medium one two and a
+ * large one the whole row; in a container too narrow for two columns every tile takes the row,
+ * so nothing ever sticks out (480 px windows included).
+ */
+.dash-grid-host {
+  container: dash / inline-size;
+}
+
+.dash-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
   grid-auto-rows: minmax(160px, auto);
   grid-auto-flow: dense;
   gap: var(--rlx-space-3);
+}
+
+.widget--m {
+  grid-column: span 2;
+}
+
+.widget--l {
+  grid-column: 1 / -1;
+}
+
+@container dash (max-width: 503px) {
+  .widget--m {
+    grid-column: 1 / -1;
+  }
 }
 
 .widget {
@@ -521,20 +544,6 @@ input[type="color"] {
   border: var(--rlx-border-width) solid var(--rlx-border-color);
   border-radius: var(--rlx-radius-md);
   padding: var(--rlx-space-4);
-}
-
-.widget--wide {
-  grid-column: span 2;
-}
-
-.widget--tall {
-  grid-row: span 2;
-}
-
-@media (max-width: 1100px) {
-  .widget--wide {
-    grid-column: span 1;
-  }
 }
 
 .widget__header {
@@ -652,23 +661,12 @@ input[type="color"] {
   color: var(--rlx-muted);
 }
 
-.ask-card {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  height: 100%;
-}
-
-.ask-card p {
-  margin-top: 0;
-}
-
 .catalog {
   list-style: none;
   margin: 0;
   padding: 0;
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
   gap: var(--rlx-space-2);
 }
 
@@ -2384,3 +2382,198 @@ input[type="color"] {
 /* ---- Settings › Devices --------------------------------------------------------------------- */
 
 /* ---- routing preferences: who changed them, and the account a send goes out on --------------- */
+
+/* ---- dashboards (src/screens/Home.tsx, NewlyCreated.tsx, src/widgets/CatalogDialog.tsx) ---- */
+
+.dash-empty {
+  margin: var(--rlx-space-6) 0;
+}
+
+/* The store's one-time word, and agents' requests: quiet rows, not banners. */
+.dash-note,
+.dash-request {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--rlx-space-2) var(--rlx-space-3);
+  padding: var(--rlx-space-3) var(--rlx-space-4);
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  border-radius: var(--rlx-radius-md);
+  background: var(--rlx-panel);
+}
+
+.dash-note {
+  margin-bottom: var(--rlx-space-4);
+}
+
+.dash-note p,
+.dash-request__text {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.dash-requests,
+.dash-list {
+  list-style: none;
+  margin: 0 0 var(--rlx-space-4);
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-2);
+}
+
+.dash-request__actions {
+  margin: 0;
+  flex: none;
+}
+
+/* Newly created and Unplaced: one row per widget, its one action, and ⋯. */
+.dash-row {
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-3);
+  padding: var(--rlx-space-3) var(--rlx-space-4);
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  border-radius: var(--rlx-radius-md);
+  background: var(--rlx-panel);
+}
+
+.dash-row__text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-1);
+}
+
+.dash-row__title,
+.dash-row__meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dash-row__meta {
+  font-size: var(--rlx-text-sm);
+}
+
+.dash-row__actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-1);
+}
+
+.dash-unplaced {
+  margin-top: var(--rlx-space-4);
+}
+
+/* The sidebar's dashboards. */
+.dash-nav__head {
+  margin: 0 0 var(--rlx-space-1);
+  padding: 0 var(--rlx-space-2);
+  color: var(--rlx-muted);
+  font-size: var(--rlx-text-sm);
+}
+
+.dash-nav {
+  margin-bottom: var(--rlx-space-3);
+}
+
+.side-link__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.side-link--quiet {
+  color: var(--rlx-muted);
+}
+
+/* The catalog. */
+.catalog__search {
+  margin-top: 0;
+}
+
+.catalog__search input {
+  width: 100%;
+}
+
+.catalog__title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--rlx-space-2);
+}
+
+.catalog__ask {
+  margin-top: var(--rlx-space-4);
+}
+
+.catalog__about {
+  margin: 0 0 var(--rlx-space-3);
+}
+
+.catalog__field {
+  margin: var(--rlx-space-3) 0;
+}
+
+.catalog__field input[type="text"] {
+  width: 100%;
+}
+
+.catalog__days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--rlx-space-1) var(--rlx-space-3);
+}
+
+.catalog__days .check {
+  margin-bottom: 0;
+}
+
+.catalog__hint,
+.catalog__problem,
+.dash-dialog__problem {
+  margin: var(--rlx-space-2) 0 0;
+  font-size: var(--rlx-text-sm);
+}
+
+.dash-dialog__choice {
+  display: flex;
+  margin-bottom: var(--rlx-space-2);
+}
+
+/* The time tiles' extras. */
+.clock__zone {
+  margin-top: var(--rlx-space-2);
+  font-size: var(--rlx-text-sm);
+}
+
+.alarm {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--rlx-space-1);
+}
+
+.alarm__days,
+.alarm__hint {
+  margin: 0;
+  font-size: var(--rlx-text-sm);
+  text-align: center;
+}
+
+.alarm .check {
+  margin: var(--rlx-space-1) 0;
+}
+
+.more-menu__check {
+  display: inline-flex;
+  width: 14px;
+  margin-right: var(--rlx-space-2);
+  vertical-align: middle;
+}

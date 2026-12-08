@@ -4,6 +4,7 @@ import "./theme/tokens.css";
 import { App } from "./App.tsx";
 import { nativeServices } from "./compose/native.ts";
 import { DeviceStore, deviceStorage } from "./core/device.ts";
+import type { StoreFile } from "./core/fake/dashboards.ts";
 import type { PreviewFleetOptions } from "./fleet/preview.ts";
 import { whenFirstPaint } from "./platform/firstPaint.ts";
 import { detectPlatform } from "./platform/index.ts";
@@ -32,10 +33,11 @@ function render(app: ReactNode) {
 if (platform.runtime === "native") {
   render(<App platform={platform} {...nativeServices(storage, device)} />);
 } else {
-  // The browser checks seed the local fake host's settings and pick its fleet (e2e/web/helpers.ts).
-  const seeds = globalThis as { rlxFakeHost?: Partial<Settings>; rlxPreviewFleet?: PreviewFleetOptions };
+  // The browser checks seed the local fake host's settings and dashboards and pick its fleet
+  // (e2e/web/helpers.ts).
+  const seeds = globalThis as { rlxFakeHost?: Partial<Settings>; rlxPreviewFleet?: PreviewFleetOptions; rlxDashboards?: Partial<StoreFile> };
   void import("./compose/preview.ts").then(({ previewSessions }) => {
-    render(<App platform={platform} sessions={previewSessions(storage, device, seeds.rlxFakeHost, seeds.rlxPreviewFleet)} />);
+    render(<App platform={platform} sessions={previewSessions(storage, device, seeds.rlxFakeHost, seeds.rlxPreviewFleet, seeds.rlxDashboards)} />);
   });
 }
 

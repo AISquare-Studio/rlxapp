@@ -18,7 +18,7 @@ const stored = (page: Page) =>
     host: JSON.parse(localStorage.getItem("rlx.fake-host.v1") ?? "null") as { settings: Record<string, unknown>; agents?: { id: string; connectors: string[] }[] } | null,
   }));
 
-test("a relaunch keeps the theme, the accent, the density, the engine home and the Dashboard's widgets", async ({ page }) => {
+test("a relaunch keeps the theme, the accent, the density, the engine home and the dashboards", async ({ page }) => {
   await page.goto("/");
   const nav = page.getByRole("navigation", { name: "Navigation" });
   await nav.getByRole("button", { name: "Settings" }).click();
@@ -31,6 +31,7 @@ test("a relaunch keeps the theme, the accent, the density, the engine home and t
   await openDashboard(page);
   await page.getByRole("button", { name: "Add widget" }).click();
   await page.getByRole("dialog", { name: "Add a widget" }).getByRole("button", { name: /^Timer/ }).click();
+  await page.getByRole("dialog", { name: "Add Timer" }).getByRole("button", { name: "Add", exact: true }).click();
   await expect(page.getByRole("region", { name: "Timer" })).toHaveCount(2);
   const accent = await page.evaluate(() => document.documentElement.style.getPropertyValue("--rlx-accent"));
 
@@ -78,7 +79,8 @@ test("the developer pivot keeps the theme chosen before it: the old app's keys g
   await page.getByRole("radio", { name: "Dark", exact: true }).check();
   const after = await stored(page);
   expect(after.host?.settings).toMatchObject({ agentName: "Kai", ownerName: "Ana Li", family: "solarized", mode: "dark", sendModes: { "claude.ai Slack": "preapproved" } });
-  expect(((after.host?.settings.widgets ?? []) as { id: string }[]).map((w) => w.id)).toEqual(["w-clock", "w-slack"]);
+  // The old dashboard's entry moved into the store as "Main" and stays as it was, untouched.
+  expect(((after.host?.settings.widgets ?? []) as { id: string }[]).map((w) => w.id)).toEqual(["w-slack", "w-clock"]);
   expect(after.host?.agents?.map((a) => a.id)).toEqual(["start-of-day"]);
   expect(after.device).toEqual({ onboarded: true, devMode: false, engineHome: "~/.rlx-sandbox-2", notifications: true });
 

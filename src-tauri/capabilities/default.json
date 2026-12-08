@@ -23,6 +23,8 @@
     "allow-fleet-act",
     "allow-fleet-board",
     "allow-fleet-host",
-    "allow-fleet-set-host"
+    "allow-fleet-set-host",
+    "allow-dashboards-read",
+    "allow-dashboards-apply"
   ]
 }

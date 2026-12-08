@@ -11,12 +11,32 @@
  */
 import { widgetAuthorSchema } from "../../engine/runs.ts";
 import type { Engine, RunEvent, RunId, Seq, Unsubscribe } from "../../engine/types.ts";
-import type { Settings, WidgetInstance } from "../../state/model.ts";
+import type { Notice, Settings, WidgetInstance } from "../../state/model.ts";
+import { asInstance } from "../dashboards/select.ts";
+import { MemoryDashboards } from "./dashboards.ts";
+import type { ApplyResult, BuiltinWidget, DashboardBackend, DashboardOp, DashboardsView, LegacyWidget } from "../dashboards/types.ts";
 import type { DeviceStore } from "../device.ts";
 import { MemoryHostStore, type HostStore } from "../host.ts";
 import { newRunId, nextId } from "../ids.ts";
 import { SettingsStore } from "../settings.ts";
-import { BREAK_SEC, NEW_POMODORO, NEW_TIMER, nextPomodoro, nextTimer, type PomodoroAction, type TimerAction } from "../timers.ts";
+import {
+  alarmConfig,
+  alarmState,
+  nextAlarmAt,
+  nextPomodoro,
+  nextStopwatch,
+  nextTimer,
+  pomodoroConfig,
+  pomodoroState,
+  settlePomodoro,
+  settleTimer,
+  stopwatchState,
+  timerMinutes,
+  timerState,
+  type PomodoroAction,
+  type StopwatchAction,
+  type TimerAction,
+} from "../timers.ts";
 import type { Core, CoreSnapshot, SettingsPatch, WidgetData, WidgetProposal, WidgetSource } from "../types.ts";
 import { dataJob, jobConnectors, specJob, type DataJob } from "../widgets.ts";
 import { WidgetSpecError, linksIn, safeLink, validateSpec, type WidgetSpec } from "../widgetSpec.ts";
@@ -29,8 +49,21 @@ export interface FakeCoreOptions {
   host?: HostStore;
   /** Seeds the host's app settings over what it stored (tests; the preview's browser checks). */
   settings?: Partial<Settings>;
+  /** The dashboards store: the Rust core's in the app; memory when absent. */
+  dashboards?: DashboardBackend;
+  /** An alarm's sound (Web Audio in the app); silent when absent. */
+  chime?: () => void;
   now?: () => number;
 }
+
+/** A ringing alarm may be late this long (a sleeping laptop, a throttled hidden page) and still ring. */
+export const ALARM_GRACE_MS = 10 * 60_000;
+/**
+ * The longest one countdown waits before looking at the clock again. A timeout's clock stops
+ * while the machine sleeps, so a long one would ring that much late; looking once a minute (only
+ * while a timer, pomodoro or alarm waits) rings an alarm within a minute of waking.
+ */
+const MAX_WAIT_MS = 60_000;
 
 /** JSON with sorted keys, so two refreshes compare equal whatever order their keys came in. */
 function stableJson(value: unknown): string {
@@ -61,25 +94,93 @@ export class FakeCore implements Core {
   private readonly jobs = new Map<string, WidgetJob>();
   private readonly offs: Unsubscribe[] = [];
   private disposed = false;
-  /** Running timers' and pomodoros' end timeouts, by "timer:<id>" / "pomodoro:<id>". */
-  private readonly countdowns = new Map<string, ReturnType<typeof setTimeout>>();
+  /** The time widgets' one-shot timeouts (an end, an alarm's next ring), by widget id, with when each fires. */
+  private readonly countdowns = new Map<string, { at: number; timer: ReturnType<typeof setTimeout> }>();
+  private readonly dashboards: DashboardBackend;
+  private readonly chime: () => void;
+  /** Each declarative widget's spec as last gated, so a view that didn't change it doesn't gate it again. */
+  private readonly gated = new Map<string, string>();
+  private migrating = false;
 
   constructor(options: FakeCoreOptions) {
     this.engine = options.engine;
-    this.now = options.now ?? Date.now;
+    this.now = options.now ?? (() => Date.now());
+    this.chime = options.chime ?? (() => {});
     this.settings = new SettingsStore({ host: options.host ?? new MemoryHostStore(), device: options.device, seed: options.settings });
+    this.dashboards = options.dashboards ?? new MemoryDashboards({ now: this.now });
     this.state = {
       settings: this.settings.get(),
       notices: [],
       widgetData: {},
       widgetProblems: {},
-      timers: {},
-      pomodoros: {},
+      dashboards: null,
     };
     this.offs.push(this.settings.subscribe((settings) => this.set({ settings })));
-    // The host's stored widgets get the same gate as new ones (a changed blob, a tool that is no
-    // longer read-only): one that fails is never run, and its tile says why.
-    for (const widget of this.state.settings.widgets) if (widget.spec) void this.checkWidget(widget);
+    this.offs.push(this.dashboards.subscribe((view) => this.onView(view)));
+    this.dashboards
+      .read()
+      .then((view) => this.onView(view))
+      .catch((error: unknown) => console.error("dashboards read failed", error));
+    // A hidden page's timers may be held back: look again at every return.
+    if (typeof document !== "undefined") {
+      const onVisible = () => {
+        if (document.hidden || !this.state.dashboards) return;
+        this.clearCountdowns();
+        this.reconcile(this.state.dashboards);
+      };
+      document.addEventListener("visibilitychange", onVisible);
+      this.offs.push(() => document.removeEventListener("visibilitychange", onVisible));
+    }
+  }
+
+  // ---- the dashboards store ------------------------------------------------------------------
+
+  /** A view from the store (a read, or a change event): newer than what is shown, it replaces it. */
+  private onView(view: DashboardsView): void {
+    if (this.disposed) return;
+    const shown = this.state.dashboards;
+    if (shown && view.rev <= shown.rev && shown !== view) return;
+    this.set({ dashboards: view });
+    // First start: the old Dashboard's widgets move into "Main", once. The old entry stays.
+    if (!view.migrated && !this.migrating) {
+      this.migrating = true;
+      const widgets: LegacyWidget[] = this.state.settings.widgets.map((w) => (w.spec === undefined ? { type: w.type } : { type: w.type, spec: w.spec }));
+      void this.dashboards
+        .apply({ op: "migrate", widgets })
+        .then(({ view: next }) => this.onView(next))
+        .catch((error: unknown) => console.error("dashboards migration failed", error))
+        .finally(() => {
+          this.migrating = false;
+        });
+    }
+    // Stored specs get the same gate as new ones (a tool no longer read-only): one that fails is
+    // never run, and its tile says why.
+    for (const widget of view.widgets) {
+      if (widget.kind !== "declarative") continue;
+      const key = JSON.stringify(widget.spec);
+      if (this.gated.get(widget.id) === key) continue;
+      this.gated.set(widget.id, key);
+      void this.checkWidget(asInstance(widget));
+    }
+    this.reconcile(view);
+  }
+
+  async applyDashboards(op: DashboardOp): Promise<ApplyResult> {
+    // The connector gate is the engine's to answer: a declarative spec passes it before the store sees it.
+    if (op.op === "add_widget" && op.widget.kind === "declarative") op = { ...op, widget: { kind: "declarative", spec: await this.checkSpec(op.widget.spec) } };
+    if (op.op === "update_widget" && op.spec !== undefined) op = { ...op, spec: await this.checkSpec(op.spec) };
+    const result = await this.dashboards.apply(op);
+    this.onView(result.view);
+    return result;
+  }
+
+  private builtin(widgetId: string, type: string): BuiltinWidget | null {
+    const widget = this.state.dashboards?.widgets.find((w) => w.id === widgetId);
+    return widget?.kind === "builtin" && widget.type === type ? widget : null;
+  }
+
+  private async setWidgetState(widgetId: string, state: unknown): Promise<void> {
+    await this.applyDashboards({ op: "set_widget_state", id: widgetId, state });
   }
 
   // ---- the store -----------------------------------------------------------------------------
@@ -100,11 +201,15 @@ export class FakeCore implements Core {
   dispose(): void {
     for (const off of this.offs) off();
     for (const job of this.jobs.values()) this.stopJob(job);
-    for (const timer of this.countdowns.values()) clearTimeout(timer);
+    this.clearCountdowns();
     this.settings.dispose();
     this.jobs.clear();
-    this.countdowns.clear();
     this.disposed = true;
+  }
+
+  private clearCountdowns(): void {
+    for (const { timer } of this.countdowns.values()) clearTimeout(timer);
+    this.countdowns.clear();
   }
 
   // ---- settings ------------------------------------------------------------------------------
@@ -115,40 +220,6 @@ export class FakeCore implements Core {
   }
 
   // ---- widgets and their data jobs -----------------------------------------------------------
-
-  private setWidgets(widgets: WidgetInstance[]): void {
-    this.settings.update({ widgets });
-  }
-
-  async addWidget(widget: WidgetInstance): Promise<void> {
-    let next = widget;
-    if (widget.type === "declarative") {
-      // A spec that names an account makes it the widget's: the owner's choice wins from then on.
-      const spec = await this.checkSpec(widget.spec);
-      const account = widget.account ?? spec.account;
-      next = account ? { ...widget, spec, account } : { ...widget, spec };
-    }
-    this.setWidgets([...this.state.settings.widgets, next]);
-  }
-
-  async removeWidget(id: string): Promise<void> {
-    this.setWidgets(this.state.settings.widgets.filter((w) => w.id !== id));
-    for (const key of [`timer:${id}`, `pomodoro:${id}`]) this.clearCountdown(key);
-    if (this.state.timers[id] || this.state.pomodoros[id]) {
-      const { [id]: _timer, ...timers } = this.state.timers;
-      const { [id]: _pomodoro, ...pomodoros } = this.state.pomodoros;
-      this.set({ timers, pomodoros });
-    }
-  }
-
-  async moveWidget(id: string, to: number): Promise<void> {
-    const widgets = [...this.state.settings.widgets];
-    const from = widgets.findIndex((w) => w.id === id);
-    if (from < 0) return;
-    const [moved] = widgets.splice(from, 1);
-    if (moved) widgets.splice(Math.max(0, Math.min(widgets.length, to)), 0, moved);
-    this.setWidgets(widgets);
-  }
 
   watchWidget(widget: WidgetInstance): Unsubscribe {
     const spec = dataJob(widget);
@@ -343,8 +414,8 @@ export class FakeCore implements Core {
 
   async openLink(widgetId: string, url: string): Promise<boolean> {
     const link = safeLink(url);
-    const widget = this.state.settings.widgets.find((w) => w.id === widgetId);
-    if (!link || widget?.type !== "declarative" || !widget.spec) return false;
+    const widget = this.state.dashboards?.widgets.find((w) => w.id === widgetId);
+    if (!link || widget?.kind !== "declarative") return false;
     const checked = validateSpec(widget.spec);
     if (!checked.ok) return false;
     // A click can't be verified, so only a link the widget is showing now opens (§5.2).
@@ -354,56 +425,138 @@ export class FakeCore implements Core {
     return true;
   }
 
-  // ---- timer and pomodoro ----------------------------------------------------------------------
+  // ---- the time widgets ----------------------------------------------------------------------
 
-  private clearCountdown(key: string): void {
-    const timer = this.countdowns.get(key);
-    if (timer) clearTimeout(timer);
-    this.countdowns.delete(key);
-  }
-
-  private countdown(key: string, endsAt: number | null, fire: () => void): void {
-    this.clearCountdown(key);
-    if (endsAt === null || this.disposed) return;
-    this.countdowns.set(
-      key,
-      setTimeout(() => {
-        this.countdowns.delete(key);
-        fire();
-      }, Math.max(0, endsAt - this.now())),
-    );
+  /**
+   * The time widgets' one-shot timeouts, from the store's state: a running timer's or pomodoro
+   * phase's end, and each alarm's next ring. Never a tick: a tile repaints on the shared ticker
+   * while it shows (src/widgets/ticker.ts). What ended while the app was away settles now.
+   */
+  private reconcile(view: DashboardsView): void {
+    if (this.disposed) return;
+    const now = this.now();
+    const wanted = new Map<string, { at: number; fire: () => void }>();
+    for (const widget of view.widgets) {
+      if (widget.kind !== "builtin") continue;
+      const id = widget.id;
+      if (widget.type === "timer") {
+        const state = timerState(widget.state, timerMinutes(widget.config));
+        if (state.endsAt !== null) wanted.set(id, { at: state.endsAt, fire: () => void this.timerEnded(id) });
+      } else if (widget.type === "pomodoro") {
+        const state = pomodoroState(widget.state, pomodoroConfig(widget.config));
+        if (state.endsAt !== null) wanted.set(id, { at: state.endsAt, fire: () => void this.pomodoroPhaseEnded(id) });
+      } else if (widget.type === "alarm") {
+        const config = alarmConfig(widget.config);
+        // The occurrence due now: within the grace, or the next one.
+        const due = nextAlarmAt(config, now - ALARM_GRACE_MS);
+        if (widget.state === undefined || widget.state === null) {
+          // A new (or newly set) alarm rings from now on, never for a time already past.
+          this.setWidgetState(id, { on: true, lastFiredAt: due <= now ? due : null }).catch(() => {});
+          continue;
+        }
+        const state = alarmState(widget.state);
+        if (!state.on) continue;
+        const at = due > now || state.lastFiredAt !== due ? due : nextAlarmAt(config, due);
+        wanted.set(id, { at, fire: () => void this.alarmRings(id, at) });
+      }
+    }
+    for (const [id, entry] of this.countdowns) {
+      if (wanted.get(id)?.at !== entry.at) {
+        clearTimeout(entry.timer);
+        this.countdowns.delete(id);
+      }
+    }
+    for (const [id, { at, fire }] of wanted) {
+      if (this.countdowns.has(id)) continue;
+      const wait = Math.max(0, at - now);
+      const timer = setTimeout(() => {
+        this.countdowns.delete(id);
+        if (this.now() >= at) fire();
+        else if (this.state.dashboards) this.reconcile(this.state.dashboards);
+      }, Math.min(wait, MAX_WAIT_MS));
+      this.countdowns.set(id, { at, timer });
+    }
   }
 
   async updateTimer(widgetId: string, action: TimerAction): Promise<void> {
-    const next = nextTimer(this.state.timers[widgetId] ?? NEW_TIMER, action, this.now());
-    this.set({ timers: { ...this.state.timers, [widgetId]: next } });
-    this.countdown(`timer:${widgetId}`, next.endsAt, () => {
-      const timer = this.state.timers[widgetId];
-      if (!timer || timer.endsAt === null) return;
-      this.set({ timers: { ...this.state.timers, [widgetId]: { ...timer, endsAt: null, remainingSec: 0 } } });
-      const minutes = Math.round(timer.durationSec / 60);
-      this.notify(widgetId, "Timer finished", `Your ${minutes}-minute timer is up.`);
-    });
+    const widget = this.builtin(widgetId, "timer");
+    if (!widget) return;
+    const minutes = timerMinutes(widget.config);
+    await this.setWidgetState(widgetId, nextTimer(timerState(widget.state, minutes), action, this.now(), minutes));
+  }
+
+  async setTimerMinutes(widgetId: string, minutes: number): Promise<void> {
+    const widget = this.builtin(widgetId, "timer");
+    if (!widget || timerState(widget.state, timerMinutes(widget.config)).endsAt !== null) return;
+    const whole = Math.max(1, Math.min(180, Math.round(minutes) || 1));
+    await this.applyDashboards({ op: "update_widget", id: widgetId, config: { ...widget.config, minutes: whole } });
+  }
+
+  private async timerEnded(widgetId: string): Promise<void> {
+    const widget = this.builtin(widgetId, "timer");
+    if (!widget) return;
+    const minutes = timerMinutes(widget.config);
+    const settled = settleTimer(timerState(widget.state, minutes), this.now());
+    if (!settled.ended) return;
+    await this.setWidgetState(widgetId, settled.state);
+    this.notify(widgetId, "Timer finished", `Your ${minutes}-minute timer is up.`);
+  }
+
+  async updateStopwatch(widgetId: string, action: StopwatchAction): Promise<void> {
+    const widget = this.builtin(widgetId, "stopwatch");
+    if (!widget) return;
+    await this.setWidgetState(widgetId, nextStopwatch(stopwatchState(widget.state), action, this.now()));
   }
 
   async updatePomodoro(widgetId: string, action: PomodoroAction): Promise<void> {
-    const next = nextPomodoro(this.state.pomodoros[widgetId] ?? NEW_POMODORO, action, this.now());
-    this.set({ pomodoros: { ...this.state.pomodoros, [widgetId]: next } });
-    this.countdown(`pomodoro:${widgetId}`, next.endsAt, () => this.pomodoroPhaseEnded(widgetId));
+    const widget = this.builtin(widgetId, "pomodoro");
+    if (!widget) return;
+    const config = pomodoroConfig(widget.config);
+    await this.setWidgetState(widgetId, nextPomodoro(pomodoroState(widget.state, config), action, this.now(), config));
   }
 
-  /** Focus ends: a break starts and the session counts. A break ends: the pomodoro stops, ready to focus. */
-  private pomodoroPhaseEnded(widgetId: string): void {
-    const current = this.state.pomodoros[widgetId];
-    if (!current || current.endsAt === null) return;
-    if (current.phase === "focus") {
-      const breakState = { phase: "break" as const, remainingSec: BREAK_SEC, endsAt: this.now() + BREAK_SEC * 1000, done: current.done + 1 };
-      this.set({ pomodoros: { ...this.state.pomodoros, [widgetId]: breakState } });
-      this.notify(widgetId, "Focus session done", "Take a 5-minute break.");
-      this.countdown(`pomodoro:${widgetId}`, breakState.endsAt, () => this.pomodoroPhaseEnded(widgetId));
-    } else {
-      this.set({ pomodoros: { ...this.state.pomodoros, [widgetId]: { ...NEW_POMODORO, done: current.done } } });
-      this.notify(widgetId, "Break over", "Ready for the next focus session.");
+  /** A focus session ended: its break started then, and it counts. A break ended: ready to focus. */
+  private async pomodoroPhaseEnded(widgetId: string): Promise<void> {
+    const widget = this.builtin(widgetId, "pomodoro");
+    if (!widget) return;
+    const config = pomodoroConfig(widget.config);
+    const settled = settlePomodoro(pomodoroState(widget.state, config), this.now(), config);
+    if (!settled.ended.length) return;
+    await this.setWidgetState(widgetId, settled.state);
+    const last = settled.ended.at(-1);
+    if (settled.state.phase === "break") this.notify(widgetId, "Focus session done", `Take a ${config.breakMinutes}-minute break.`);
+    else if (last === "break") this.notify(widgetId, "Break over", "Ready for the next focus session.");
+  }
+
+  async setAlarmOn(widgetId: string, on: boolean): Promise<void> {
+    const widget = this.builtin(widgetId, "alarm");
+    if (!widget) return;
+    const state = alarmState(widget.state);
+    // Turned on, it rings from now on: a time just past is let go.
+    const now = this.now();
+    const due = nextAlarmAt(alarmConfig(widget.config), now - ALARM_GRACE_MS);
+    await this.setWidgetState(widgetId, { on, lastFiredAt: on && due <= now ? due : state.lastFiredAt });
+  }
+
+  /** The alarm's time came: it rings once for this occurrence, and stays until dismissed. */
+  private async alarmRings(widgetId: string, at: number): Promise<void> {
+    const widget = this.builtin(widgetId, "alarm");
+    if (!widget) return;
+    const state = alarmState(widget.state);
+    const late = this.now() - at;
+    if (!state.on || state.lastFiredAt === at || late > ALARM_GRACE_MS) {
+      if (this.state.dashboards) this.reconcile(this.state.dashboards);
+      return;
+    }
+    const config = alarmConfig(widget.config);
+    await this.setWidgetState(widgetId, { ...state, lastFiredAt: at });
+    this.notify(widgetId, config.label ?? "Alarm", `It's ${config.time}.`, true);
+    if (config.sound) {
+      try {
+        this.chime();
+      } catch {
+        // No sound: the notice still shows.
+      }
     }
   }
 
@@ -436,8 +589,13 @@ export class FakeCore implements Core {
 
   // ---- notifications -------------------------------------------------------------------------
 
-  private notify(widgetId: string, title: string, body: string): void {
-    this.set({ notices: [...this.state.notices, { id: nextId("n"), widgetId, title, body }].slice(-3) });
+  /** A notice; the last three stay, and a sticky one (an alarm) until dismissed whatever comes after. */
+  private notify(widgetId: string, title: string, body: string, sticky = false): void {
+    const notice: Notice = sticky ? { id: nextId("n"), widgetId, title, body, sticky } : { id: nextId("n"), widgetId, title, body };
+    const all = [...this.state.notices, notice];
+    const passing = all.filter((n) => !n.sticky);
+    const drop = new Set(passing.slice(0, Math.max(0, passing.length - 3)).map((n) => n.id));
+    this.set({ notices: all.filter((n) => !drop.has(n.id)) });
   }
 
   async dismissNotice(id: string): Promise<void> {

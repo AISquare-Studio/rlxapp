@@ -6,6 +6,8 @@ export interface MenuItem {
   label: string;
   onSelect: () => void;
   disabled?: boolean;
+  /** One of a choice (a tile's size): shown with a check when chosen. */
+  checked?: boolean;
 }
 
 /**
@@ -22,6 +24,7 @@ export function MoreMenu({
   onOpenChange,
   className,
   icon = "more",
+  text,
 }: {
   label: string;
   items: MenuItem[];
@@ -30,6 +33,8 @@ export function MoreMenu({
   className?: string;
   /** The button's icon: ⋯ by default. */
   icon?: IconName;
+  /** A text button instead of the icon ("Add to…"): the card's one action, as a menu. */
+  text?: string;
 }) {
   const [own, setOwn] = useState(false);
   const open = controlled ?? own;
@@ -50,7 +55,7 @@ export function MoreMenu({
     if (!open) return undefined;
     const close = openOverlay();
     const node = root.current;
-    node?.querySelector<HTMLButtonElement>("[role='menuitem']:not(:disabled)")?.focus();
+    node?.querySelector<HTMLButtonElement>("[role^='menuitem']:not(:disabled)")?.focus();
     const onPointer = (event: PointerEvent) => {
       if (node && !node.contains(event.target as Node)) setOpenRef.current(false);
     };
@@ -63,7 +68,7 @@ export function MoreMenu({
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (!open) return;
-    const entries = [...(root.current?.querySelectorAll<HTMLButtonElement>("[role='menuitem']:not(:disabled)") ?? [])];
+    const entries = [...(root.current?.querySelectorAll<HTMLButtonElement>("[role^='menuitem']:not(:disabled)") ?? [])];
     const at = entries.indexOf(document.activeElement as HTMLButtonElement);
     if (event.key === "Escape") {
       event.preventDefault();
@@ -86,14 +91,14 @@ export function MoreMenu({
       <button
         ref={button}
         type="button"
-        className="icon-button icon-button--sm more-menu__button"
+        className={text ? "button button--sm more-menu__button" : "icon-button icon-button--sm more-menu__button"}
         aria-label={label}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? id : undefined}
         onClick={() => setOpen(!open)}
       >
-        <Icon name={icon} size={16} />
+        {text ?? <Icon name={icon} size={16} />}
       </button>
       {open ? (
         <div className="more-menu__list" role="menu" id={id} aria-label={label}>
@@ -101,7 +106,8 @@ export function MoreMenu({
             <button
               key={item.label}
               type="button"
-              role="menuitem"
+              role={item.checked === undefined ? "menuitem" : "menuitemradio"}
+              aria-checked={item.checked}
               className="more-menu__item"
               disabled={item.disabled}
               onClick={() => {
@@ -112,6 +118,11 @@ export function MoreMenu({
                 item.onSelect();
               }}
             >
+              {item.checked === undefined ? null : (
+                <span className="more-menu__check" aria-hidden="true">
+                  {item.checked ? <Icon name="check" size={14} /> : null}
+                </span>
+              )}
               {item.label}
             </button>
           ))}

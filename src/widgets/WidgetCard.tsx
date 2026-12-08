@@ -1,13 +1,21 @@
 import { useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
+import type { Size } from "../core/dashboards/types.ts";
 import { Icon, type IconName } from "../ui/Icon.tsx";
+import { MoreMenu } from "../ui/MoreMenu.tsx";
+
+const SIZE_NAMES: [Size, string][] = [
+  ["s", "Small"],
+  ["m", "Medium"],
+  ["l", "Large"],
+];
 
 export interface WidgetCardProps {
   id: string;
   title: string;
   index: number;
   count: number;
-  wide?: boolean;
-  tall?: boolean;
+  /** One column, two, or the whole row. */
+  size: Size;
   status?: ReactNode;
   actions?: ReactNode;
   /** A small muted icon before the title (declarative widgets may name one). */
@@ -15,6 +23,8 @@ export interface WidgetCardProps {
   /** A quiet label after the title ("Custom HTML"). */
   badge?: string;
   onMove: (to: number) => void;
+  onResize: (size: Size) => void;
+  /** Takes it off this dashboard; the widget stays in the store. */
   onRemove: () => void;
   onDropWidget: (draggedId: string) => void;
   children: ReactNode;
@@ -42,12 +52,14 @@ function useClipped() {
 }
 
 /**
- * A widget's frame: title, status line, its own actions, and reorder/remove controls. The title
- * keeps one line; the tools take no room until hover or focus, when they show over the header's
- * end, and a title they'd cover (or that's cut off) shows in full on the header's hover or focus.
+ * A widget's tile on a dashboard: title, status line, its own actions, and its tools: move
+ * earlier and later (the keyboard's reorder; a drag by the header does the same), and a ⋯ menu
+ * with its size and "Remove from this dashboard". The title keeps one line; the tools take no
+ * room until hover or focus, when they show over the header's end, and a title they'd cover (or
+ * that's cut off) shows in full on the header's hover or focus.
  */
 export function WidgetCard(props: WidgetCardProps) {
-  const { id, title, index, count, wide, tall, status, actions, icon, badge, onMove, onRemove, onDropWidget, children } = props;
+  const { id, title, index, count, size, status, actions, icon, badge, onMove, onResize, onRemove, onDropWidget, children } = props;
   const { header, name, tools, clipped } = useClipped();
   const onDragStart = (event: DragEvent) => {
     event.dataTransfer.setData("text/x-rlx-widget", id);
@@ -62,9 +74,10 @@ export function WidgetCard(props: WidgetCardProps) {
   };
   return (
     <section
-      className={`widget${wide ? " widget--wide" : ""}${tall ? " widget--tall" : ""}`}
+      className={`widget widget--${size}`}
       aria-label={title}
       data-widget-id={id}
+      data-size={size}
       onDragOver={(e) => e.preventDefault()}
       onDrop={onDrop}
     >
@@ -93,9 +106,13 @@ export function WidgetCard(props: WidgetCardProps) {
           <button type="button" className="icon-button icon-button--sm" aria-label={`Move ${title} later`} disabled={index === count - 1} onClick={() => onMove(index + 1)}>
             <Icon name="right" size={16} />
           </button>
-          <button type="button" className="icon-button icon-button--sm" aria-label={`Remove ${title}`} onClick={onRemove}>
-            <Icon name="close" size={16} />
-          </button>
+          <MoreMenu
+            label={`${title} options`}
+            items={[
+              ...SIZE_NAMES.map(([value, sizeName]) => ({ label: sizeName, checked: size === value, onSelect: () => onResize(value) })),
+              { label: "Remove from this dashboard", onSelect: onRemove },
+            ]}
+          />
         </div>
       </header>
       {status ? <p className="widget__status">{status}</p> : null}

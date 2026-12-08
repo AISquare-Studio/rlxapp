@@ -13,7 +13,7 @@ for (const theme of ["dark", "light"] as const) {
   const label = theme === "dark" ? "rlx" : "rlx-light";
 
   // The fleet shell's screens are fleet.spec.ts's (docs/gallery/<theme>-6x-…-<width>.png).
-  test(`the Dashboard and Settings in ${label}`, async ({ page }) => {
+  test(`the dashboard Main and Settings in ${label}`, async ({ page }) => {
     await openShell(page, { theme });
     const nav = page.getByRole("navigation", { name: "Navigation" });
     await page.getByRole("heading", { level: 1, name: "Fleet" }).waitFor();

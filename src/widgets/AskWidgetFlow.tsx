@@ -25,8 +25,6 @@ import { Modal } from "../ui/Modal.tsx";
 import { DeclarativeBody } from "./declarative/DeclarativeWidget.tsx";
 import { inferLayout } from "./declarative/infer.ts";
 
-let addCounter = 0;
-
 function everyLabel(min: number): string {
   if (min === 1440) return "Once a day";
   if (min % 60 === 0) return `Every ${min / 60} h`;
@@ -54,7 +52,7 @@ function ErrorList({ errors }: { errors: SpecError[] }) {
   );
 }
 
-/** The preview card: the widget as it will look on the Dashboard, with a one-line description. */
+/** The preview card: the widget as it will look on a dashboard, with a one-line description. */
 function PreviewCard({ spec, sample }: { spec: WidgetSpec; sample: unknown }) {
   const source = spec.source.kind === "connector" ? connectorLabel(spec.source.connector) : "an agent's output";
   return (
@@ -227,7 +225,7 @@ function JsonEditor({ spec, onApply }: { spec: WidgetSpec; onApply: (next: Widge
 type Phase = "ask" | "building" | "preview" | "edit" | "failed";
 
 /** "Ask an agent to make a widget": describe, preview, then Add, Edit or Discard. */
-export function AskWidgetFlow({ onClose, onAdded }: { onClose: () => void; onAdded: (title: string) => void }) {
+export function AskWidgetFlow({ dashboardId, dashboardName, onClose, onAdded }: { dashboardId: string; dashboardName: string; onClose: () => void; onAdded: (title: string) => void }) {
   const { core } = useApp();
   const [request, setRequest] = useState("A widget with my open pull requests");
   const [phase, setPhase] = useState<Phase>("ask");
@@ -292,11 +290,9 @@ export function AskWidgetFlow({ onClose, onAdded }: { onClose: () => void; onAdd
 
   const add = () => {
     if (!spec) return;
-    addCounter += 1;
-    const id = `w-decl-${Date.now().toString(36)}-${addCounter}`;
     setBusy(true);
     core
-      .addWidget({ id, type: "declarative", spec })
+      .applyDashboards({ op: "add_widget", dashboard_id: dashboardId, widget: { kind: "declarative", spec } })
       .then(() => onAdded(spec.title))
       .catch((error: unknown) => {
         setErrors(errorsOf(error));
@@ -330,7 +326,7 @@ export function AskWidgetFlow({ onClose, onAdded }: { onClose: () => void; onAdd
           Edit
         </button>
         <button type="button" className="button button--primary" disabled={busy} onClick={add}>
-          Add to Dashboard
+          Add to {dashboardName}
         </button>
       </>
     );

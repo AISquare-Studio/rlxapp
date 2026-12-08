@@ -4,6 +4,7 @@
 //! isolation probe are kept in deprecated/src-tauri/ (the developer pivot, 2026-12-05).
 
 pub mod chrome;
+pub mod dashboards;
 pub mod engine_home;
 mod probe;
 pub mod rlx;
@@ -96,6 +97,8 @@ pub fn run() {
         .manage(rlx::Shell::default())
         // The main window, with this OS's chrome (src/chrome.rs).
         .setup(|app| {
+            // The store first: the window's first dashboards_read must find it.
+            dashboards::install(app)?;
             chrome::build_main(app)?;
             Ok(())
         })
@@ -122,7 +125,9 @@ pub fn run() {
             rlx::fleet_act,
             rlx::fleet_board,
             rlx::fleet_host,
-            rlx::fleet_set_host
+            rlx::fleet_set_host,
+            dashboards::dashboards_read,
+            dashboards::dashboards_apply
         ]);
 
     // Test builds of the fleet shell's terminals: a scripted run (src/terminal/drive.rs).
@@ -216,7 +221,10 @@ mod tests {
                 "allow-fleet-act",
                 "allow-fleet-board",
                 "allow-fleet-host",
-                "allow-fleet-set-host"
+                "allow-fleet-set-host",
+                // Dashboards (src/dashboards/): read the store, and change it as the person.
+                "allow-dashboards-read",
+                "allow-dashboards-apply"
             ])
         );
     }

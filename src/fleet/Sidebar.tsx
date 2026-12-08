@@ -5,6 +5,8 @@
  * below 70 columns: the tree is then the Fleet screen itself.
  */
 import { useState } from "react";
+import { newName, newlyCreated } from "../core/dashboards/select.ts";
+import { NameDialog } from "../screens/dashboardDialogs.tsx";
 import { useApp } from "../state/context.ts";
 import type { Screen } from "../state/model.ts";
 import { Icon } from "../ui/Icon.tsx";
@@ -162,24 +164,81 @@ function ProjectRow({ project, folded, onFold, onNavigate, screen }: { project: 
   );
 }
 
-/** The sidebar's foot: the Dashboard and Settings; Runs in the browser preview only. */
+/**
+ * The sidebar's foot: the dashboards (each one, "+ New dashboard", and "Newly created" with a
+ * count when agents made widgets no dashboard shows yet), then Settings; Runs in the browser
+ * preview only.
+ */
 export function SidebarFoot() {
-  const { screen, navigate, demo } = useApp();
-  const items: { label: string; icon: "home" | "settings" | "tasks"; screen: Screen; active: boolean }[] = [
-    { label: "Dashboard", icon: "home", screen: { name: "home" }, active: screen.name === "home" },
+  const { screen, navigate, demo, state, core, now } = useApp();
+  const [naming, setNaming] = useState(false);
+  const view = state.dashboards;
+  const current = screen.name === "home" ? (view?.dashboards.find((d) => d.id === screen.dashboardId) ?? view?.dashboards[0])?.id : undefined;
+  const fresh = view ? newlyCreated(view, now()).length : 0;
+  const items: { label: string; icon: "settings" | "tasks"; screen: Screen; active: boolean }[] = [
     { label: "Settings", icon: "settings", screen: { name: "settings" }, active: screen.name === "settings" },
   ];
   if (demo) items.unshift({ label: "Runs (preview)", icon: "tasks", screen: { name: "runs" }, active: screen.name === "runs" });
   return (
-    <ul className="side-list fleet-foot">
-      {items.map((item) => (
-        <li key={item.label}>
-          <button type="button" className={`side-link${item.active ? " is-active" : ""}`} aria-current={item.active ? "page" : undefined} onClick={() => navigate(item.screen)}>
-            <Icon name={item.icon} size={16} /> {item.label}
-          </button>
-        </li>
-      ))}
-    </ul>
+    <div className="fleet-foot">
+      <p className="dash-nav__head" id="dashboards-head">
+        Dashboards
+      </p>
+      <ul className="side-list dash-nav" aria-labelledby="dashboards-head">
+        {(view?.dashboards ?? []).map((d) => {
+          const active = d.id === current;
+          return (
+            <li key={d.id}>
+              <button type="button" className={`side-link${active ? " is-active" : ""}`} aria-current={active ? "page" : undefined} onClick={() => navigate({ name: "home", dashboardId: d.id })}>
+                <Icon name="grid" size={16} /> <span className="side-link__name">{d.name}</span>
+              </button>
+            </li>
+          );
+        })}
+        {view ? (
+          <li>
+            <button type="button" className="side-link side-link--quiet" onClick={() => setNaming(true)}>
+              <Icon name="plus" size={16} /> New dashboard
+            </button>
+          </li>
+        ) : null}
+        {view ? (
+          <li>
+            <button
+              type="button"
+              className={`side-link${screen.name === "newly" ? " is-active" : ""}`}
+              aria-current={screen.name === "newly" ? "page" : undefined}
+              aria-label={fresh ? `Newly created, ${fresh} new` : "Newly created"}
+              onClick={() => navigate({ name: "newly" })}
+            >
+              <Icon name="sparkle" size={16} /> <span className="side-link__name">Newly created</span>
+              {fresh ? <span className="fleet-count">{fresh}</span> : null}
+            </button>
+          </li>
+        ) : null}
+      </ul>
+      <ul className="side-list">
+        {items.map((item) => (
+          <li key={item.label}>
+            <button type="button" className={`side-link${item.active ? " is-active" : ""}`} aria-current={item.active ? "page" : undefined} onClick={() => navigate(item.screen)}>
+              <Icon name={item.icon} size={16} /> {item.label}
+            </button>
+          </li>
+        ))}
+      </ul>
+      {naming && view ? (
+        <NameDialog
+          title="New dashboard"
+          action="Create"
+          initial={newName(view)}
+          onSave={(name) => core.applyDashboards({ op: "create_dashboard", name })}
+          onClose={(result) => {
+            setNaming(false);
+            if (result?.id) navigate({ name: "home", dashboardId: result.id });
+          }}
+        />
+      ) : null}
+    </div>
   );
 }
 

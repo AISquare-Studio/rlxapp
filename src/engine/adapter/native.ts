@@ -3,7 +3,9 @@
  * `grep -rn "invoke(" src` matches only here (acceptance 9).
  */
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { DASHBOARDS_CHANGED, type ApplyResult, type DashboardOp, type DashboardsView } from "../../core/dashboards/types.ts";
 import type { ActionOutcome, Board, FleetAction, FleetRead, HostSetting, ReadRequest, WatchNotice } from "../../fleet/types.ts";
 import type { PaneTarget, TerminalInput, TerminalStatus, ViewEvent } from "../../terminal/types.ts";
 
@@ -112,4 +114,21 @@ export function nativeFleetHost(): Promise<HostSetting> {
 
 export function nativeFleetSetHost(value: string): Promise<HostSetting> {
   return invoke<HostSetting>("fleet_set_host", { value });
+}
+
+// ---- dashboards (src-tauri/src/dashboards; main webview only) -------------------------------
+
+/** The store as it is now. */
+export function nativeDashboardsRead(): Promise<DashboardsView> {
+  return invoke<DashboardsView>("dashboards_read");
+}
+
+/** One change, as the person using the app. Rejects with the store's calm sentence when it refuses. */
+export function nativeDashboardsApply(op: DashboardOp): Promise<ApplyResult> {
+  return invoke<ApplyResult>("dashboards_apply", { op });
+}
+
+/** Every change to the store, whoever made it (the app, or later an agent's tool): the new view. */
+export function nativeOnDashboardsChanged(listener: (view: DashboardsView) => void): Promise<() => void> {
+  return listen<DashboardsView>(DASHBOARDS_CHANGED, (event) => listener(event.payload));
 }

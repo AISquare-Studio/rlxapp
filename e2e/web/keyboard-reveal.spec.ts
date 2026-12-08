@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { openDashboard, openShell } from "./helpers.ts";
+import { openAsk, openDashboard, openShell } from "./helpers.ts";
 
 // Secondary text hidden behind hover must appear on keyboard focus too (rule-calm-design;
 // reviewer #1417 item 4). Each check reaches its target by pressing Tab, never by clicking.
@@ -39,7 +39,7 @@ test("Dashboard: a declarative widget's interval and mode, and a link's host, sh
 test("Ask an agent: the preview's interval and cost show on keyboard focus", async ({ page }) => {
   await openShell(page);
   await openDashboard(page);
-  await page.getByRole("button", { name: /Ask an agent to make a widget/ }).first().click();
+  await openAsk(page);
   const dialog = page.getByRole("dialog", { name: "Ask an agent to make a widget" });
   await dialog.getByRole("button", { name: "Make it" }).click();
   const line = dialog.locator(".decl-preview__line");

@@ -50,8 +50,8 @@ test("every screen is reachable by clicking from the fleet, where the app opens,
   await page.getByRole("region", { name: "Running" }).getByRole("button").first().click();
   await expect(page.getByTestId("task-log")).toBeVisible();
 
-  await nav.getByRole("button", { name: "Dashboard" }).click();
-  await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
+  await nav.getByRole("list", { name: "Dashboards" }).getByRole("button", { name: "Main", exact: true }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Main" })).toBeVisible();
   await twoPanes();
   // Declarative by default: rlx draws agent-made widgets itself, with no frame.
   await expect(page.getByRole("region", { name: "Open pull requests" }).getByTestId("declarative-body")).toBeVisible();

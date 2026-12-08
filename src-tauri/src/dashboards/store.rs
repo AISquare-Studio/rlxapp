@@ -1,0 +1,1222 @@
+//! The dashboards store: every dashboard and widget instance in ONE versioned JSON file,
+//! `dashboards.json` in the app's own data dir. It knows nothing of Tauri: the UI reaches it
+//! through two commands (../mod.rs) and the agents' tools will call [`Dashboards::apply`] as an
+//! agent [`Actor`].
+//!
+//! - **One gate.** Every change is an [`Op`]. It runs on a copy; the copy is checked (names, caps,
+//!   the spec validator, the catalog's schemas) and written whole, atomically (a temp file in the
+//!   same dir, synced, then renamed over the old one). A refused op writes nothing.
+//! - **The user's confirm.** An agent can ask to delete a dashboard or a widget
+//!   (`request_delete`); only the app's own `resolve_pending` does it. Deleting, discarding,
+//!   timers' state and the migration are the person's alone ([`AGENT_OPS`]).
+//! - **A file it can't read** is never written over: it is renamed to `dashboards.json.bad-<ms>`,
+//!   the store starts empty, and the view's `notice` says so once.
+
+use super::catalog;
+use super::spec::{self, SpecError, error_line, is_control, js_trim};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::hash::{BuildHasher, Hasher};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
+
+pub const STORE_VERSION: u32 = 1;
+pub const FILE_NAME: &str = "dashboards.json";
+pub const MAX_DASHBOARDS: usize = 50;
+pub const MAX_WIDGETS: usize = 200;
+pub const MAX_PENDING: usize = 100;
+/// A widget's spec, serialized. (The spec validator's own limit is lower: 16 KB.)
+pub const MAX_SPEC_BYTES: usize = 64 * 1024;
+/// The whole file, as written.
+pub const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
+/// A dashboard's name, in characters.
+pub const MAX_NAME: usize = 60;
+/// An agent's label, in characters.
+pub const MAX_LABEL: usize = 64;
+
+/// The ops an agent may send. Everything else is the person's, in the app.
+pub const AGENT_OPS: [&str; 10] = [
+    "create_dashboard",
+    "rename_dashboard",
+    "clone_dashboard",
+    "add_widget",
+    "update_widget",
+    "place_widget",
+    "unplace_widget",
+    "move_widget",
+    "resize_widget",
+    "request_delete",
+];
+
+pub const AGENT_REFUSED: &str = "Only the person using the app can do that.";
+pub const BAD_LABEL: &str =
+    "An agent's label is 1 to 64 letters, digits, dots, dashes or underscores.";
+pub const READ_ONLY: &str =
+    "rlx couldn't set the unreadable dashboards file aside, so it won't write over it.";
+const NO_DASHBOARD: &str = "That dashboard isn't there any more.";
+const NO_WIDGET: &str = "That widget isn't there any more.";
+const NO_REQUEST: &str = "That request isn't there any more.";
+const NOT_ON_IT: &str = "That widget isn't on this dashboard.";
+
+// ---- the file's shape ------------------------------------------------------------------------
+
+/// Who made a change: the person in the app, or a fleet agent by its label.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Actor {
+    User,
+    Agent(String),
+}
+
+impl Actor {
+    /// An agent by its label: 1 to 64 letters, digits, `.`, `_` or `-`.
+    pub fn agent(label: &str) -> Result<Self, String> {
+        let ok = (1..=MAX_LABEL).contains(&label.len())
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+        if ok {
+            Ok(Self::Agent(label.to_owned()))
+        } else {
+            Err(BAD_LABEL.into())
+        }
+    }
+
+    /// "user" or "agent:<label>".
+    pub fn parse(text: &str) -> Result<Self, String> {
+        match text {
+            "user" => Ok(Self::User),
+            _ => match text.strip_prefix("agent:") {
+                Some(label) => Self::agent(label),
+                None => Err(BAD_LABEL.into()),
+            },
+        }
+    }
+
+    pub fn is_agent(&self) -> bool {
+        matches!(self, Self::Agent(_))
+    }
+}
+
+impl std::fmt::Display for Actor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::User => f.write_str("user"),
+            Self::Agent(label) => write!(f, "agent:{label}"),
+        }
+    }
+}
+
+impl Serialize for Actor {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for Actor {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Self::parse(&text).map_err(serde::de::Error::custom)
+    }
+}
+
+/// A tile's size: one column, two, or the whole row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Size {
+    S,
+    M,
+    L,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Placement {
+    pub widget_id: String,
+    pub order: u32,
+    pub size: Size,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Dashboard {
+    pub id: String,
+    pub name: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub placements: Vec<Placement>,
+}
+
+/// A widget's body: a built-in by its catalog id, config and state, or a declarative spec.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Body {
+    Builtin {
+        #[serde(rename = "type")]
+        widget_type: String,
+        config: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<Value>,
+    },
+    Declarative {
+        spec: Value,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Widget {
+    pub id: String,
+    #[serde(flatten)]
+    pub body: Body,
+    pub created_at: String,
+    pub created_by: Actor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PendingAction {
+    DeleteDashboard,
+    DeleteWidget,
+}
+
+/// An action waiting on the user's confirm in the app.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Pending {
+    pub id: String,
+    pub action: PendingAction,
+    pub target: String,
+    pub requested_by: Actor,
+    pub requested_at: String,
+}
+
+/// The file, version 1.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StoreFile {
+    pub version: u32,
+    #[serde(default)]
+    pub migrated: bool,
+    #[serde(default)]
+    pub dashboards: Vec<Dashboard>,
+    #[serde(default)]
+    pub widgets: Vec<Widget>,
+    #[serde(default)]
+    pub pending: Vec<Pending>,
+}
+
+impl Default for StoreFile {
+    fn default() -> Self {
+        Self {
+            version: STORE_VERSION,
+            migrated: false,
+            dashboards: vec![],
+            widgets: vec![],
+            pending: vec![],
+        }
+    }
+}
+
+/// What the UI reads: the file, this launch's write count, the stored widgets that fail
+/// today's checks (never run; their tiles say why) and the one-time notice.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct View {
+    pub version: u32,
+    pub rev: u64,
+    pub migrated: bool,
+    pub dashboards: Vec<Dashboard>,
+    pub widgets: Vec<Widget>,
+    pub pending: Vec<Pending>,
+    pub problems: BTreeMap<String, String>,
+    pub notice: Option<String>,
+}
+
+// ---- the ops ---------------------------------------------------------------------------------
+
+/// A present key's value, null included (serde's default would read null as absent).
+fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
+}
+
+/// A new widget.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum NewWidget {
+    Builtin {
+        #[serde(rename = "type")]
+        widget_type: String,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        config: Option<Value>,
+    },
+    Declarative {
+        spec: Value,
+    },
+}
+
+/// One of the old Dashboard's widgets, for the one-time migration.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LegacyWidget {
+    #[serde(rename = "type")]
+    pub widget_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec: Option<Value>,
+}
+
+/// Every change to the store (src/core/dashboards/types.ts's DashboardOp).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Op {
+    CreateDashboard {
+        name: String,
+    },
+    RenameDashboard {
+        id: String,
+        name: String,
+    },
+    /// Copies the placements. The widgets are shared, unless `duplicate_widgets`: then each placed
+    /// widget is copied too (new ids, fresh state).
+    CloneDashboard {
+        id: String,
+        name: String,
+        duplicate_widgets: bool,
+    },
+    /// Its widgets stay in the store.
+    DeleteDashboard {
+        id: String,
+    },
+    /// Makes a widget, and places it at the end of `dashboard_id` when given.
+    AddWidget {
+        widget: NewWidget,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dashboard_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<Size>,
+    },
+    /// A built-in's new config (its state starts fresh) or a declarative widget's new spec.
+    UpdateWidget {
+        id: String,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        config: Option<Value>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        spec: Option<Value>,
+    },
+    /// A built-in's own state; null clears it.
+    SetWidgetState {
+        id: String,
+        #[serde(default)]
+        state: Value,
+    },
+    /// Removes the widget from the store and from every dashboard.
+    DiscardWidget {
+        id: String,
+    },
+    PlaceWidget {
+        dashboard_id: String,
+        widget_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<Size>,
+    },
+    /// Off this dashboard; the widget stays in the store.
+    UnplaceWidget {
+        dashboard_id: String,
+        widget_id: String,
+    },
+    MoveWidget {
+        dashboard_id: String,
+        widget_id: String,
+        to: i64,
+    },
+    ResizeWidget {
+        dashboard_id: String,
+        widget_id: String,
+        size: Size,
+    },
+    /// Asks the person to confirm a delete in the app.
+    RequestDelete {
+        action: PendingAction,
+        target: String,
+    },
+    /// The app's Delete (`confirm`) or Keep: the only way a requested delete happens.
+    ResolvePending {
+        id: String,
+        confirm: bool,
+    },
+    /// Once: the old Dashboard's widgets, in order, into a dashboard named "Main".
+    Migrate {
+        widgets: Vec<LegacyWidget>,
+    },
+    /// The notice was shown.
+    AckNotice,
+}
+
+impl Op {
+    /// The op's wire name.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::CreateDashboard { .. } => "create_dashboard",
+            Self::RenameDashboard { .. } => "rename_dashboard",
+            Self::CloneDashboard { .. } => "clone_dashboard",
+            Self::DeleteDashboard { .. } => "delete_dashboard",
+            Self::AddWidget { .. } => "add_widget",
+            Self::UpdateWidget { .. } => "update_widget",
+            Self::SetWidgetState { .. } => "set_widget_state",
+            Self::DiscardWidget { .. } => "discard_widget",
+            Self::PlaceWidget { .. } => "place_widget",
+            Self::UnplaceWidget { .. } => "unplace_widget",
+            Self::MoveWidget { .. } => "move_widget",
+            Self::ResizeWidget { .. } => "resize_widget",
+            Self::RequestDelete { .. } => "request_delete",
+            Self::ResolvePending { .. } => "resolve_pending",
+            Self::Migrate { .. } => "migrate",
+            Self::AckNotice => "ack_notice",
+        }
+    }
+}
+
+/// An applied op: the new view, and the id it made (a dashboard, a widget or a request).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Applied {
+    pub view: View,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+}
+
+// ---- time and ids ----------------------------------------------------------------------------
+
+/// Milliseconds since the Unix epoch, now.
+pub fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// RFC 3339 in UTC with milliseconds: 2026-12-08T09:30:00.000Z (what JavaScript's
+/// `toISOString` gives).
+pub fn timestamp(ms: u64) -> String {
+    let days = (ms / 86_400_000) as i64;
+    let rest = ms % 86_400_000;
+    // Howard Hinnant's civil_from_days.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        rest / 3_600_000,
+        rest / 60_000 % 60,
+        rest / 1000 % 60,
+        rest % 1000
+    )
+}
+
+const ID_ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// A new id: the prefix and 10 random lowercase base32 characters, none the store has.
+fn new_id(prefix: &str, taken: impl Fn(&str) -> bool) -> String {
+    loop {
+        let mut hasher = std::hash::RandomState::new().build_hasher();
+        hasher.write_u64(ID_COUNTER.fetch_add(1, Ordering::Relaxed));
+        hasher.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos()),
+        );
+        let mut bits = hasher.finish();
+        let mut id = String::with_capacity(prefix.len() + 11);
+        id.push_str(prefix);
+        id.push('_');
+        for _ in 0..10 {
+            id.push(char::from(ID_ALPHABET[(bits & 31) as usize]));
+            bits >>= 5;
+        }
+        if !taken(&id) {
+            return id;
+        }
+    }
+}
+
+// ---- checks ----------------------------------------------------------------------------------
+
+/// A dashboard's name, trimmed, or why it can't be one. `except` is the dashboard being renamed.
+fn check_name(file: &StoreFile, raw: &str, except: Option<&str>) -> Result<String, String> {
+    let name = js_trim(raw);
+    if name.is_empty() {
+        return Err("A dashboard needs a name.".into());
+    }
+    if name.chars().count() > MAX_NAME {
+        return Err(format!(
+            "A dashboard's name can be at most {MAX_NAME} characters."
+        ));
+    }
+    if name
+        .chars()
+        .any(|c| is_control(c) || c == '\n' || c == '\t')
+    {
+        return Err("A dashboard's name can't contain control characters.".into());
+    }
+    let lower = name.to_lowercase();
+    if file
+        .dashboards
+        .iter()
+        .any(|d| Some(d.id.as_str()) != except && d.name.to_lowercase() == lower)
+    {
+        return Err(format!("There's already a dashboard called “{name}”."));
+    }
+    Ok(name.to_owned())
+}
+
+/// A spec the store keeps: under 64 KB, then through the validator.
+fn check_spec(spec: &Value) -> Result<(), String> {
+    let size = serde_json::to_string(spec).map_or(usize::MAX, |t| t.len());
+    if size > MAX_SPEC_BYTES {
+        return Err("That widget's description is over 64 KB.".into());
+    }
+    spec::validate_spec(spec).map_err(|errors| {
+        format!(
+            "The widget description isn't valid: {}",
+            error_line(&errors)
+        )
+    })
+}
+
+/// A built-in's config with its defaults, or why not.
+fn check_builtin(widget_type: &str, config: Option<&Value>) -> Result<Value, String> {
+    let Some(entry) = catalog::entry(widget_type) else {
+        return Err(format!(
+            "There's no built-in widget called “{widget_type}”."
+        ));
+    };
+    catalog::check_config(widget_type, config).map_err(|errors| {
+        format!(
+            "The {} settings aren't valid: {}",
+            entry.title,
+            error_line(&errors)
+        )
+    })
+}
+
+/// Why a stored widget fails today's checks, if it does.
+fn problem(widget: &Widget) -> Option<String> {
+    let errors: Vec<SpecError> = match &widget.body {
+        Body::Builtin {
+            widget_type,
+            config,
+            state,
+        } => match catalog::check_config(widget_type, Some(config)) {
+            Err(errors) => errors,
+            Ok(_) => catalog::check_state(widget_type, state.as_ref()),
+        },
+        Body::Declarative { spec } => spec::validate_spec(spec).err().unwrap_or_default(),
+    };
+    (!errors.is_empty()).then(|| error_line(&errors))
+}
+
+fn default_size(body: &Body) -> Size {
+    match body {
+        Body::Builtin { widget_type, .. } => {
+            match catalog::entry(widget_type).map(|e| e.size.as_str()) {
+                Some("s") => Size::S,
+                Some("l") => Size::L,
+                _ => Size::M,
+            }
+        }
+        Body::Declarative { .. } => Size::M,
+    }
+}
+
+// ---- the store -------------------------------------------------------------------------------
+
+type Clock = Box<dyn Fn() -> u64 + Send + Sync>;
+type OnChange = Box<dyn Fn(&View) + Send + Sync>;
+
+struct Inner {
+    file: StoreFile,
+    rev: u64,
+    problems: BTreeMap<String, String>,
+    notice: Option<String>,
+    /// Set when an unreadable file couldn't be set aside: nothing is written then.
+    read_only: bool,
+}
+
+/// The store. One per app; the UI's commands and (later) the agents' tools share it.
+pub struct Dashboards {
+    path: PathBuf,
+    now: Clock,
+    on_change: Option<OnChange>,
+    inner: Mutex<Inner>,
+}
+
+/// What an op did to the copy.
+enum Outcome {
+    /// Write the copy; the op made this id, if any.
+    Write(Option<String>),
+    /// Nothing changed (a request already waiting, a migration already done).
+    Same(Option<String>),
+}
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+impl Dashboards {
+    /// Opens (or starts) the store in `dir`. `now` gives milliseconds since the epoch;
+    /// `on_change` hears every change, whoever made it, after it is written.
+    pub fn open(dir: PathBuf, now: Clock, on_change: Option<OnChange>) -> Self {
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join(FILE_NAME);
+        remove_temps(&dir);
+        let (file, notice, read_only) = load(&path, now());
+        let mut inner = Inner {
+            file,
+            rev: 1,
+            problems: BTreeMap::new(),
+            notice,
+            read_only,
+        };
+        tidy(&mut inner.file);
+        inner.problems = problems(&inner.file);
+        Self {
+            path,
+            now,
+            on_change,
+            inner: Mutex::new(inner),
+        }
+    }
+
+    /// Where the file is.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub fn view(&self) -> View {
+        view_of(&self.lock())
+    }
+
+    /// Applies one op as `actor`: checked, written atomically, then announced. A refusal is one
+    /// calm sentence, and nothing is written.
+    pub fn apply(&self, op: Op, actor: &Actor) -> Result<Applied, String> {
+        if actor.is_agent() && !AGENT_OPS.contains(&op.name()) {
+            return Err(AGENT_REFUSED.into());
+        }
+        let (view, id) = {
+            let mut inner = self.lock();
+            if matches!(op, Op::AckNotice) {
+                if inner.notice.take().is_none() {
+                    return Ok(Applied {
+                        view: view_of(&inner),
+                        id: None,
+                    });
+                }
+                inner.rev += 1;
+                (view_of(&inner), None)
+            } else {
+                if inner.read_only {
+                    return Err(READ_ONLY.into());
+                }
+                let mut file = inner.file.clone();
+                let now = timestamp((self.now)());
+                match run(&mut file, op, actor, &now)? {
+                    Outcome::Same(id) => {
+                        return Ok(Applied {
+                            view: view_of(&inner),
+                            id,
+                        });
+                    }
+                    Outcome::Write(id) => {
+                        caps(&file)?;
+                        let bytes = serde_json::to_vec_pretty(&file)
+                            .map_err(|e| format!("rlx couldn't save your dashboards: {e}"))?;
+                        if bytes.len() > MAX_FILE_BYTES {
+                            return Err("That change would make the dashboards file larger than 2 MB, so it wasn't made.".into());
+                        }
+                        write_atomically(&self.path, &bytes)
+                            .map_err(|e| format!("rlx couldn't save your dashboards: {e}"))?;
+                        inner.problems = problems(&file);
+                        inner.file = file;
+                        inner.rev += 1;
+                        (view_of(&inner), id)
+                    }
+                }
+            }
+        };
+        if let Some(on_change) = &self.on_change {
+            on_change(&view);
+        }
+        Ok(Applied { view, id })
+    }
+}
+
+fn view_of(inner: &Inner) -> View {
+    View {
+        version: inner.file.version,
+        rev: inner.rev,
+        migrated: inner.file.migrated,
+        dashboards: inner.file.dashboards.clone(),
+        widgets: inner.file.widgets.clone(),
+        pending: inner.file.pending.clone(),
+        problems: inner.problems.clone(),
+        notice: inner.notice.clone(),
+    }
+}
+
+fn problems(file: &StoreFile) -> BTreeMap<String, String> {
+    file.widgets
+        .iter()
+        .filter_map(|w| problem(w).map(|p| (w.id.clone(), p)))
+        .collect()
+}
+
+/// A loaded file made consistent: placements of missing widgets dropped, one per widget,
+/// in order, numbered 0, 1, 2…
+fn tidy(file: &mut StoreFile) {
+    let ids: std::collections::HashSet<String> =
+        file.widgets.iter().map(|w| w.id.clone()).collect();
+    for dashboard in &mut file.dashboards {
+        dashboard.placements.sort_by_key(|p| p.order);
+        let mut seen = std::collections::HashSet::new();
+        dashboard
+            .placements
+            .retain(|p| ids.contains(&p.widget_id) && seen.insert(p.widget_id.clone()));
+        renumber(&mut dashboard.placements);
+    }
+}
+
+fn renumber(placements: &mut [Placement]) {
+    for (i, placement) in placements.iter_mut().enumerate() {
+        placement.order = i as u32;
+    }
+}
+
+fn caps(file: &StoreFile) -> Result<(), String> {
+    if file.dashboards.len() > MAX_DASHBOARDS {
+        return Err(format!(
+            "You have {MAX_DASHBOARDS} dashboards, the most rlx keeps. Delete one first."
+        ));
+    }
+    if file.widgets.len() > MAX_WIDGETS {
+        return Err(format!(
+            "rlx keeps at most {MAX_WIDGETS} widgets. Discard one first."
+        ));
+    }
+    if file.pending.len() > MAX_PENDING {
+        return Err("Too many requests are waiting for you. Answer some first.".into());
+    }
+    Ok(())
+}
+
+/// Reads the file. One it can't read is set aside (never written over) and the store starts
+/// empty, with a notice; if it can't be set aside, the store won't write at all.
+fn load(path: &Path, now_ms: u64) -> (StoreFile, Option<String>, bool) {
+    let text = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return (StoreFile::default(), None, false);
+        }
+        Err(_) => vec![],
+    };
+    let parsed = serde_json::from_slice::<StoreFile>(&text)
+        .ok()
+        .filter(|f| f.version == STORE_VERSION);
+    if let Some(file) = parsed {
+        return (file, None, false);
+    }
+    let mut aside = path.with_file_name(format!("{FILE_NAME}.bad-{now_ms}"));
+    let mut n = 1;
+    while aside.exists() {
+        aside = path.with_file_name(format!("{FILE_NAME}.bad-{now_ms}-{n}"));
+        n += 1;
+    }
+    match std::fs::rename(path, &aside) {
+        Ok(()) => {
+            let name = aside
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let notice = format!(
+                "Your dashboards file couldn't be read, so rlx kept it as {name} and started fresh."
+            );
+            (StoreFile::default(), Some(notice), false)
+        }
+        Err(_) => (StoreFile::default(), Some(READ_ONLY.into()), true),
+    }
+}
+
+/// Temp files a write that never finished left behind.
+fn remove_temps(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let prefix = format!("{FILE_NAME}.tmp-");
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Writes `bytes` to `path` whole or not at all: a temp file in the same dir, synced, then
+/// renamed over the old one.
+fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let temp = path.with_file_name(format!(
+        "{FILE_NAME}.tmp-{}-{}",
+        std::process::id(),
+        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let result = (|| {
+        let mut file = std::fs::File::create(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    #[cfg(unix)]
+    if result.is_ok()
+        && let Some(dir) = path.parent()
+        && let Ok(dir) = std::fs::File::open(dir)
+    {
+        let _ = dir.sync_all();
+    }
+    result
+}
+
+// ---- running an op on a copy -----------------------------------------------------------------
+
+fn dashboard_mut<'a>(file: &'a mut StoreFile, id: &str) -> Result<&'a mut Dashboard, String> {
+    file.dashboards
+        .iter_mut()
+        .find(|d| d.id == id)
+        .ok_or_else(|| NO_DASHBOARD.into())
+}
+
+fn widget_index(file: &StoreFile, id: &str) -> Result<usize, String> {
+    file.widgets
+        .iter()
+        .position(|w| w.id == id)
+        .ok_or_else(|| NO_WIDGET.into())
+}
+
+fn new_dashboard(file: &StoreFile, name: String, now: &str) -> Dashboard {
+    Dashboard {
+        id: new_id("d", |id| file.dashboards.iter().any(|d| d.id == id)),
+        name,
+        created_at: now.to_owned(),
+        updated_at: now.to_owned(),
+        placements: vec![],
+    }
+}
+
+fn new_widget_id(file: &StoreFile) -> String {
+    new_id("w", |id| file.widgets.iter().any(|w| w.id == id))
+}
+
+fn place(
+    file: &mut StoreFile,
+    dashboard_id: &str,
+    widget_id: &str,
+    size: Option<Size>,
+    now: &str,
+) -> Result<(), String> {
+    let index = widget_index(file, widget_id)?;
+    let size = size.unwrap_or_else(|| default_size(&file.widgets[index].body));
+    let dashboard = dashboard_mut(file, dashboard_id)?;
+    if dashboard
+        .placements
+        .iter()
+        .any(|p| p.widget_id == widget_id)
+    {
+        return Err("That widget is already on this dashboard.".into());
+    }
+    dashboard.placements.push(Placement {
+        widget_id: widget_id.to_owned(),
+        order: 0,
+        size,
+    });
+    renumber(&mut dashboard.placements);
+    dashboard.updated_at = now.to_owned();
+    Ok(())
+}
+
+fn placement_index(dashboard: &Dashboard, widget_id: &str) -> Result<usize, String> {
+    dashboard
+        .placements
+        .iter()
+        .position(|p| p.widget_id == widget_id)
+        .ok_or_else(|| NOT_ON_IT.into())
+}
+
+fn delete_dashboard(file: &mut StoreFile, id: &str) -> Result<(), String> {
+    let index = file
+        .dashboards
+        .iter()
+        .position(|d| d.id == id)
+        .ok_or(NO_DASHBOARD)?;
+    file.dashboards.remove(index);
+    file.pending.retain(|p| p.target != id);
+    Ok(())
+}
+
+fn discard_widget(file: &mut StoreFile, id: &str, now: &str) -> Result<(), String> {
+    let index = widget_index(file, id)?;
+    file.widgets.remove(index);
+    for dashboard in &mut file.dashboards {
+        let before = dashboard.placements.len();
+        dashboard.placements.retain(|p| p.widget_id != id);
+        if dashboard.placements.len() != before {
+            renumber(&mut dashboard.placements);
+            dashboard.updated_at = now.to_owned();
+        }
+    }
+    file.pending.retain(|p| p.target != id);
+    Ok(())
+}
+
+/// "Main", or "Main 2", "Main 3"… if that's taken.
+fn free_name(file: &StoreFile, base: &str) -> String {
+    let taken = |name: &str| {
+        file.dashboards
+            .iter()
+            .any(|d| d.name.to_lowercase() == name.to_lowercase())
+    };
+    if !taken(base) {
+        return base.to_owned();
+    }
+    (2..)
+        .map(|n| format!("{base} {n}"))
+        .find(|name| !taken(name))
+        .unwrap_or_else(|| base.to_owned())
+}
+
+fn run(file: &mut StoreFile, op: Op, actor: &Actor, now: &str) -> Result<Outcome, String> {
+    match op {
+        Op::CreateDashboard { name } => {
+            if file.dashboards.len() >= MAX_DASHBOARDS {
+                caps_dashboards()?;
+            }
+            let name = check_name(file, &name, None)?;
+            let dashboard = new_dashboard(file, name, now);
+            let id = dashboard.id.clone();
+            file.dashboards.push(dashboard);
+            Ok(Outcome::Write(Some(id)))
+        }
+        Op::RenameDashboard { id, name } => {
+            let name = check_name(file, &name, Some(&id))?;
+            let dashboard = dashboard_mut(file, &id)?;
+            dashboard.name = name;
+            dashboard.updated_at = now.to_owned();
+            Ok(Outcome::Write(None))
+        }
+        Op::CloneDashboard {
+            id,
+            name,
+            duplicate_widgets,
+        } => {
+            let source = file
+                .dashboards
+                .iter()
+                .find(|d| d.id == id)
+                .cloned()
+                .ok_or(NO_DASHBOARD)?;
+            if file.dashboards.len() >= MAX_DASHBOARDS {
+                caps_dashboards()?;
+            }
+            let name = check_name(file, &name, None)?;
+            let mut dashboard = new_dashboard(file, name, now);
+            dashboard.placements = source.placements.clone();
+            if duplicate_widgets {
+                if file.widgets.len() + source.placements.len() > MAX_WIDGETS {
+                    caps_widgets()?;
+                }
+                for placement in &mut dashboard.placements {
+                    let index = widget_index(file, &placement.widget_id)?;
+                    let mut body = file.widgets[index].body.clone();
+                    if let Body::Builtin { state, .. } = &mut body {
+                        *state = None;
+                    }
+                    let copy = Widget {
+                        id: new_widget_id(file),
+                        body,
+                        created_at: now.to_owned(),
+                        created_by: actor.clone(),
+                    };
+                    placement.widget_id = copy.id.clone();
+                    file.widgets.push(copy);
+                }
+            }
+            let id = dashboard.id.clone();
+            file.dashboards.push(dashboard);
+            Ok(Outcome::Write(Some(id)))
+        }
+        Op::DeleteDashboard { id } => {
+            delete_dashboard(file, &id)?;
+            Ok(Outcome::Write(None))
+        }
+        Op::AddWidget {
+            widget,
+            dashboard_id,
+            size,
+        } => {
+            if let Some(dashboard_id) = &dashboard_id {
+                dashboard_mut(file, dashboard_id)?;
+            }
+            if file.widgets.len() >= MAX_WIDGETS {
+                caps_widgets()?;
+            }
+            let body = match widget {
+                NewWidget::Builtin {
+                    widget_type,
+                    config,
+                } => Body::Builtin {
+                    config: check_builtin(&widget_type, config.as_ref())?,
+                    widget_type,
+                    state: None,
+                },
+                NewWidget::Declarative { spec } => {
+                    check_spec(&spec)?;
+                    Body::Declarative { spec }
+                }
+            };
+            let id = new_widget_id(file);
+            file.widgets.push(Widget {
+                id: id.clone(),
+                body,
+                created_at: now.to_owned(),
+                created_by: actor.clone(),
+            });
+            if let Some(dashboard_id) = dashboard_id {
+                place(file, &dashboard_id, &id, size, now)?;
+            }
+            Ok(Outcome::Write(Some(id)))
+        }
+        Op::UpdateWidget { id, config, spec } => {
+            let index = widget_index(file, &id)?;
+            match &mut file.widgets[index].body {
+                Body::Builtin {
+                    widget_type,
+                    config: current,
+                    state,
+                } => {
+                    if spec.is_some() {
+                        return Err("A built-in widget changes by its config.".into());
+                    }
+                    if let Some(config) = config {
+                        *current = check_builtin(widget_type, Some(&config))?;
+                        *state = None;
+                    }
+                }
+                Body::Declarative { spec: current } => {
+                    if config.is_some() {
+                        return Err("A declarative widget changes by its spec.".into());
+                    }
+                    if let Some(spec) = spec {
+                        check_spec(&spec)?;
+                        *current = spec;
+                    }
+                }
+            }
+            Ok(Outcome::Write(None))
+        }
+        Op::SetWidgetState { id, state } => {
+            let index = widget_index(file, &id)?;
+            let Body::Builtin {
+                widget_type,
+                state: current,
+                ..
+            } = &mut file.widgets[index].body
+            else {
+                return Err("Only built-in widgets have state.".into());
+            };
+            let errors = catalog::check_state(widget_type, Some(&state));
+            if !errors.is_empty() {
+                return Err(format!(
+                    "That widget's state isn't valid: {}",
+                    error_line(&errors)
+                ));
+            }
+            *current = (!state.is_null()).then_some(state);
+            Ok(Outcome::Write(None))
+        }
+        Op::DiscardWidget { id } => {
+            discard_widget(file, &id, now)?;
+            Ok(Outcome::Write(None))
+        }
+        Op::PlaceWidget {
+            dashboard_id,
+            widget_id,
+            size,
+        } => {
+            place(file, &dashboard_id, &widget_id, size, now)?;
+            Ok(Outcome::Write(None))
+        }
+        Op::UnplaceWidget {
+            dashboard_id,
+            widget_id,
+        } => {
+            let dashboard = dashboard_mut(file, &dashboard_id)?;
+            let index = placement_index(dashboard, &widget_id)?;
+            dashboard.placements.remove(index);
+            renumber(&mut dashboard.placements);
+            dashboard.updated_at = now.to_owned();
+            Ok(Outcome::Write(None))
+        }
+        Op::MoveWidget {
+            dashboard_id,
+            widget_id,
+            to,
+        } => {
+            let dashboard = dashboard_mut(file, &dashboard_id)?;
+            let from = placement_index(dashboard, &widget_id)?;
+            let last = dashboard.placements.len() as i64 - 1;
+            let to = to.clamp(0, last.max(0)) as usize;
+            let moved = dashboard.placements.remove(from);
+            dashboard.placements.insert(to, moved);
+            renumber(&mut dashboard.placements);
+            dashboard.updated_at = now.to_owned();
+            Ok(Outcome::Write(None))
+        }
+        Op::ResizeWidget {
+            dashboard_id,
+            widget_id,
+            size,
+        } => {
+            let dashboard = dashboard_mut(file, &dashboard_id)?;
+            let index = placement_index(dashboard, &widget_id)?;
+            dashboard.placements[index].size = size;
+            dashboard.updated_at = now.to_owned();
+            Ok(Outcome::Write(None))
+        }
+        Op::RequestDelete { action, target } => {
+            let exists = match action {
+                PendingAction::DeleteDashboard => file.dashboards.iter().any(|d| d.id == target),
+                PendingAction::DeleteWidget => file.widgets.iter().any(|w| w.id == target),
+            };
+            if !exists {
+                return Err(match action {
+                    PendingAction::DeleteDashboard => NO_DASHBOARD.into(),
+                    PendingAction::DeleteWidget => NO_WIDGET.into(),
+                });
+            }
+            if let Some(waiting) = file
+                .pending
+                .iter()
+                .find(|p| p.action == action && p.target == target)
+            {
+                return Ok(Outcome::Same(Some(waiting.id.clone())));
+            }
+            if file.pending.len() >= MAX_PENDING {
+                return Err("Too many requests are waiting for you. Answer some first.".into());
+            }
+            let id = new_id("p", |id| file.pending.iter().any(|p| p.id == id));
+            file.pending.push(Pending {
+                id: id.clone(),
+                action,
+                target,
+                requested_by: actor.clone(),
+                requested_at: now.to_owned(),
+            });
+            Ok(Outcome::Write(Some(id)))
+        }
+        Op::ResolvePending { id, confirm } => {
+            let index = file
+                .pending
+                .iter()
+                .position(|p| p.id == id)
+                .ok_or(NO_REQUEST)?;
+            let request = file.pending.remove(index);
+            if confirm {
+                match request.action {
+                    PendingAction::DeleteDashboard => {
+                        if file.dashboards.iter().any(|d| d.id == request.target) {
+                            delete_dashboard(file, &request.target)?;
+                        }
+                    }
+                    PendingAction::DeleteWidget => {
+                        if file.widgets.iter().any(|w| w.id == request.target) {
+                            discard_widget(file, &request.target, now)?;
+                        }
+                    }
+                }
+            }
+            Ok(Outcome::Write(None))
+        }
+        Op::Migrate { widgets } => {
+            if file.migrated {
+                return Ok(Outcome::Same(None));
+            }
+            if file.dashboards.len() >= MAX_DASHBOARDS {
+                caps_dashboards()?;
+            }
+            let name = free_name(file, "Main");
+            let mut dashboard = new_dashboard(file, name, now);
+            for legacy in widgets {
+                if file.widgets.len() >= MAX_WIDGETS {
+                    break;
+                }
+                let body = match (legacy.widget_type.as_str(), legacy.spec) {
+                    ("clock" | "timer" | "pomodoro", _) => Body::Builtin {
+                        config: check_builtin(&legacy.widget_type, None)?,
+                        widget_type: legacy.widget_type,
+                        state: None,
+                    },
+                    ("declarative", Some(spec)) if check_spec(&spec).is_ok() => {
+                        Body::Declarative { spec }
+                    }
+                    // "Ask an agent", an unknown kind, or a spec that fails: left in the old entry.
+                    _ => continue,
+                };
+                let size = default_size(&body);
+                let id = new_widget_id(file);
+                file.widgets.push(Widget {
+                    id: id.clone(),
+                    body,
+                    created_at: now.to_owned(),
+                    created_by: Actor::User,
+                });
+                dashboard.placements.push(Placement {
+                    widget_id: id,
+                    order: 0,
+                    size,
+                });
+            }
+            renumber(&mut dashboard.placements);
+            let id = dashboard.id.clone();
+            file.dashboards.push(dashboard);
+            file.migrated = true;
+            Ok(Outcome::Write(Some(id)))
+        }
+        // Handled before a copy is made: it writes nothing.
+        Op::AckNotice => Ok(Outcome::Same(None)),
+    }
+}
+
+fn caps_dashboards() -> Result<(), String> {
+    Err(format!(
+        "You have {MAX_DASHBOARDS} dashboards, the most rlx keeps. Delete one first."
+    ))
+}
+
+fn caps_widgets() -> Result<(), String> {
+    Err(format!(
+        "rlx keeps at most {MAX_WIDGETS} widgets. Discard one first."
+    ))
+}

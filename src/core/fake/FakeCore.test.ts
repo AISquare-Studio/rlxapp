@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeEngine } from "../../engine/fake/FakeEngine.ts";
 import { DEFAULT_WIDGETS, type Settings } from "../../state/model.ts";
 import { DEVICE_STORAGE_KEY, DeviceStore, LEGACY_SETTINGS_KEY, migrateLegacySettings, type DeviceStorage } from "../device.ts";
+import { MemoryDashboards } from "./dashboards.ts";
 import { MemoryHostStore, type HostStore } from "../host.ts";
 import { EXAMPLE_SPECS, OPEN_PRS_SPEC } from "../widgetExamples.ts";
 import { FakeCore } from "./FakeCore.ts";
@@ -38,7 +39,14 @@ interface MakeOptions {
   device?: DeviceStore;
   host?: HostStore;
   settings?: Partial<Settings>;
+  dashboards?: MemoryDashboards;
   now?: () => number;
+}
+
+/** The core's dashboards, once it has read them (and moved the old Dashboard in). */
+async function dashboardsOf(core: FakeCore) {
+  await vi.waitFor(() => expect(core.snapshot().dashboards?.migrated).toBe(true));
+  return core.snapshot().dashboards!;
 }
 
 function make({ engine = new FakeEngine({ stepMs: 5, seed: false }), storage = new MemoryStorage(), device, host = new MemoryHostStore(), ...rest }: MakeOptions = {}) {
@@ -55,27 +63,31 @@ describe("FakeCore storage: the host's settings and this device's", () => {
     const { core, storage, host } = make();
     await core.updateSettings({ mode: "light", family: "solarized" });
     await core.updateSettings({ engineHome: "/tmp/rlx-sandbox-test" });
-    await core.addWidget({ id: "w-extra", type: "clock" });
+    const main = (await dashboardsOf(core)).dashboards[0]!;
+    await core.applyDashboards({ op: "add_widget", dashboard_id: main.id, widget: { kind: "builtin", type: "clock" } });
 
     expect([...storage.items.keys()]).toEqual([DEVICE_STORAGE_KEY]);
     expect(stored(storage, DEVICE_STORAGE_KEY)).toEqual({ engineHome: "/tmp/rlx-sandbox-test", terminalFont: "", terminalFontSize: 13 });
-    // The host has the rest.
+    // The host has the rest; the dashboards are the dashboards store's.
     expect(host.load()?.settings).toMatchObject({ mode: "light", family: "solarized" });
-    expect(host.load()?.settings.widgets?.map((w) => w.id)).toContain("w-extra");
     expect(host.load()?.settings).not.toHaveProperty("engineHome");
   });
 
-  it("survives a relaunch: the host keeps the theme and the widgets; the device keeps its own", async () => {
+  it("survives a relaunch: the host keeps the theme, the store the dashboards; the device keeps its own", async () => {
     const storage = new MemoryStorage();
     const host = new MemoryHostStore();
-    const first = make({ storage, host });
+    const dashboards = new MemoryDashboards();
+    const first = make({ storage, host, dashboards });
     await first.core.updateSettings({ mode: "light", accent: { kind: "preset", id: "violet" }, density: "compact", engineHome: "~/.rlx-sandbox-2" });
-    await first.core.addWidget({ id: "w-clock-2", type: "clock" });
+    const main = (await dashboardsOf(first.core)).dashboards[0]!;
+    const { id } = await first.core.applyDashboards({ op: "add_widget", dashboard_id: main.id, widget: { kind: "builtin", type: "stopwatch" } });
     first.core.dispose();
 
-    const { core } = make({ storage, host });
+    const { core } = make({ storage, host, dashboards });
     expect(core.snapshot().settings).toMatchObject({ mode: "light", accent: { kind: "preset", id: "violet" }, density: "compact", engineHome: "~/.rlx-sandbox-2" });
-    expect(core.snapshot().settings.widgets.map((w) => w.id)).toContain("w-clock-2");
+    const view = await dashboardsOf(core);
+    expect(view.dashboards).toHaveLength(1);
+    expect(view.dashboards[0]?.placements.map((p) => p.widget_id)).toContain(id);
   });
 
   it("persists the preview's fake host in the browser's storage, under its own key", async () => {
@@ -158,15 +170,15 @@ describe("the developer pivot keeps the owner's settings (same storage keys)", (
     seedPrePivot(storage);
     const core = launch(storage);
     await core.updateSettings({ mode: "dark", engineHome: "~/.rlx-sandbox-3" });
-    await core.moveWidget("w-ask", 0);
-    await core.removeWidget("w-clock");
+    const main = (await dashboardsOf(core)).dashboards[0]!;
+    await core.applyDashboards({ op: "move_widget", dashboard_id: main.id, widget_id: main.placements[1]!.widget_id, to: 0 });
 
     const host = stored(storage, FAKE_HOST_STORAGE_KEY);
     expect(host.settings).toMatchObject({ agentName: "Kai", ownerName: "Ana Li", mode: "dark", family: "catppuccin", sendModes: { "claude.ai Slack": "preapproved" }, keySenders: ["Board Office"] });
     expect(host.settings?.connectorAccounts).toEqual({ "claude.ai Slack": { account: "slot-1" } });
     expect(host).toMatchObject({ agents: [{ id: "start-of-day" }], staleRules: { "p-1": "auto" }, migratedFrom: LEGACY_SETTINGS_KEY });
-    // The shown widgets as the owner left them, then the deprecated kinds, untouched.
-    expect(((host.settings?.widgets ?? []) as { id: string }[]).map((w) => w.id)).toEqual(["w-ask", "w-prs", "w-slack", "w-linear", "w-html"]);
+    // The old Dashboard's entry exactly as it was: the dashboards store has its widgets now.
+    expect(((host.settings?.widgets ?? []) as { id: string }[]).map((w) => w.id)).toEqual(["w-slack", "w-clock", "w-linear", "w-prs", "w-html", "w-ask"]);
     expect(stored(storage, DEVICE_STORAGE_KEY)).toEqual({ onboarded: true, devMode: true, engineHome: "~/.rlx-sandbox-3", notifications: false, terminalFont: "", terminalFontSize: 13 });
 
     // And a relaunch reads the same.
@@ -383,7 +395,7 @@ describe("FakeCore widget data jobs", () => {
     const notes = EXAMPLE_SPECS.find((s) => s.source.kind === "agent")!;
     const kept = { id: "w-notes", type: "declarative" as const, spec: notes };
     const { core, engine } = make({ settings: { widgets: [kept] } });
-    await expect(core.addWidget({ id: "w-notes-2", type: "declarative", spec: notes })).rejects.toThrow(/agent's output/);
+    await expect(core.applyDashboards({ op: "add_widget", widget: { kind: "declarative", spec: notes } })).rejects.toThrow(/agent's output/);
     const off = core.watchWidget(kept);
     await vi.waitFor(() => expect(core.snapshot().widgetData[kept.id]?.status).toBe("error"));
     expect(core.snapshot().widgetProblems[kept.id]).toMatch(/must read a connector/);

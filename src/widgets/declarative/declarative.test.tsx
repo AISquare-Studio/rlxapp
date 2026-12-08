@@ -8,6 +8,7 @@ import { pinnedResult } from "../../engine/fake/widgetData.ts";
 import { browserPlatform } from "../../platform/index.ts";
 import { AppProvider } from "../../state/AppProvider.tsx";
 import { DEFAULT_SETTINGS, type WidgetInstance } from "../../state/model.ts";
+import { MemoryDashboards } from "../../core/fake/dashboards.ts";
 import { fakeServices } from "../../test/fakeServices.ts";
 import { DeclarativeBody } from "./DeclarativeWidget.tsx";
 import { inferLayout, layoutsFor } from "./infer.ts";
@@ -18,6 +19,12 @@ const settings = { ...DEFAULT_SETTINGS };
 const spec = (id: string) => EXAMPLE_SPECS.find((s) => s.id === id) as WidgetSpec;
 const sampleFor = (s: WidgetSpec) => (s.source.kind === "connector" ? pinnedResult(s.source.tool, 0) : { notes: "## Notes\n- one" });
 const declarative = (s: WidgetSpec, id = `w-${s.id}`): WidgetInstance => ({ id, type: "declarative", spec: s });
+
+/** The store's id for the widget drawn from the spec with this id (the store makes widget ids). */
+async function storeId(core: ReturnType<typeof fakeServices>["core"], specId: string): Promise<string> {
+  await vi.waitFor(() => expect(core.snapshot().dashboards?.widgets.some((w) => w.kind === "declarative" && w.spec.id === specId)).toBe(true));
+  return core.snapshot().dashboards!.widgets.find((w) => w.kind === "declarative" && w.spec.id === specId)!.id;
+}
 
 function wrap(children: ReactNode, services = fakeServices({ settings, stepMs: 20, seed: false })) {
   return render(
@@ -189,9 +196,9 @@ describe("declarative widgets on the Dashboard", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "New data arrives (demo)" }));
     const notice = await screen.findByRole("alert", { name: "Notification: Open pull requests" });
     expect(notice.textContent).toMatch(/New data on the Dashboard/);
-    // Open goes to the Dashboard, where the widget is.
+    // Open goes to the dashboard the widget is on.
     fireEvent.click(within(notice).getByRole("button", { name: "Open" }));
-    expect(screen.getByRole("heading", { level: 1, name: "Dashboard" })).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1, name: "Main" })).toBeTruthy();
   });
 
   it("opens a link only through the core and the engine, and only one that is in the widget's data", async () => {
@@ -203,8 +210,9 @@ describe("declarative widgets on the Dashboard", () => {
       const link = await screen.findByRole("button", { name: /Rate-limit the export endpoint/ });
       fireEvent.click(link);
       await vi.waitFor(() => expect(services.engine.openedLinks()).toEqual(["https://github.com/example/api/pull/198"]));
-      await expect(services.core.openLink("w-prs", "https://evil.example/steal")).resolves.toBe(false);
-      await expect(services.core.openLink("w-prs", "javascript:alert(1)")).resolves.toBe(false);
+      const id = await storeId(services.core, "open-prs");
+      await expect(services.core.openLink(id, "https://evil.example/steal")).resolves.toBe(false);
+      await expect(services.core.openLink(id, "javascript:alert(1)")).resolves.toBe(false);
       expect(services.engine.openedLinks()).toHaveLength(1);
       // The main window never opens one itself.
       expect(windowOpen).not.toHaveBeenCalled();
@@ -245,8 +253,17 @@ describe("declarative widgets on the Dashboard", () => {
   });
 
   it("won't draw a stored spec that fails the validator, and runs no data job for it", async () => {
+    // A file written by an older rlx, whose spec today's rules refuse: the store keeps it, nothing runs it.
     const bad = { ...OPEN_PRS_SPEC, html: "<p>x</p>" } as unknown as WidgetSpec;
-    const services = fakeServices({ settings: { ...settings, widgets: [{ id: "w-bad", type: "declarative", spec: bad }] }, stepMs: 20, seed: false });
+    const at = "2026-12-01T09:00:00.000Z";
+    const dashboards = new MemoryDashboards({
+      seed: {
+        migrated: true,
+        widgets: [{ id: "w_bad", kind: "declarative", spec: bad, created_at: at, created_by: "user" }],
+        dashboards: [{ id: "d_main", name: "Main", created_at: at, updated_at: at, placements: [{ widget_id: "w_bad", order: 0, size: "m" }] }],
+      },
+    });
+    const services = fakeServices({ settings, stepMs: 20, seed: false, dashboards });
     render(<App platform={browserPlatform} {...services} />);
     await openDashboard();
     const tile = await screen.findByRole("region", { name: "Open pull requests" });
@@ -263,8 +280,10 @@ describe("declarative widgets on the Dashboard", () => {
   });
 });
 
+/** Add widget, then (in the preview) Ask an agent. */
 async function openAsk() {
-  fireEvent.click(await screen.findByRole("button", { name: /Ask an agent to make a widget/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Add widget" }));
+  fireEvent.click(await within(screen.getByRole("dialog", { name: "Add a widget" })).findByRole("button", { name: /Ask an agent to make a widget/ }));
   return screen.getByRole("dialog", { name: "Ask an agent to make a widget" });
 }
 
@@ -283,13 +302,14 @@ describe("Ask an agent to make a widget", () => {
     expect(dialog.querySelector("iframe")).toBeNull();
     // The flow offers exactly Add, Edit and Discard; Custom HTML isn't offered while it's off.
     expect(within(dialog).queryByRole("radio", { name: "Custom HTML" })).toBeNull();
-    for (const name of ["Discard", "Edit", "Add to Dashboard"]) expect(within(dialog).getByRole("button", { name })).toBeTruthy();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Add to Dashboard" }));
+    for (const name of ["Discard", "Edit", "Add to Main"]) expect(within(dialog).getByRole("button", { name })).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add to Main" }));
     const tile = await screen.findByRole("region", { name: "Deals this week" });
     expect(within(tile).getByTestId("declarative-widget")).toBeTruthy();
     expect(await within(tile).findByTestId("metric-value")).toBeTruthy();
-    const added = services.core.snapshot().settings.widgets.at(-1);
-    expect(added).toMatchObject({ type: "declarative", spec: { id: "deals-this-week", layout: { kind: "metric" } } });
+    const added = services.core.snapshot().dashboards?.widgets.at(-1);
+    expect(added).toMatchObject({ kind: "declarative", created_by: "user", spec: { id: "deals-this-week", layout: { kind: "metric" } } });
+    expect(services.core.snapshot().dashboards?.dashboards[0]?.placements.at(-1)?.widget_id).toBe(added?.id);
     // The WidgetAuthor run's schema had no place for HTML.
     const author = (await services.engine.runs()).find((r) => r.kind === "widget_author");
     expect(author).toBeTruthy();
@@ -334,22 +354,22 @@ describe("Ask an agent to make a widget", () => {
   });
 });
 
-describe("timer and pomodoro state lives in the core", () => {
-  it("keeps a running timer across leaving the Dashboard, and the core notifies when it ends", async () => {
+describe("timer and pomodoro state lives in the store", () => {
+  it("keeps a running timer across leaving the dashboard, and the core notifies when it ends", async () => {
     vi.useFakeTimers();
     const services = fakeServices({ settings: { ...settings, widgets: [{ id: "w-timer", type: "timer" }] }, stepMs: 20, seed: false });
     render(<App platform={browserPlatform} {...services} />);
     await act(() => vi.advanceTimersByTimeAsync(0));
-    // It opens on Developer: go to the Dashboard first.
-    fireEvent.click(screen.getByRole("button", { name: "Dashboard" }));
+    // It opens on the fleet: go to the dashboard first.
+    fireEvent.click(screen.getByRole("button", { name: "Main" }));
     fireEvent.click(screen.getByRole("button", { name: "Start" }));
-    act(() => vi.advanceTimersByTime(60_000));
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     expect(screen.queryByTestId("timer-display")).toBeNull();
-    act(() => vi.advanceTimersByTime(60_000));
-    fireEvent.click(screen.getByRole("button", { name: "Dashboard" }));
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    fireEvent.click(screen.getByRole("button", { name: "Main" }));
     expect(screen.getByTestId("timer-display").textContent).toBe("03:00");
-    act(() => vi.advanceTimersByTime(3 * 60_000));
+    await act(() => vi.advanceTimersByTimeAsync(3 * 60_000));
     expect(screen.getByRole("alert", { name: "Notification: Timer finished" })).toBeTruthy();
     expect(screen.getByTestId("timer-display").textContent).toBe("00:00");
   });
@@ -359,13 +379,15 @@ describe("the core's gate for specs", () => {
   it("refuses a spec that fails the validator, reads with a write tool, or shows an agent's output", async () => {
     const { core } = fakeServices({ settings, stepMs: 20, seed: false });
     const source = OPEN_PRS_SPEC.source as Extract<WidgetSpec["source"], { kind: "connector" }>;
-    await expect(core.addWidget(declarative({ ...OPEN_PRS_SPEC, source: { ...source, tool: "mcp__claude_ai_GitHub__merge_pull_request" } }))).rejects.toThrow(/read tools/);
-    await expect(core.addWidget(declarative({ ...OPEN_PRS_SPEC, source: { ...source, tool: "mcp__claude_ai_GitHub__unknown" } }))).rejects.toThrow(/read tools/);
-    await expect(core.addWidget(declarative({ ...OPEN_PRS_SPEC, source: { kind: "agent", agentId: "nobody" } }))).rejects.toThrow(/agent's output/);
-    await expect(core.addWidget({ id: "w-x", type: "declarative", spec: { ...OPEN_PRS_SPEC, style: "x" } as unknown as WidgetSpec })).rejects.toThrow(/isn't valid/);
+    const add = (raw: unknown) => core.applyDashboards({ op: "add_widget", widget: { kind: "declarative", spec: raw } });
+    await expect(add({ ...OPEN_PRS_SPEC, source: { ...source, tool: "mcp__claude_ai_GitHub__merge_pull_request" } })).rejects.toThrow(/read tools/);
+    await expect(add({ ...OPEN_PRS_SPEC, source: { ...source, tool: "mcp__claude_ai_GitHub__unknown" } })).rejects.toThrow(/read tools/);
+    await expect(add({ ...OPEN_PRS_SPEC, source: { kind: "agent", agentId: "nobody" } })).rejects.toThrow(/agent's output/);
+    await expect(add({ ...OPEN_PRS_SPEC, style: "x" })).rejects.toThrow(/isn't valid/);
     await expect(core.previewWidget({ ...OPEN_PRS_SPEC, source: { ...source, tool: "mcp__claude_ai_GitHub__merge_pull_request" } })).rejects.toThrow(/read tools/);
-    const before = core.snapshot().settings.widgets.length;
-    await core.addWidget(declarative(OPEN_PRS_SPEC, "w-ok"));
-    expect(core.snapshot().settings.widgets).toHaveLength(before + 1);
+    await vi.waitFor(() => expect(core.snapshot().dashboards?.migrated).toBe(true));
+    const before = core.snapshot().dashboards!.widgets.length;
+    await add(OPEN_PRS_SPEC);
+    expect(core.snapshot().dashboards!.widgets).toHaveLength(before + 1);
   });
 });
