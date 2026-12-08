@@ -8,6 +8,9 @@
 # ~/Library/Caches/<id>), its preferences and its saved windows. The single-instance lock is
 # keyed by it too. So a check never reads or writes the owner's app data, and a second launch
 # goes to the check's own process, never to the owner's rlx.
+#
+# For scripts only: it traps HUP, INT, TERM and USR1 (a script traps only EXIT), so in an
+# interactive shell Ctrl-C, or a refusal, would end that shell.
 
 CHECK_CONFIG=src-tauri/tauri.check.conf.json
 CHECK_ID=studio.aisquare.rlx.check

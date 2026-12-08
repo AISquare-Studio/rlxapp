@@ -73,6 +73,25 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: a running a
     }
   });
 
+  it("refuses --app with --install, which installs this tree's build, not the bundle checked", () => {
+    // A check bundle from elsewhere: its identity passes, so the refusal is --install's.
+    const given = join(work, "elsewhere", "rlx-check.app");
+    mkdirSync(join(given, "Contents", "MacOS"), { recursive: true });
+    writeFileSync(
+      join(given, "Contents", "Info.plist"),
+      '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>studio.aisquare.rlx.check</string><key>CFBundleExecutable</key><string>rlxapp</string></dict></plist>\n',
+    );
+    writeFileSync(join(given, "Contents", "MacOS", "rlxapp"), "#!/bin/sh\n# studio.aisquare.rlx.check\nexit 1\n");
+    chmodSync(join(given, "Contents", "MacOS", "rlxapp"), 0o755);
+    for (const args of [["--app", given, "--install"], ["--install", "--app", given, "--dry-run"]]) {
+      const result = run(args);
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain("--install installs this tree's build, not the bundle --app checks");
+      expect(existsSync(marker)).toBe(true);
+      expect(launched()).toBe(false);
+    }
+  });
+
   it("checks next to a running rlx, as rlx-check, without --install", () => {
     const result = run(["--dry-run"], rlx);
     expect(result.status).toBe(0);

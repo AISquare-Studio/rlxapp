@@ -21,7 +21,7 @@
 # Recording; the preflight says which); 1 anything else (no window, no first paint).
 set -euo pipefail
 
-[[ $# -eq 2 ]] || { sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[[ $# -eq 2 ]] || { awk 'NR > 1 { if (!/^#/) exit; print }' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 [[ "$(uname -s)" == Darwin ]] || { echo "mac-window-shot: macOS only" >&2; exit 2; }
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 JXA="$ROOT/scripts/lib/mac-windows.js"

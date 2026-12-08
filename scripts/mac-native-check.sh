@@ -45,7 +45,8 @@
 #      with SHA-256: it must be unchanged;
 #   9. with --install, and only when every check passed: builds rlx itself
 #      (`npm run tauri build -- --bundles app`; --no-build takes the one already built) and
-#      copies it to /Applications/rlx.app, replacing it. That copy is never launched.
+#      copies it to /Applications/rlx.app, replacing it. That copy is never launched. It installs
+#      this tree's build, so it doesn't take --app (a bundle checked from elsewhere).
 #
 # (The widget isolation probe that ran last is kept in deprecated/e2e/native/ with the widget
 # host it measured.)
@@ -90,7 +91,7 @@ while [[ $# -gt 0 ]]; do
     --install) install=1 ;;
     --dry-run) dry_run=1 ;;
     --skip) skips+="$2 "; shift ;;
-    -h|--help) sed -n '2,65p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) awk 'NR > 1 { if (!/^#/) exit; print }' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
@@ -130,6 +131,10 @@ refuse_if_running
 if ((build == 0)); then
   [[ -d "$APP_BUNDLE" ]] || { echo "no app at $APP_BUNDLE; drop --no-build" >&2; exit 2; }
   require_check_app mac-native-check "$APP_BUNDLE"
+  if ((install)) && [[ -n "$given" ]]; then
+    echo "mac-native-check: --install installs this tree's build, not the bundle --app checks; drop one" >&2
+    exit 2
+  fi
   if ((install)); then
     [[ "$(bundle_id "$STOCK_BUNDLE")" == "$STOCK_ID" ]] || { echo "mac-native-check: no rlx build at $STOCK_BUNDLE to install; drop --no-build" >&2; exit 2; }
   fi

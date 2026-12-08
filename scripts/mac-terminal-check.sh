@@ -81,7 +81,7 @@ while [[ $# -gt 0 ]]; do
     --shots) shots=$2; shift ;;
     --report) report_file=$2; shift ;;
     --rlxd) rlxd_bin=$2; shift ;;
-    -h|--help) sed -n '2,56p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) awk 'NR > 1 { if (!/^#/) exit; print }' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
