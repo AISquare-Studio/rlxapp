@@ -31,7 +31,7 @@ export function sameTarget(a: PaneTarget | null, b: PaneTarget | null): boolean 
   return a.host === "rlxd" && b.host === "rlxd" && a.ptyId === b.ptyId;
 }
 
-/** One agent row: rlx's word for it, joined with its pane. */
+/** An agent of the browser preview's terminals (backend.ts): what its stand-in screen is named for. */
 export interface TerminalAgent {
   id: string;
   label: string;
@@ -66,7 +66,6 @@ export type TerminalFailure = { kind: "no-fleet" } | { kind: "unavailable" | "no
  */
 export interface TerminalBackend {
   status(): Promise<TerminalStatus>;
-  agents(): Promise<TerminalAgent[]>;
   open(target: PaneTarget, onEvent: (event: ViewEvent) => void): Promise<number>;
   write(view: number, input: TerminalInput): Promise<void>;
   resize(view: number, cols: number, rows: number): Promise<void>;

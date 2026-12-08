@@ -58,7 +58,7 @@ describe("FakeCore storage: the host's settings and this device's", () => {
     await core.addWidget({ id: "w-extra", type: "clock" });
 
     expect([...storage.items.keys()]).toEqual([DEVICE_STORAGE_KEY]);
-    expect(stored(storage, DEVICE_STORAGE_KEY)).toEqual({ engineHome: "/tmp/rlx-sandbox-test" });
+    expect(stored(storage, DEVICE_STORAGE_KEY)).toEqual({ engineHome: "/tmp/rlx-sandbox-test", terminalFont: "", terminalFontSize: 13 });
     // The host has the rest.
     expect(host.load()?.settings).toMatchObject({ mode: "light", family: "solarized" });
     expect(host.load()?.settings.widgets?.map((w) => w.id)).toContain("w-extra");
@@ -167,7 +167,7 @@ describe("the developer pivot keeps the owner's settings (same storage keys)", (
     expect(host).toMatchObject({ agents: [{ id: "start-of-day" }], staleRules: { "p-1": "auto" }, migratedFrom: LEGACY_SETTINGS_KEY });
     // The shown widgets as the owner left them, then the deprecated kinds, untouched.
     expect(((host.settings?.widgets ?? []) as { id: string }[]).map((w) => w.id)).toEqual(["w-ask", "w-prs", "w-slack", "w-linear", "w-html"]);
-    expect(stored(storage, DEVICE_STORAGE_KEY)).toEqual({ onboarded: true, devMode: true, engineHome: "~/.rlx-sandbox-3", notifications: false });
+    expect(stored(storage, DEVICE_STORAGE_KEY)).toEqual({ onboarded: true, devMode: true, engineHome: "~/.rlx-sandbox-3", notifications: false, terminalFont: "", terminalFontSize: 13 });
 
     // And a relaunch reads the same.
     core.dispose();
@@ -222,7 +222,7 @@ describe("rc's pre-seam key (rlx.settings.v1) still migrates once", () => {
     const device = new DeviceStore(storage);
     expect(migrateLegacySettings(storage, device, host)).toBe(true);
     expect(storage.getItem(LEGACY_SETTINGS_KEY)).toBeNull();
-    expect(stored(storage, DEVICE_STORAGE_KEY)).toEqual({ onboarded: true, devMode: true, engineHome: "~/.rlx-sandbox-2" });
+    expect(stored(storage, DEVICE_STORAGE_KEY)).toEqual({ onboarded: true, devMode: true, engineHome: "~/.rlx-sandbox-2", terminalFont: "", terminalFontSize: 13 });
     expect(host.load()?.settings).not.toHaveProperty("devMode");
     expect(host.load()?.settings).toMatchObject({ agentName: "Kai", sendModes: { "claude.ai Slack": "preapproved" } });
     expect(host.load()?.agents).toMatchObject([
@@ -331,7 +331,7 @@ describe("rc's pre-seam key (rlx.settings.v1) still migrates once", () => {
     expect(migrateLegacySettings(storage, device, host)).toBe(true);
     expect(host.load()?.settings).toMatchObject({ agentName: "Kai", mode: "light" });
     // The device's own settings since then are kept, not overwritten by rc's.
-    expect(device.get()).toEqual({ engineHome: "" });
+    expect(device.get()).toEqual({ engineHome: "", terminalFont: "", terminalFontSize: 13 });
     expect(storage.getItem(LEGACY_SETTINGS_KEY)).toBeNull();
   });
 });

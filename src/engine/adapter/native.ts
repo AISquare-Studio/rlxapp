@@ -4,7 +4,8 @@
  */
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { PaneTarget, TerminalAgent, TerminalInput, TerminalStatus, ViewEvent } from "../../terminal/types.ts";
+import type { ActionOutcome, Board, FleetAction, FleetRead, HostSetting, ReadRequest, WatchNotice } from "../../fleet/types.ts";
+import type { PaneTarget, TerminalInput, TerminalStatus, ViewEvent } from "../../terminal/types.ts";
 
 /** Shape returned by the Rust `app_info` command (src-tauri/src/lib.rs). */
 export interface NativeAppInfo {
@@ -57,10 +58,6 @@ export function nativeTerminalStatus(): Promise<TerminalStatus> {
   return invoke<TerminalStatus>("terminal_status");
 }
 
-export function nativeTerminalAgents(): Promise<TerminalAgent[]> {
-  return invoke<TerminalAgent[]>("terminal_agents");
-}
-
 /** Opens a view of `target`; its screen and output arrive on `onEvent`, in order. */
 export function nativeTerminalOpen(target: PaneTarget, onEvent: (event: ViewEvent) => void): Promise<number> {
   const events = new Channel<ViewEvent>();
@@ -82,4 +79,37 @@ export async function nativeTerminalAck(view: number, bytes: number): Promise<vo
 
 export async function nativeTerminalClose(view: number): Promise<void> {
   await invoke("terminal_close", { view });
+}
+
+// ---- the fleet shell (src-tauri/src/rlx; main webview only) ---------------------------------
+
+export function nativeFleetRead(request: ReadRequest): Promise<FleetRead> {
+  return invoke<FleetRead>("fleet_read", { request });
+}
+
+/** Starts the fleet server's watcher; each notice arrives on `onNotice`. */
+export async function nativeFleetWatch(onNotice: (notice: WatchNotice) => void): Promise<void> {
+  const events = new Channel<WatchNotice>();
+  events.onmessage = onNotice;
+  await invoke("fleet_watch", { events });
+}
+
+export async function nativeFleetUnwatch(): Promise<void> {
+  await invoke("fleet_unwatch");
+}
+
+export function nativeFleetAct(action: FleetAction): Promise<ActionOutcome> {
+  return invoke<ActionOutcome>("fleet_act", { action });
+}
+
+export function nativeFleetBoard(project: string): Promise<Board> {
+  return invoke<Board>("fleet_board", { project });
+}
+
+export function nativeFleetHost(): Promise<HostSetting> {
+  return invoke<HostSetting>("fleet_host");
+}
+
+export function nativeFleetSetHost(value: string): Promise<HostSetting> {
+  return invoke<HostSetting>("fleet_set_host", { value });
 }

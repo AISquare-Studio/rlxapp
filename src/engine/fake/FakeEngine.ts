@@ -8,13 +8,10 @@
 import { GMAIL, SLACK } from "../../core/connectors.ts";
 import type { DemoControls } from "../demo.ts";
 import type {
-  BoardTask,
   Connector,
-  DeveloperEngine,
   Engine,
   EngineInfo,
   EngineStatus,
-  FleetAgent,
   RunEvent,
   RunFilter,
   RunId,
@@ -26,7 +23,7 @@ import type {
   SignInStep,
   Unsubscribe,
 } from "../types.ts";
-import { BOARD, CONNECTORS, FLEET, MOCK_ACCOUNT, PANE_LINES, TASK_SCRIPTS } from "./data.ts";
+import { CONNECTORS, MOCK_ACCOUNT, TASK_SCRIPTS } from "./data.ts";
 import { PIPELINE_NOTES, exampleFor, pinnedResult } from "./widgetData.ts";
 
 /** The mock Claude Code states `status()` reports. */
@@ -65,7 +62,7 @@ export interface FakeEngineOptions {
 
 const MAX_RUNNING_TASKS = 2;
 
-export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
+export class FakeEngine implements Engine, DemoControls {
   private readonly records = new Map<RunId, RunRecord>();
   private readonly changeListeners = new Set<() => void>();
   private claude: ClaudeMock;
@@ -239,33 +236,6 @@ export class FakeEngine implements Engine, DeveloperEngine, DemoControls {
   /** The links the core asked this engine to open, oldest first (tests, the preview's toast). */
   openedLinks(): string[] {
     return [...this.links];
-  }
-
-  // ---- DeveloperEngine -----------------------------------------------------------------
-
-  fleet(): Promise<FleetAgent[]> {
-    return Promise.resolve(structuredClone(FLEET));
-  }
-
-  board(): Promise<BoardTask[]> {
-    return Promise.resolve(structuredClone(BOARD));
-  }
-
-  watchPane(agentId: string, onFrame: (text: string) => void): Unsubscribe {
-    const lines = PANE_LINES[agentId] ?? PANE_LINES.default ?? [];
-    let shown = 1;
-    onFrame(lines.slice(0, shown).join("\n"));
-    const timer = setInterval(() => {
-      if (shown < lines.length) {
-        shown += 1;
-        onFrame(lines.slice(0, shown).join("\n"));
-      }
-    }, this.stepMs);
-    return () => clearInterval(timer);
-  }
-
-  openInTerminal(): Promise<void> {
-    return Promise.resolve();
   }
 
   // ---- internals -----------------------------------------------------------------------

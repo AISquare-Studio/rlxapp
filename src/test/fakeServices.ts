@@ -1,11 +1,12 @@
 /**
- * The tests' composition root: a FakeEngine (also the Developer engine and the demo controls)
- * under a FakeCore, as main.tsx builds them for the app, with the host's data in memory.
+ * The tests' composition root: a FakeEngine (and its demo controls) under a FakeCore, and the
+ * preview's made-up fleet, as the browser preview builds them, with the host's data in memory.
  */
 import { DeviceStore, pickDevice } from "../core/device.ts";
 import { FakeCore } from "../core/fake/FakeCore.ts";
 import { MemoryHostStore, type HostStore } from "../core/host.ts";
 import { FakeEngine, type FakeEngineOptions } from "../engine/fake/FakeEngine.ts";
+import { previewFleetBackend, type PreviewFleetOptions } from "../fleet/preview.ts";
 import type { Settings } from "../state/model.ts";
 
 export interface FakeServicesOptions extends FakeEngineOptions {
@@ -14,16 +15,18 @@ export interface FakeServicesOptions extends FakeEngineOptions {
   /** Share these to relaunch onto the same host and device. */
   host?: HostStore;
   device?: DeviceStore;
+  /** The made-up fleet's situation. */
+  fleet?: PreviewFleetOptions;
 }
 
 const live = new Set<FakeCore>();
 
-export function fakeServices({ settings, host = new MemoryHostStore(), device, ...engineOptions }: FakeServicesOptions = {}) {
+export function fakeServices({ settings, host = new MemoryHostStore(), device, fleet, ...engineOptions }: FakeServicesOptions = {}) {
   const engine = new FakeEngine({ stepMs: 50, ...engineOptions });
   const deviceStore = device ?? new DeviceStore(globalThis.localStorage, pickDevice(settings ?? {}));
   const core = new FakeCore({ engine, device: deviceStore, host, settings });
   live.add(core);
-  return { engine, developer: engine, demo: engine, core, host, device: deviceStore };
+  return { engine, fleet: previewFleetBackend(fleet), demo: engine, core, host, device: deviceStore };
 }
 
 /** Stops every core the last test made, so none keeps following its engine. */

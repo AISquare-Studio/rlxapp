@@ -632,6 +632,12 @@ mod tests {
         assert!(destructive_literals("clean.rs", "Cmd::new(\"list-panes\")").is_empty());
     }
 
+    /// rlx CLI verbs that share a word with an rlxd method, each in the one file that sends it:
+    /// the fleet shell's Stop is `rlx --json fleet stop` (src/rlx/actions.rs), sent to rlx through
+    /// fleet::run, never to rlxd, whose `stop` method (it stops rlxd) is what the scan keeps out.
+    /// The file must not use the rlxd module, so the word can't reach rlxd from there.
+    const RLX_CLI_VERBS: &[(&str, &str)] = &[("rlx/actions.rs", concat!("st", "op"))];
+
     #[test]
     fn no_product_source_names_a_destructive_tmux_command() {
         let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
@@ -653,10 +659,71 @@ mod tests {
                     continue;
                 }
                 let text = std::fs::read_to_string(&path).expect("readable");
-                offenders.extend(destructive_literals(&path.display().to_string(), &text));
+                let rel = path
+                    .strip_prefix(root)
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                let verbs: Vec<&str> = RLX_CLI_VERBS
+                    .iter()
+                    .filter(|(file, _)| *file == rel)
+                    .map(|(_, verb)| *verb)
+                    .collect();
+                if !verbs.is_empty() {
+                    assert!(
+                        !text.contains("rlxd::") && !text.contains("RlxdBackend"),
+                        "{rel} sends rlx CLI verbs, so it must not use the rlxd module"
+                    );
+                }
+                offenders.extend(
+                    destructive_literals(&path.display().to_string(), &text)
+                        .into_iter()
+                        .filter(|o| !verbs.iter().any(|v| o.ends_with(&format!(" names {v}")))),
+                );
             }
         }
         assert_eq!(offenders, Vec::<String>::new());
+    }
+
+    /// The listed-target gate (which panes and PTYs the webview may open, type into or size)
+    /// has one writer in the app: the fleet read (`Shell::remember` → `Terminals::set_listed`).
+    /// No command the webview can call sets it any other way, as the old `terminal_agents` did.
+    #[test]
+    fn the_listed_target_gate_has_one_writer_the_fleet_read() {
+        let sources = product_sources();
+        let callers: Vec<(&str, usize)> = sources
+            .iter()
+            .map(|(rel, text)| {
+                let calls =
+                    text.matches("set_listed(").count() - text.matches("fn set_listed(").count();
+                (rel.as_str(), calls)
+            })
+            .filter(|(_, calls)| *calls > 0)
+            .collect();
+        assert_eq!(callers, [("rlx/mod.rs", 1)]);
+        let (_, terminal) = sources
+            .iter()
+            .find(|(rel, _)| rel == "terminal/mod.rs")
+            .expect("terminal/mod.rs");
+        // The set itself: read through its accessor, written only in set_listed.
+        assert_eq!(terminal.matches("self.listed.lock()").count(), 1);
+        let uses = terminal.matches("self.listed()").count();
+        let reads = terminal.matches("self.listed().contains(").count();
+        let write = terminal
+            .matches("*self.listed() = targets.into_iter().collect()")
+            .count();
+        assert_eq!((write, uses - reads), (1, 1), "a write outside set_listed");
+        assert!(
+            terminal.contains(
+                "fn set_listed(&self, targets: impl IntoIterator<Item = Target>) {\n        *self.listed() = targets.into_iter().collect();"
+            ),
+            "set_listed is the one write"
+        );
+        // And the old agent list (by codename) is the tests' only, with no command.
+        assert!(
+            !sources
+                .iter()
+                .any(|(_, text)| text.contains("terminal_agents"))
+        );
     }
 
     /// Product sources (test files and `#[cfg(test)]` modules left out), with their paths

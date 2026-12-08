@@ -98,6 +98,57 @@ fn open_shows_the_current_screen_with_colours_then_streams_output() {
     backend.close(view);
 }
 
+/// The first screen a view of `pane` is sent, once tmux shows the pane asked for `mode`.
+fn first_screen(server: &TestServer, pane: &str, mode: &str) -> String {
+    eventually(LIMIT, "the pane set its mouse mode", || {
+        server
+            .tmux_ok(&["display-message", "-p", "-t", pane, mode])
+            .trim()
+            == "1"
+    });
+    let backend = server.backend();
+    let (sink, rx) = recorder();
+    let view = backend.open(&target(server, pane), sink).unwrap();
+    let mut shown = Shown::default();
+    shown.until(&rx, LIMIT, |s| !s.screens.is_empty());
+    backend.close(view);
+    shown.screens[0].2.clone()
+}
+
+#[test]
+fn a_view_turns_on_the_mouse_modes_its_pane_asked_for_and_no_other() {
+    // Clicks only (1000): xterm.js must not report every move into the agent (1003).
+    let Some(server) = TestServer::start("printf '\\033[?1000h'; sleep 600") else {
+        return;
+    };
+    let clicks = server.first_pane();
+    let seed = first_screen(&server, &clicks, "#{mouse_standard_flag}");
+    assert!(seed.contains("\x1b[?1000h"), "no 1000 in {seed:?}");
+    assert!(!seed.contains("\x1b[?1003h"), "1003 in {seed:?}");
+    assert!(!seed.contains("\x1b[?1002h"), "1002 in {seed:?}");
+
+    // Drags (1002): on, and not every move (1003) nor clicks only (1000).
+    let drags = server.window(
+        "asq-demo",
+        "agent-drags",
+        "printf '\\033[?1002h'; sleep 600",
+    );
+    let seed = first_screen(&server, &drags, "#{mouse_button_flag}");
+    assert!(seed.contains("\x1b[?1002h"), "no 1002 in {seed:?}");
+    assert!(!seed.contains("\x1b[?1003h"), "1003 in {seed:?}");
+    assert!(!seed.contains("\x1b[?1000h"), "1000 in {seed:?}");
+
+    // Every move (1003): on, and only it.
+    let moves = server.window(
+        "asq-demo",
+        "agent-moves",
+        "printf '\\033[?1003h'; sleep 600",
+    );
+    let seed = first_screen(&server, &moves, "#{mouse_all_flag}");
+    assert!(seed.contains("\x1b[?1003h"), "no 1003 in {seed:?}");
+    assert!(!seed.contains("\x1b[?1000h"), "1000 in {seed:?}");
+}
+
 #[test]
 fn typed_text_named_keys_and_pastes_arrive_as_bytes() {
     let Some(server) = TestServer::start("sleep 600") else {

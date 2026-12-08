@@ -1,0 +1,307 @@
+/**
+ * The fleet shell against the preview's made-up fleet (the Rust core's own tests run the same
+ * actions through a fake rlx and a private tmux server, and assert their argv): the sidebar, an
+ * agent's terminal, the actions (Stop and Restart confirm; Pause, Resume and Tell don't), Spawn
+ * (offered only with its host running; rlx's hint shown as written), fleet.host, and no fleet.
+ */
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "../App.tsx";
+import { browserPlatform } from "../platform/index.ts";
+import { fakeServices } from "../test/fakeServices.ts";
+import { PREVIEW_PTY } from "../terminal/backend.ts";
+import type { PreviewFleetOptions } from "./preview.ts";
+import { START_FLEET } from "./types.ts";
+
+vi.mock("@xterm/xterm", async () => ({ Terminal: (await import("../test/fakeXterm.ts")).FakeTerminal }));
+vi.mock("@xterm/addon-webgl", async () => ({ WebglAddon: (await import("../test/fakeXterm.ts")).FakeAddon }));
+vi.mock("@xterm/addon-unicode11", async () => ({ Unicode11Addon: (await import("../test/fakeXterm.ts")).FakeAddon }));
+
+beforeEach(() => {
+  localStorage.clear();
+});
+
+const APP = "prj_preview_app";
+
+async function open(fleet: PreviewFleetOptions = {}) {
+  const services = fakeServices({ fleet, stepMs: 50 });
+  const acts = vi.spyOn(services.fleet, "act");
+  const setHost = vi.spyOn(services.fleet, "setHost");
+  render(<App platform={browserPlatform} {...services} />);
+  const nav = await screen.findByRole("navigation", { name: "Navigation" });
+  return { services, acts, setHost, nav };
+}
+
+async function openAgent(nav: HTMLElement, label: string) {
+  fireEvent.click(await within(nav).findByRole("button", { name: new RegExp(`^${label}:`) }));
+  expect(await screen.findByRole("heading", { level: 1, name: label })).toBeTruthy();
+}
+
+function menu(label: string, item: string) {
+  fireEvent.click(screen.getByRole("button", { name: label }));
+  fireEvent.click(screen.getByRole("menuitem", { name: item }));
+}
+
+describe("the sidebar", () => {
+  it("lists the projects with agents, their agents with state chips, and the live count", async () => {
+    const { nav } = await open();
+    const projects = within(nav).getByRole("list", { name: "Projects" });
+    const app = await within(projects).findByRole("list", { name: "demo-app's agents" });
+    const rows = within(app).getAllByTestId("fleet-agent").map((row) => row.textContent);
+    expect(rows).toEqual(["manager Waiting#1", "coder-login Working#2", "tester-login Needs you#3", "reviewer-pricing Paused#1", "reviewerrlxd Working#2"].map((t) => t.replace(" ", "")));
+    expect(within(projects).getByRole("button", { name: "demo-api: 1 live, 1 limited" })).toBeTruthy();
+    expect(within(projects).getByRole("button", { name: "demo-app: 4 live, 1 needs you" })).toBeTruthy();
+    // A project without agents waits behind "more".
+    expect(within(projects).queryByRole("button", { name: /^demo-site:/ })).toBeNull();
+    expect(within(nav).getByTestId("live-count").textContent).toBe("5 live");
+    fireEvent.click(within(nav).getByRole("button", { name: /1 more project without agents/ }));
+    expect(within(projects).getByRole("button", { name: /^demo-site:/ })).toBeTruthy();
+  });
+
+  it("opens an agent's terminal when it is selected, and says why when it has none", async () => {
+    const { nav } = await open();
+    await openAgent(nav, "coder-login");
+    const deck = await screen.findByTestId("terminal-deck");
+    expect(await within(deck).findByTestId("terminal-view")).toBeTruthy();
+    expect(screen.getByTestId("agent-facts").textContent).toContain("Working");
+    await openAgent(nav, "reviewer-pricing");
+    expect(within(await screen.findByTestId("terminal-deck")).getByText(/is paused: no pane until it resumes/)).toBeTruthy();
+  });
+
+  it("marks an agent on rlxd, in its row and its header; tmux, the default, only in the header", async () => {
+    const { nav } = await open();
+    const rlxd = await within(nav).findByRole("button", { name: /^reviewer: Working, reviewer, account #2, on rlxd$/ });
+    expect(within(rlxd).getByTitle("Runs in rlxd").textContent).toBe("rlxd");
+    expect(within(nav).getAllByTitle("Runs in rlxd")).toHaveLength(1);
+    expect(within(nav).queryByTitle("Runs in tmux")).toBeNull();
+    await openAgent(nav, "reviewer");
+    expect(within(screen.getByTestId("agent-facts")).getByTitle("Runs in rlxd").textContent).toBe("rlxd");
+    await openAgent(nav, "coder-login");
+    expect(within(screen.getByTestId("agent-facts")).getByTitle("Runs in tmux").textContent).toBe("tmux");
+  });
+
+  it("opens each agent through its own host's target: the rlxd PTY by its id, the tmux pane by its id", async () => {
+    const { nav, services } = await open();
+    const opened = vi.spyOn(services.fleet.terminals, "open");
+    await openAgent(nav, "reviewer");
+    await waitFor(() => expect(opened).toHaveBeenCalledTimes(1));
+    expect(opened.mock.calls[0]?.[0]).toEqual({ host: "rlxd", ptyId: PREVIEW_PTY });
+    await openAgent(nav, "coder-login");
+    await waitFor(() => expect(opened).toHaveBeenCalledTimes(2));
+    expect(opened.mock.calls[1]?.[0]).toEqual({ host: "tmux", socket: "preview", paneId: "%2" });
+  });
+});
+
+describe("an agent's actions", () => {
+  it("Stop confirms (with Force), and only then asks rlx", async () => {
+    const { nav, acts } = await open();
+    await openAgent(nav, "coder-login");
+    menu("coder-login actions", "Stop…");
+    const dialog = screen.getByRole("dialog", { name: "Stop coder-login?" });
+    expect(acts).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("checkbox"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Stop coder-login" }));
+    await waitFor(() => expect(acts).toHaveBeenCalledWith({ kind: "stop", project: APP, label: "coder-login", force: true }));
+  });
+
+  it("Restart confirms; Tell sends at once, with no confirm", async () => {
+    const { nav, acts } = await open();
+    await openAgent(nav, "coder-login");
+    menu("coder-login actions", "Restart…");
+    const dialog = screen.getByRole("dialog", { name: "Restart coder-login?" });
+    expect(acts).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Restart coder-login" }));
+    await waitFor(() => expect(acts).toHaveBeenCalledWith({ kind: "restart", project: APP, label: "coder-login" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Tell…" }));
+    const tell = screen.getByRole("dialog", { name: "Tell coder-login" });
+    fireEvent.change(within(tell).getByRole("textbox"), { target: { value: "run the tests again" } });
+    fireEvent.click(within(tell).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(acts).toHaveBeenLastCalledWith({ kind: "tell", project: APP, label: "coder-login", text: "run the tests again" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("Resume goes at once, with no confirm", async () => {
+    const { nav, acts } = await open();
+    await openAgent(nav, "reviewer-pricing");
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    await waitFor(() => expect(acts).toHaveBeenCalledWith({ kind: "resume", project: APP, label: "reviewer-pricing" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("offers no Pause: rlx 0.10.2.1 has no CLI verb for one agent's, and the project-wide one isn't an agent's", async () => {
+    const { nav } = await open();
+    await openAgent(nav, "coder-login");
+    fireEvent.click(screen.getByRole("button", { name: "coder-login actions" }));
+    expect(screen.getByRole("menuitem", { name: "Stop…" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: /^pause( agents)?…?$/i })).toBeNull();
+    fireEvent.click(within(nav).getByRole("button", { name: "demo-app actions" }));
+    expect(screen.getByRole("menuitem", { name: "Board" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: /^pause( agents)?…?$/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^pause( agents)?…?$/i })).toBeNull();
+  });
+
+  it("starts nothing while the host is down: Restart and Resume wait, and say how to start the fleet", async () => {
+    const { nav, acts } = await open({ server: false });
+    await openAgent(nav, "reviewer-pricing");
+    const resume = screen.getByRole("button", { name: "Resume" }) as HTMLButtonElement;
+    expect(resume.disabled).toBe(true);
+    expect(screen.getByTestId("start-gate").textContent).toBe(START_FLEET);
+    fireEvent.click(resume);
+    expect(acts).not.toHaveBeenCalled();
+  });
+
+  it("Restart and Resume go by the agent's own host: a tmux agent waits for tmux even when new agents start in rlxd; an rlxd agent doesn't", async () => {
+    const { nav, acts } = await open({ server: false, host: { state: "set", value: "rlxd" } });
+    // A paused tmux agent: rlx would resume it on tmux, so it waits for the fleet's server.
+    await openAgent(nav, "reviewer-pricing");
+    expect((screen.getByRole("button", { name: "Resume" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId("start-gate").textContent).toBe(START_FLEET);
+    // An exited tmux agent: the same for Restart.
+    await openAgent(nav, "coder-rate-limit");
+    expect((screen.getByRole("button", { name: "Restart…" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(acts).not.toHaveBeenCalled();
+    // An agent on rlxd: rlx starts rlxd detached from its caller, so Restart goes.
+    await openAgent(nav, "reviewer");
+    fireEvent.click(screen.getByRole("button", { name: "reviewer actions" }));
+    const restart = screen.getByRole("menuitem", { name: "Restart…" });
+    expect(restart.getAttribute("aria-disabled")).not.toBe("true");
+    expect((restart as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(restart);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Restart reviewer" }));
+    });
+    expect(acts).toHaveBeenCalledWith({ kind: "restart", project: APP, label: "reviewer" });
+    expect(await acts.mock.results[0]!.value).toMatchObject({ ok: true });
+  });
+});
+
+describe("Spawn", () => {
+  async function spawnDialog(nav: HTMLElement) {
+    fireEvent.click(within(nav).getByRole("button", { name: "Spawn agent" }));
+    return screen.findByTestId("spawn-dialog");
+  }
+
+  it("builds the spawn from what was filled in, and opens the new agent", async () => {
+    const { nav, acts } = await open();
+    await within(nav).findByRole("button", { name: /^demo-app:/ });
+    const form = await spawnDialog(nav);
+    fireEvent.change(within(form).getByLabelText("Role"), { target: { value: "tester" } });
+    fireEvent.change(within(form).getByLabelText("Label (optional)"), { target: { value: "tester-e2e" } });
+    const task = within(form).getByLabelText("Task (optional)");
+    await within(form).findByRole("option", { name: "#13 Run the e2e suite on the login fix" });
+    fireEvent.change(task, { target: { value: "tsk_e2e" } });
+    fireEvent.change(within(form).getByLabelText("Account (optional)"), { target: { value: "2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Spawn" }));
+    await waitFor(() => expect(acts).toHaveBeenCalledWith({ kind: "spawn", project: APP, role: "tester", label: "tester-e2e", task: "tsk_e2e", account: "2" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "tester-e2e" })).toBeTruthy();
+  });
+
+  it("refuses a label rlx would refuse, before asking rlx", async () => {
+    const { nav } = await open();
+    await within(nav).findByRole("button", { name: /^demo-app:/ });
+    const form = await spawnDialog(nav);
+    fireEvent.change(within(form).getByLabelText("Label (optional)"), { target: { value: "Bad Label" } });
+    expect(within(form).getByText(/a lowercase letter, then lowercase letters, digits or -/)).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Spawn" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(within(form).getByLabelText("Label (optional)"), { target: { value: "manager" } });
+    expect(within(form).getByText("manager is the manager's label.")).toBeTruthy();
+  });
+
+  it("is disabled while its host is down, and says how to start the fleet", async () => {
+    const { nav, acts } = await open({ server: false });
+    await within(nav).findByRole("button", { name: /^demo-app:/ });
+    const form = await spawnDialog(nav);
+    expect(within(form).getByTestId("spawn-gate").textContent).toBe(START_FLEET);
+    const spawn = screen.getByRole("button", { name: "Spawn" }) as HTMLButtonElement;
+    expect(spawn.disabled).toBe(true);
+    fireEvent.click(spawn);
+    expect(acts).not.toHaveBeenCalled();
+  });
+
+  it("goes with no tmux server when new agents start in rlxd", async () => {
+    const { nav } = await open({ server: false, host: { state: "set", value: "rlxd" } });
+    await within(nav).findByRole("button", { name: /^demo-app:/ });
+    const form = await spawnDialog(nav);
+    await waitFor(() => expect((screen.getByRole("button", { name: "Spawn" }) as HTMLButtonElement).disabled).toBe(false));
+    expect(within(form).queryByTestId("spawn-gate")).toBeNull();
+    expect(within(form).getByTestId("spawn-host").textContent).toContain("rlxd");
+  });
+
+  it("shows host_unavailable's hint as rlx wrote it", async () => {
+    const hint = "rlxd isn't running: start it with `rlx daemon start`, or set fleet.host = tmux.";
+    const { nav } = await open({ spawnHint: hint });
+    await within(nav).findByRole("button", { name: /^demo-app:/ });
+    await spawnDialog(nav);
+    fireEvent.click(screen.getByRole("button", { name: "Spawn" }));
+    expect((await screen.findByTestId("spawn-refusal")).textContent).toBe(hint);
+    expect(screen.getByTestId("spawn-dialog")).toBeTruthy();
+  });
+});
+
+describe("New agents start in (fleet.host)", () => {
+  async function hostField(fleet: PreviewFleetOptions) {
+    const opened = await open(fleet);
+    fireEvent.click(within(opened.nav).getByRole("button", { name: "Settings" }));
+    const field = await screen.findByTestId("fleet-host");
+    await waitFor(() => expect(within(field).getByTestId("fleet-host-note").textContent).not.toBe("Asking rlx…"));
+    return { ...opened, field };
+  }
+
+  it("on an rlx without the key: tmux, unchangeable, and why", async () => {
+    const { field } = await hostField({ host: { state: "unsupported" } });
+    const tmux = within(field).getByLabelText("tmux") as HTMLInputElement;
+    const rlxd = within(field).getByLabelText("rlxd") as HTMLInputElement;
+    expect([tmux.checked, tmux.disabled, rlxd.disabled]).toEqual([true, true, true]);
+    expect(within(field).getByTestId("fleet-host-note").textContent).toContain("needs rlx 0.11.0");
+  });
+
+  it("set: shows it, and changes it through rlx", async () => {
+    const { field, setHost } = await hostField({ host: { state: "set", value: "tmux" } });
+    const rlxd = within(field).getByLabelText("rlxd") as HTMLInputElement;
+    expect(rlxd.disabled).toBe(false);
+    await act(async () => {
+      fireEvent.click(rlxd);
+    });
+    expect(setHost).toHaveBeenCalledWith("rlxd");
+    await waitFor(() => expect((within(field).getByLabelText("rlxd") as HTMLInputElement).checked).toBe(true));
+  });
+
+  it("unknown: says what rlx said, and changes nothing", async () => {
+    const { field } = await hostField({ host: { state: "unknown", detail: "rlx config get failed" } });
+    expect(within(field).getByTestId("fleet-host-note").textContent).toContain("rlx config get failed");
+    expect((within(field).getByLabelText("rlxd") as HTMLInputElement).disabled).toBe(true);
+  });
+
+  it("an unknown answer isn't for the session: focusing the window asks rlx again", async () => {
+    const { field, services } = await hostField({ host: { state: "unknown", detail: "rlx config get failed" } });
+    const asked = vi.spyOn(services.fleet, "host").mockResolvedValue({ state: "set", value: "tmux" });
+    await act(async () => {
+      fireEvent.focus(window);
+    });
+    expect(asked).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect((within(field).getByLabelText("rlxd") as HTMLInputElement).disabled).toBe(false));
+  });
+
+  it("a set rlx couldn't do asks rlx again, so the choice isn't stuck", async () => {
+    const { field, services } = await hostField({ host: { state: "set", value: "tmux" } });
+    vi.spyOn(services.fleet, "setHost").mockRejectedValue(new Error("rlx config set failed"));
+    const asked = vi.spyOn(services.fleet, "host").mockResolvedValue({ state: "set", value: "tmux" });
+    await act(async () => {
+      fireEvent.click(within(field).getByLabelText("rlxd"));
+    });
+    await waitFor(() => expect(asked).toHaveBeenCalled());
+    await waitFor(() => expect((within(field).getByLabelText("rlxd") as HTMLInputElement).disabled).toBe(false));
+    expect((within(field).getByLabelText("tmux") as HTMLInputElement).checked).toBe(true);
+  });
+});
+
+describe("no fleet", () => {
+  it("says no rlx fleet is running, with the command to copy, and starts nothing", async () => {
+    const { acts } = await open({ server: false, empty: true });
+    const none = await screen.findByTestId("no-fleet");
+    expect(within(none).getByRole("heading", { name: "No rlx fleet is running" })).toBeTruthy();
+    expect(within(none).getByTestId("start-command").textContent).toBe("rlx fleet spawn manager");
+    expect(acts).not.toHaveBeenCalled();
+  });
+});

@@ -5,8 +5,9 @@
 // script's file) and waits for the script's go-ahead between steps, so the script measures and
 // shoots while nothing else happens.
 //
-// Steps: Developer › Terminals with no view open, then 1 view, then 10 views (the shown one
-// focused, then not: F12), then keystroke latency, then the dark and light window shots.
+// Steps: the fleet shell with no view open, then 1 agent's view, then 10 (the shown one
+// focused, then not: F12), then keystroke latency, then the dark and light window shots. The
+// private server's session is the sidebar's one project; its windows are the agents.
 //
 // The rlxd part (`window.__rlxDriveMode = "rlxd"`, the script's --rlxd): the app in fleet mode
 // over the check's stand-in rlx, which lists agent-1 in tmux and agent-pty on its private rlxd.
@@ -46,7 +47,7 @@
     }
   };
   const goAhead = (name) => (given.has(name) ? Promise.resolve() : new Promise((resolve) => waiting.set(name, resolve)));
-  const byLabel = (label) => document.querySelector(`button[aria-label="${label}"]`);
+  const byLabel = (name) => document.querySelector(`button[aria-label="${name}"]`);
   const byText = (selector, text) => [...document.querySelectorAll(selector)].find((el) => el.textContent.trim() === text);
 
   for (const method of ["setItem", "removeItem", "clear"]) Storage.prototype[method] = () => undefined;
@@ -77,30 +78,31 @@
   };
 
   const settings = async (mode) => {
-    (await until("Settings", () => byLabel("Settings"))).click();
+    (await until("Settings", () => byText(".fleet-foot button", "Settings"))).click();
     (await until(`the ${mode} theme`, () => document.querySelector(`input[name="theme-mode"][value="${mode}"]`))).click();
     await until(`the ${mode} theme applied`, () => document.querySelector(`input[name="theme-mode"][value="${mode}"]`).checked);
   };
   const rlxdPart = window["__rlxDriveMode"] === "rlxd";
-  // The agents it opens, each with its host mark: agent-1 to agent-10 on the check's private
-  // server, or (the rlxd part) agent-1 there and agent-pty on its private rlxd.
+  // The agents it opens, each with its host: agent-1 to agent-10 on the check's private
+  // server, or (the rlxd part) agent-1 there and agent-pty on its private rlxd. The fleet
+  // sidebar marks an rlxd agent's row; a row without the mark is tmux's.
   const standIns = rlxdPart ? ["agent-1 tmux", "agent-pty rlxd"] : Array.from({ length: 10 }, (_, i) => `agent-${i + 1} tmux`);
+  const label = (row) => row.querySelector(".fleet-row__name")?.textContent ?? "";
+  const host = (row) => row.querySelector(".fleet-row__host")?.textContent ?? "tmux";
   const terminals = async () => {
-    (await until("Developer", () => byLabel("Developer"))).click();
-    (await until("the Terminals tab", () => byText("button, [role=tab]", "Terminals"))).click();
     const rows = await until(`${standIns.length} agents`, () => {
-      const found = [...document.querySelectorAll("button.terms__agent:not([disabled])")];
+      const found = [...document.querySelectorAll('button[data-testid="fleet-agent"]')];
       return found.length >= standIns.length ? found : null;
     });
     // It opens and types into these: they must be the check's stand-ins, never anyone's real
     // agents.
-    const labels = rows.map((row) => `${row.querySelector(".terms__label")?.textContent ?? ""} ${row.querySelector(".terms__host")?.textContent ?? ""}`);
+    const labels = rows.map((row) => `${label(row)} ${host(row)}`);
     if ([...labels].sort().join(", ") !== [...standIns].sort().join(", ")) {
       throw new Error(`not the check's stand-in agents (${labels.join(", ")}): nothing opened or typed`);
     }
     return rows;
   };
-  const agentRow = (rows, label) => rows.find((r) => r.querySelector(".terms__label")?.textContent === label);
+  const agentRow = (rows, name) => rows.find((r) => label(r) === name);
   const shownView = () => document.querySelector('[data-testid="terminal-view"]:not([hidden])');
   const show = async (row) => {
     row.click();
@@ -134,8 +136,8 @@
     await sleep(300);
   };
   // The shown view's ⋯ › Close this view: the view goes, the agent stays.
-  const closeShown = async (label) => {
-    (await until(`${label}'s view actions`, () => byLabel(`${label} terminal actions`))).click();
+  const closeShown = async (name) => {
+    (await until(`${name}'s view actions`, () => byLabel(`${name} terminal actions`))).click();
     (await until("Close this view", () => byText('[role="menuitem"]', "Close this view"))).click();
     await until("the view closed", () => !shownView());
   };
@@ -195,8 +197,9 @@
     // its textarea, as typing makes), then onData, the app's write, tmux, the pane's tty, which
     // echoes it, and back. A second view of the same pane, the driver's own, sees the echo
     // when the shown view does: one control client feeds both from the same %output line.
-    const agents = await invoke("terminal_agents");
-    const first = agents.find((a) => a.label === rows[0].querySelector(".terms__label").textContent);
+    // The target as the fleet shell lists it (fleet_read fills the listed-target gate too).
+    const read = await invoke("fleet_read", { request: {} });
+    const first = read.lines.flatMap((line) => (line.kind === "project" ? line.project.agents : [])).find((a) => a.label === label(rows[0]));
     let arrived = null;
     let next = 0;
     const pending = new Map();

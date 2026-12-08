@@ -12,11 +12,17 @@
     "allow-app-info",
     "allow-report-first-paint",
     "allow-terminal-status",
-    "allow-terminal-agents",
     "allow-terminal-open",
     "allow-terminal-write",
     "allow-terminal-resize",
     "allow-terminal-ack",
-    "allow-terminal-close"
+    "allow-terminal-close",
+    "allow-fleet-read",
+    "allow-fleet-watch",
+    "allow-fleet-unwatch",
+    "allow-fleet-act",
+    "allow-fleet-board",
+    "allow-fleet-host",
+    "allow-fleet-set-host"
   ]
 }

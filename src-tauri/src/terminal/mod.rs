@@ -24,6 +24,7 @@ pub mod tmux;
 use backend::{
     Host, Input, Sink, Socket, Status, Target, TerminalBackend, TerminalError, ViewEvent, ViewId,
 };
+#[cfg(test)]
 use fleet::{Agent, Ptys};
 use rlxd::RlxdBackend;
 use std::collections::{HashMap, HashSet};
@@ -81,6 +82,14 @@ impl Ready {
     }
 }
 
+/// What the fleet shell reads with ([`Terminals::tools`]).
+pub(crate) struct Tools<'a> {
+    pub tmux: &'a TmuxBackend,
+    pub rlxd: &'a RlxdBackend,
+    pub rlx: Option<&'a std::path::Path>,
+    pub fleet: bool,
+}
+
 /// The app's terminal state. Resolved on first use (the login shell is asked then), so the
 /// app's start never waits for it.
 #[derive(Default)]
@@ -91,8 +100,10 @@ pub struct Terminals {
     /// no listed agent has.
     listed: Mutex<HashSet<Target>>,
     /// The views opened through [`Terminals::open`], so through that check: the only ones
-    /// typed into, sized or acknowledged. Each is its backend's view, by the app's own id.
-    opened: Mutex<HashMap<ViewId, (Host, ViewId)>>,
+    /// typed into, sized or acknowledged. Each is its backend's view, by the app's own id, with
+    /// the target it shows: a view whose target the last list no longer has takes no keys and
+    /// no size until it is closed.
+    opened: Mutex<HashMap<ViewId, (Target, ViewId)>>,
     next_view: Mutex<ViewId>,
 }
 
@@ -133,9 +144,9 @@ impl Terminals {
         Self::with(tmux, RlxdBackend::new(None), None, refused)
     }
 
-    /// Over the given backends and rlx (tests).
+    /// Over the given backends and rlx (tests, the fleet shell's in src/rlx too).
     #[cfg(test)]
-    fn with(
+    pub(crate) fn with(
         tmux: TmuxBackend,
         rlxd: RlxdBackend,
         rlx: Option<PathBuf>,
@@ -161,8 +172,23 @@ impl Terminals {
         let opened = self.opened.lock().unwrap_or_else(|p| p.into_inner());
         opened
             .get(&view)
-            .copied()
+            .map(|(target, inner)| (target.host(), *inner))
             .ok_or_else(|| TerminalError::Refused(NOT_OPENED.into()))
+    }
+
+    /// An opened view whose target the last list still shows: what may be typed into or sized.
+    fn still_listed(&self, view: ViewId) -> Result<(Host, ViewId), TerminalError> {
+        let target = self
+            .opened
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&view)
+            .map(|(target, _)| target.clone())
+            .ok_or_else(|| TerminalError::Refused(NOT_OPENED.into()))?;
+        if !self.listed().contains(&target) {
+            return Err(TerminalError::Refused(NOT_LISTED.into()));
+        }
+        self.opened(view)
     }
 
     /// Whether anything can be shown. rlx's fleet needs rlx too: it names the agents. With no
@@ -187,7 +213,11 @@ impl Terminals {
         }
     }
 
-    /// rlx's agents joined with the fleet server's panes and rlxd's PTYs.
+    /// rlx's agents (by codename) joined with the fleet server's panes and rlxd's PTYs: the
+    /// terminal tests' list. The app's is the fleet shell's (src/rlx, by project id). It sets no
+    /// gate: the fleet read is the gate's only writer (the tests set it from this list
+    /// themselves, `tests::listed_agents`).
+    #[cfg(test)]
     pub fn agents(&self) -> Result<Vec<Agent>, TerminalError> {
         let ready = self.get();
         ready.allowed()?;
@@ -223,8 +253,6 @@ impl Terminals {
             && !rlxd_agents
         {
             // A tmux-only fleet with no server: as before rlxd, "No rlx fleet is running".
-            // Nothing is listed now, so nothing may be opened.
-            self.listed().clear();
             return Err(error);
         }
         // rlxd is asked only when the list has a running rlxd agent; the connection is let go
@@ -245,8 +273,26 @@ impl Terminals {
             };
             fleet::with_ptys(&mut agents, &ptys);
         }
-        *self.listed() = agents.iter().filter_map(|a| a.target.clone()).collect();
         Ok(agents)
+    }
+
+    /// What the fleet shell (src/rlx) reads with: the tmux and rlxd backends, rlx, and whether
+    /// the server is rlx's fleet (else a private one, and rlx isn't asked).
+    pub(crate) fn tools(&self) -> Result<Tools<'_>, TerminalError> {
+        let ready = self.get();
+        ready.allowed()?;
+        Ok(Tools {
+            tmux: &ready.tmux,
+            rlxd: &ready.rlxd,
+            rlx: ready.rlx.as_deref(),
+            fleet: ready.fleet,
+        })
+    }
+
+    /// The panes and PTYs the fleet shell's reads showed, every project's, rlxd's included: the
+    /// only ones a view may open (the listed-target gate). Set on every read.
+    pub(crate) fn set_listed(&self, targets: impl IntoIterator<Item = Target>) {
+        *self.listed() = targets.into_iter().collect();
     }
 
     /// Opens a view of `target`, which must be a pane (or PTY) the last agent list showed. Its
@@ -257,9 +303,9 @@ impl Terminals {
         if !self.listed().contains(target) {
             return Err(TerminalError::Refused(NOT_LISTED.into()));
         }
-        let (host, inner) = match target {
-            Target::Tmux(pane) => (Host::Tmux, ready.tmux.open(pane, sink)?),
-            Target::Rlxd(pty) => (Host::Rlxd, ready.rlxd.open(pty, sink)?),
+        let inner = match target {
+            Target::Tmux(pane) => ready.tmux.open(pane, sink)?,
+            Target::Rlxd(pty) => ready.rlxd.open(pty, sink)?,
         };
         let view = {
             let mut next = self.next_view.lock().unwrap_or_else(|p| p.into_inner());
@@ -269,19 +315,21 @@ impl Terminals {
         self.opened
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .insert(view, (host, inner));
+            .insert(view, (target.clone(), inner));
         Ok(view)
     }
 
+    /// Types into a view, while its target is still listed.
     pub fn write(&self, view: ViewId, input: Input) -> Result<(), TerminalError> {
-        match self.opened(view)? {
+        match self.still_listed(view)? {
             (Host::Tmux, inner) => self.get().tmux.write(inner, input),
             (Host::Rlxd, inner) => self.get().rlxd.write(inner, input),
         }
     }
 
+    /// Sizes a view's pane or PTY, while its target is still listed.
     pub fn resize(&self, view: ViewId, cols: u16, rows: u16) -> Result<(), TerminalError> {
-        match self.opened(view)? {
+        match self.still_listed(view)? {
             (Host::Tmux, inner) => self.get().tmux.resize(inner, cols, rows),
             (Host::Rlxd, inner) => self.get().rlxd.resize(inner, cols, rows),
         }
@@ -300,7 +348,8 @@ impl Terminals {
             .opened
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .remove(&view);
+            .remove(&view)
+            .map(|(target, inner)| (target.host(), inner));
         match opened {
             Some((Host::Tmux, inner)) => self.get().tmux.close(inner),
             Some((Host::Rlxd, inner)) => self.get().rlxd.close(inner),
@@ -322,11 +371,6 @@ async fn blocking<R: Runtime, T: Send + 'static>(
 #[tauri::command]
 pub async fn terminal_status<R: Runtime>(app: AppHandle<R>) -> Result<Status, TerminalError> {
     blocking(app, |t| Ok(t.status())).await
-}
-
-#[tauri::command]
-pub async fn terminal_agents<R: Runtime>(app: AppHandle<R>) -> Result<Vec<Agent>, TerminalError> {
-    blocking(app, Terminals::agents).await
 }
 
 #[tauri::command]
@@ -391,6 +435,20 @@ mod tests {
     #[cfg(unix)]
     use backend::PaneTarget;
 
+    /// The agent list, and the gate set from it, as the fleet read sets it in the app: what it
+    /// lists may be opened; when it fails, nothing.
+    pub(super) fn listed_agents(terminals: &Terminals) -> Result<Vec<Agent>, TerminalError> {
+        let agents = terminals.agents();
+        terminals.set_listed(
+            agents
+                .iter()
+                .flatten()
+                .filter_map(|a| a.target.clone())
+                .collect::<Vec<_>>(),
+        );
+        agents
+    }
+
     #[test]
     fn a_private_server_that_isn_t_a_socket_is_refused_never_the_fleet() {
         assert_eq!(private_server(None), Ok(None));
@@ -416,7 +474,7 @@ mod tests {
             }
         );
         assert!(matches!(
-            refused.agents(),
+            listed_agents(&refused),
             Err(TerminalError::Unavailable(_))
         ));
     }
@@ -444,7 +502,7 @@ mod tests {
         };
         // Nothing is listed yet.
         assert!(refused(&mine));
-        let agents = terminals.agents().unwrap();
+        let agents = listed_agents(&terminals).unwrap();
         assert_eq!(
             agents
                 .iter()
@@ -484,6 +542,7 @@ mod tests {
 /// listing the test writes: never rlx's fleet, the real home or its rlxd.
 #[cfg(all(test, unix))]
 mod fleet_tests {
+    use super::tests::listed_agents;
     use super::*;
     use backend::{PaneTarget, PtyTarget};
     use rlxd::testkit::{LIMIT, TestRlxd};
@@ -584,7 +643,7 @@ mod fleet_tests {
         assert_eq!(rlxd.tui_clients(), 0);
         // No tmux server: the list is rlx's rlxd agent alone.
         assert_eq!(terminals.status(), Status::Ready);
-        let agents = terminals.agents().unwrap();
+        let agents = listed_agents(&terminals).unwrap();
         assert_eq!(agents.len(), 1);
         assert_eq!((agents[0].host, agents[0].cols), (Host::Rlxd, Some(80)));
         assert_eq!(agents[0].target.as_ref(), Some(&mine));
@@ -617,7 +676,7 @@ mod fleet_tests {
         eventually(LIMIT, "no tui client", || rlxd.tui_clients() == 0);
         terminals.close(view);
         list(&dir, &[]);
-        assert_eq!(terminals.agents(), Err(TerminalError::NoFleet));
+        assert_eq!(listed_agents(&terminals), Err(TerminalError::NoFleet));
         assert!(refused(&mine), "the list no longer shows it");
     }
 
@@ -647,7 +706,7 @@ mod fleet_tests {
             None,
         );
         // Nothing to open, and no tmux server: as a tmux-only fleet's ended agents, no fleet.
-        assert_eq!(terminals.agents(), Err(TerminalError::NoFleet));
+        assert_eq!(listed_agents(&terminals), Err(TerminalError::NoFleet));
         assert_eq!(rlxd.tui_clients(), 0);
         assert!(!terminals.get().rlxd.connected());
     }
@@ -671,7 +730,7 @@ mod fleet_tests {
             Some(fake_rlx(&dir)),
             None,
         );
-        let agents = terminals.agents().unwrap();
+        let agents = listed_agents(&terminals).unwrap();
         // Listed, with its target kept, so opening it says why.
         let target = agents[0].target.clone().unwrap();
         assert_eq!(
@@ -710,7 +769,7 @@ mod fleet_tests {
             None,
         );
         assert_eq!(terminals.status(), Status::Ready);
-        let agents = terminals.agents().unwrap();
+        let agents = listed_agents(&terminals).unwrap();
         let rows: Vec<_> = agents
             .iter()
             .map(|a| (a.label.as_str(), a.host, a.target.clone()))

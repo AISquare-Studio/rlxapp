@@ -5,7 +5,7 @@
  * HTML example) are in deprecated/src/engine/fake/data.ts.
  */
 import { GITHUB, GMAIL, GOOGLE_CALENDAR, GOOGLE_DRIVE, HUBSPOT, LINEAR, SLACK } from "../../core/connectors.ts";
-import type { BoardTask, Connector, FleetAgent } from "../types.ts";
+import type { Connector } from "../types.ts";
 import { TOOLS } from "../../core/widgetExamples.ts";
 
 /** The signed-in Claude account `status()` reports: a label, never an email. */
@@ -86,40 +86,4 @@ export const TASK_SCRIPTS: Record<string, string[]> = {
     "Checking the result.",
     "Done.",
   ],
-};
-
-export const FLEET: FleetAgent[] = [
-  { id: "a1", label: "manager", role: "manager", project: "web", state: "waiting", account: "Account 1", task: "Plan the pricing page release" },
-  { id: "a2", label: "coder-pricing", role: "coder", project: "web", state: "live", account: "Account 1", task: "Build the pricing table" },
-  { id: "a3", label: "tester-pricing", role: "tester", project: "web", state: "live", account: "Account 2", task: "Verify the pricing table" },
-  { id: "a4", label: "coder-api", role: "coder", project: "api", state: "paused", account: "Account 2", task: "Rate-limit the export endpoint" },
-  { id: "a5", label: "reviewer", role: "reviewer", project: "api", state: "exited", account: "Account 1" },
-];
-
-export const BOARD: BoardTask[] = [
-  { id: "t1", title: "Build the pricing table", status: "doing", owner: "coder-pricing" },
-  { id: "t2", title: "Verify the pricing table", status: "doing", owner: "tester-pricing" },
-  { id: "t3", title: "Rate-limit the export endpoint", status: "blocked", owner: "coder-api" },
-  { id: "t4", title: "Review the auth refactor", status: "review", owner: "reviewer" },
-  { id: "t5", title: "Write the launch checklist", status: "todo" },
-  { id: "t6", title: "Fix the flaky signup test", status: "done", owner: "coder-api" },
-];
-
-export const PANE_LINES: Record<string, string[]> = {
-  a2: [
-    "> Build the pricing table",
-    "● Reading src/pricing/Table.tsx",
-    "● Editing src/pricing/Table.tsx (+42 −8)",
-    "● Running npm test -- pricing",
-    "  ✓ renders three plans (12 ms)",
-    "  ✓ highlights the recommended plan (4 ms)",
-    "● All 14 tests pass. Opening a PR.",
-  ],
-  a3: [
-    "> Verify the pricing table",
-    "● Waiting for coder-pricing's PR",
-    "● Checking out pricing-table at 3f2a9c1",
-    "● Running the visual checks at 1280×800 and 390×844",
-  ],
-  default: ["(no output yet)"],
 };

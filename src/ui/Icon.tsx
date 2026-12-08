@@ -33,6 +33,16 @@ const PATHS = {
   restore: "M8 8h10v10H8zM6 16V6h10",
   server: "M4 5h16v6H4zM4 13h16v6H4zM8 8h.01M8 16h.01",
   laptop: "M5 6h14v9H5zM3 18h18",
+  // Fleet roles (the TUI's role marks, drawn as icons).
+  compass: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM15.5 8.5l-2 5-5 2 2-5z",
+  code: "M8 8l-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14",
+  flask: "M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3M7.5 15h9",
+  eye: "M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
+  globe: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18",
+  shield: "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z",
+  bot: "M6 8h12v10H6zM12 4v4M9.5 12.5h.01M14.5 12.5h.01M9.5 15.5h5",
+  folder: "M3 6h6l2 2h10v11H3z",
+  copy: "M8 8h11v11H8zM5 16V5h11",
 } as const;
 
 export type IconName = keyof typeof PATHS;

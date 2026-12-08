@@ -12,7 +12,8 @@
  * composition root hands it the fake (./fake/FakeSsh.ts). Nothing here touches the network.
  */
 import type { DemoControls } from "../engine/demo.ts";
-import type { DeveloperEngine, Engine, Unsubscribe } from "../engine/types.ts";
+import type { Engine, Unsubscribe } from "../engine/types.ts";
+import type { FleetBackend } from "../fleet/types.ts";
 import type { DeviceStore } from "./device.ts";
 import type { Core } from "./types.ts";
 
@@ -116,11 +117,12 @@ export interface SshTransport {
   upgrade(target: SshTarget, onProgress: (pct: number) => void): Promise<void>;
 }
 
-/** One host's services: its rlxd (the engine) and the core over its store. */
+/** One host's services: its rlxd (the engine), the core over its store, and its rlx fleet. */
 export interface HostServices {
   core: Core;
   engine: Engine;
-  developer: DeveloperEngine;
+  /** The fleet shell's backend: rlx's fleet, board and actions. */
+  fleet: FleetBackend;
   demo?: DemoControls;
 }
 

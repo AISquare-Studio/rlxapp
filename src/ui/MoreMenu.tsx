@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
-import { Icon } from "./Icon.tsx";
+import { Icon, type IconName } from "./Icon.tsx";
 import { openOverlay } from "./overlays.ts";
 
 export interface MenuItem {
@@ -21,12 +21,15 @@ export function MoreMenu({
   open: controlled,
   onOpenChange,
   className,
+  icon = "more",
 }: {
   label: string;
   items: MenuItem[];
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   className?: string;
+  /** The button's icon: ⋯ by default. */
+  icon?: IconName;
 }) {
   const [own, setOwn] = useState(false);
   const open = controlled ?? own;
@@ -90,7 +93,7 @@ export function MoreMenu({
         aria-controls={open ? id : undefined}
         onClick={() => setOpen(!open)}
       >
-        <Icon name="more" size={16} />
+        <Icon name={icon} size={16} />
       </button>
       {open ? (
         <div className="more-menu__list" role="menu" id={id} aria-label={label}>

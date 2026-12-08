@@ -8,6 +8,8 @@
  * on a real engine never passes `demo` (and so draws no demo affordance).
  */
 import { FakeEngine, type FakeEngineOptions } from "../../engine/fake/FakeEngine.ts";
+import { previewFleetBackend, type PreviewFleetOptions } from "../../fleet/preview.ts";
+import type { FleetBackend } from "../../fleet/types.ts";
 import type { Settings } from "../../state/model.ts";
 import type { DeviceStorage, DeviceStore } from "../device.ts";
 import type { HostStore } from "../host.ts";
@@ -25,6 +27,8 @@ export interface FakeHostsOptions {
   engine?: FakeEngineOptions;
   /** A host's store; the preview's browser storage by default. */
   store?: (target: SessionTarget) => HostStore;
+  /** The local host's made-up fleet (the browser checks pick its situation). */
+  fleet?: PreviewFleetOptions;
 }
 
 /** Each SSH host's store key: the local host's, plus the host. */
@@ -35,8 +39,9 @@ export function fakeHostKey(target: SessionTarget): string {
 /** Opens a host's services. */
 export type FakeHosts = (target: SessionTarget) => HostServices;
 
-export function fakeHosts({ storage, device, ssh, seed, engine: engineOptions, store }: FakeHostsOptions): FakeHosts {
+export function fakeHosts({ storage, device, ssh, seed, engine: engineOptions, store, fleet: fleetOptions }: FakeHostsOptions): FakeHosts {
   const engines = new Map<string, FakeEngine>();
+  const fleets = new Map<string, FleetBackend>();
   const stores = new Map<string, HostStore>();
   const storeFor =
     store ?? ((target: SessionTarget) => (target.kind === "local" ? openFakeHost(storage, device) : new LocalHostStore(storage, fakeHostKey(target))));
@@ -57,7 +62,12 @@ export function fakeHosts({ storage, device, ssh, seed, engine: engineOptions, s
     // A host's own settings apply when its store is new (first connect from this browser).
     const settings = target.kind === "local" ? seed : first && !host.load() ? ssh.host(target.host).settings : undefined;
     const core = new FakeCore({ engine, device, host, settings });
-    return { core, engine, developer: engine, demo: engine };
+    let fleet = fleets.get(key);
+    if (!fleet) {
+      fleet = previewFleetBackend(target.kind === "local" ? fleetOptions : {});
+      fleets.set(key, fleet);
+    }
+    return { core, engine, fleet, demo: engine };
   };
   return open;
 }

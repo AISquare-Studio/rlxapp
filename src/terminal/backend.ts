@@ -6,7 +6,6 @@
 import { isTauri } from "@tauri-apps/api/core";
 import {
   nativeTerminalAck,
-  nativeTerminalAgents,
   nativeTerminalClose,
   nativeTerminalOpen,
   nativeTerminalResize,
@@ -17,7 +16,6 @@ import { sameTarget, type PaneTarget, type TerminalAgent, type TerminalBackend, 
 
 export const nativeTerminalBackend: TerminalBackend = {
   status: nativeTerminalStatus,
-  agents: nativeTerminalAgents,
   open: nativeTerminalOpen,
   write: nativeTerminalWrite,
   resize: nativeTerminalResize,
@@ -27,11 +25,14 @@ export const nativeTerminalBackend: TerminalBackend = {
   close: nativeTerminalClose,
 };
 
+/** The preview's one agent on rlxd's PTY host: its PTY's id (the fleet preview's, src/fleet/preview.ts, too). */
+export const PREVIEW_PTY = "0123456789abcdef0123456789abcdef";
+
 /** The preview's fleet: tmux agents and one on rlxd's PTY host, as a mixed rlx 0.11.0 fleet lists them. */
 export const PREVIEW_AGENTS: TerminalAgent[] = [
   { id: "preview-manager", label: "manager", role: "manager", project: "demo-app", state: "live", host: "tmux", target: { host: "tmux", socket: "preview", paneId: "%1" }, cols: 100, rows: 30 },
   { id: "preview-coder", label: "coder-login", role: "coder", project: "demo-app", state: "waiting", host: "tmux", target: { host: "tmux", socket: "preview", paneId: "%2" }, cols: 100, rows: 30 },
-  { id: "preview-reviewer", label: "reviewer", role: "reviewer", project: "demo-app", state: "live", host: "rlxd", target: { host: "rlxd", ptyId: "0123456789abcdef0123456789abcdef" }, cols: 100, rows: 30 },
+  { id: "preview-reviewer", label: "reviewer", role: "reviewer", project: "demo-app", state: "live", host: "rlxd", target: { host: "rlxd", ptyId: PREVIEW_PTY }, cols: 100, rows: 30 },
   { id: "preview-old", label: "coder-old", role: "coder", project: "demo-app", state: "exited", host: "tmux", target: null, cols: null, rows: null },
 ];
 
@@ -77,7 +78,6 @@ export function previewTerminalBackend(): TerminalBackend {
   let next = 1;
   return {
     status: () => Promise.resolve({ state: "ready" }),
-    agents: () => Promise.resolve(PREVIEW_AGENTS),
     open(target, onEvent) {
       const view = next++;
       const agent = PREVIEW_AGENTS.find((a) => sameTarget(a.target, target));

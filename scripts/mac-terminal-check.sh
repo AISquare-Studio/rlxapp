@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# macOS check of Developer › Terminals in the real app, on a PRIVATE tmux server: idle CPU and
+# macOS check of the fleet shell's terminals in the real app, on a PRIVATE tmux server: idle CPU and
 # memory with 0, 1 and 10 views open (the shown one focused, then not), keystroke latency,
 # window-only shots in the dark and light themes, and the server and its panes surviving the
 # app's quit.
@@ -303,9 +303,11 @@ rlxd_sample() {
     "$(mb "$(footprint_of "$tmux_server")")" "$(mb "$(footprint_of "$rlxd_pid")")" "$(R status --json | json data.clients.tui)" >>"$rlxd_table"
   say "rlxd part, $view: $(tail -1 "$rlxd_table")"
 }
-asq_clients() { # whether the private asq server has $1 clients within 5 s (a closed view's detaches)
+# Whether the private asq server has $1 view clients within 5 s (a closed view's detaches). A view
+# attaches with pause-after; the fleet shell's watcher, also a client there, doesn't.
+asq_clients() {
   for _ in $(seq 1 20); do
-    [[ "$(T2 list-clients -F '#{client_pid}' | wc -l | tr -d ' ')" == "$1" ]] && return 0
+    [[ "$(T2 list-clients -F '#{client_flags}' | grep -c 'pause-after=' || true)" == "$1" ]] && return 0
     sleep 0.25
   done
   return 1
@@ -339,7 +341,7 @@ rlxd_part() {
     console.log(JSON.stringify({ project: { id: "prj_check" }, name: "demo-app", codename: "check", tmux_session: "asq-demo", spawn_host: "rlxd",
       agents: [row("agent-1", "tmux", pane, null), row("agent-pty", "rlxd", null, pty)] }));
   ' "$pane" "$pty" >"$listing"
-  printf '#!/bin/sh\n# The check'"'"'s stand-in rlx (scripts/mac-terminal-check.sh --rlxd).\ncase "$2" in project) echo '"'"'[{"codename": "check"}]'"'"' ;; *) cat '"'"'%s'"'"' ;; esac\n' "$listing" >"$bin/rlx"
+  printf '#!/bin/sh\n# The check'"'"'s stand-in rlx (scripts/mac-terminal-check.sh --rlxd).\ncase "$2" in project) echo '"'"'[{"id": "prj_check", "codename": "check", "name": "demo-app"}]'"'"' ;; *) cat '"'"'%s'"'"' ;; esac\n' "$listing" >"$bin/rlx"
   chmod +x "$bin/rlx"
   { echo 'window["__rlxDriveMode"] = "rlxd";'; cat "$DRIVE"; } >"$drive"
 

@@ -56,7 +56,7 @@ describe("run identity (F4)", () => {
 
     expect(runs.filter(isAgentRun).map((r) => r.id)).toEqual(["brief"]);
     expect(runs.filter(isChatTurn).map((r) => r.id)).toEqual(["chat"]);
-    // Developer › Runs lists tasks and agents' runs, not chat turns.
+    // The preview's Runs lists tasks and agents' runs, not chat turns.
     expect(taskRuns(runs).map((r) => r.id).sort()).toEqual(["brief", "task"]);
   });
 

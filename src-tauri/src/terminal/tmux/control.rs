@@ -787,6 +787,138 @@ fn flush(state: &Mutex<State>) -> Vec<ViewId> {
     behind
 }
 
+/// The flags the fleet watcher attaches with: out of window sizing, and sent no output.
+pub const WATCH_FLAGS: &str = "ignore-size,no-output";
+
+/// What the fleet watcher heard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Notice {
+    /// A window was added, closed or renamed, in any session of the server.
+    Windows,
+    /// A session was created, closed or renamed.
+    Sessions,
+    /// The watcher ended: its session or the server went, or it was closed.
+    Ended,
+}
+
+/// What a notification line means to the watcher.
+pub fn notice(line: &[u8]) -> Option<Notice> {
+    let name = line.split(|b| *b == b' ').next().unwrap_or_default();
+    match name {
+        b"%window-add"
+        | b"%unlinked-window-add"
+        | b"%window-close"
+        | b"%unlinked-window-close"
+        | b"%window-renamed"
+        | b"%unlinked-window-renamed" => Some(Notice::Windows),
+        b"%sessions-changed" | b"%session-renamed" => Some(Notice::Sessions),
+        _ => None,
+    }
+}
+
+/// A control client that only listens (the fleet shell's refresh, docs/architecture.md
+/// "Fleet shell"): attached to one session with ignore-size and no-output, it sends no
+/// command after its attach and is sent no output, and tmux tells it when a window comes, goes
+/// or is renamed in any session of the server, and when sessions change. Closing it (or the
+/// app ending) closes its stdin, and tmux drops it; nothing else changes.
+pub struct Watcher {
+    stdin: Mutex<Option<ChildStdin>>,
+    alive: Arc<std::sync::atomic::AtomicBool>,
+    pid: u32,
+}
+
+impl Watcher {
+    /// Attaches to `session` (`$` and digits) on `socket` and calls `on` for each notice, from
+    /// its reader thread (`on` must not block). Never starts a server.
+    pub fn start(
+        tmux: &Path,
+        env: &ToolEnv,
+        socket: &Socket,
+        session: &str,
+        on: Arc<dyn Fn(Notice) + Send + Sync>,
+    ) -> Result<Self, TerminalError> {
+        let attach = Cmd::new("attach-session")?
+            .args(["-E", "-t", session, "-f", WATCH_FLAGS])
+            .to_argv()?;
+        let mut child = env
+            .command(tmux)
+            .args(["-u", "-N"])
+            .args(socket.flags())
+            .arg("-C")
+            .args(attach)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| TerminalError::Unavailable(format!("tmux could not start: {e}")))?;
+        let stdin = child.stdin.take();
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| TerminalError::Tmux("no stdout".into()))?;
+        let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let flag = alive.clone();
+        let pid = child.id();
+        std::thread::Builder::new()
+            .name("tmux-fleet-watch".into())
+            .spawn(move || {
+                let mut reader = BufReader::new(stdout);
+                let mut raw = Vec::new();
+                let mut in_block = false;
+                loop {
+                    raw.clear();
+                    match reader.read_until(b'\n', &mut raw) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                    if raw.last() == Some(&b'\n') {
+                        raw.pop();
+                    }
+                    // A command's answer (the attach's own) is a block: nothing in it is a
+                    // notification.
+                    if raw.starts_with(b"%begin ") {
+                        in_block = true;
+                    } else if in_block {
+                        in_block = !(raw.starts_with(b"%end ") || raw.starts_with(b"%error "));
+                    } else if raw.starts_with(b"%exit") {
+                        break;
+                    } else if let Some(heard) = notice(&raw) {
+                        on(heard);
+                    }
+                }
+                flag.store(false, Ordering::SeqCst);
+                on(Notice::Ended);
+                let _ = child.wait();
+            })
+            .map_err(|e| TerminalError::Tmux(format!("no reader thread: {e}")))?;
+        Ok(Self {
+            stdin: Mutex::new(stdin),
+            alive,
+            pid,
+        })
+    }
+
+    pub fn alive(&self) -> bool {
+        self.alive.load(Ordering::SeqCst)
+    }
+
+    /// The `tmux -C` process's id (tests).
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// Detaches: closes stdin, and tmux drops the client.
+    pub fn close(&self) {
+        self.stdin.lock().unwrap_or_else(|p| p.into_inner()).take();
+    }
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -190,7 +190,7 @@ describe("sessions: host settings follow the session, device settings don't", ()
     await sessions.openLocal();
     expect(settings()).toMatchObject({ family: "rlx", mode: "dark", density: "default", engineHome: "~/.rlx-sandbox-3" });
     expect(local.load()?.settings.density).not.toBe("compact");
-    expect(JSON.parse(localStorage.getItem(DEVICE_STORAGE_KEY) ?? "{}")).toEqual({ engineHome: "~/.rlx-sandbox-3" });
+    expect(JSON.parse(localStorage.getItem(DEVICE_STORAGE_KEY) ?? "{}")).toEqual({ engineHome: "~/.rlx-sandbox-3", terminalFont: "", terminalFontSize: 13 });
     expect(localStorage.getItem(DEVICE_STORAGE_KEY)).not.toMatch(/catppuccin|density|family/);
   });
 

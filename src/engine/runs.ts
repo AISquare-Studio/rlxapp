@@ -26,7 +26,7 @@ export function isAgentRun(run: Pick<RunSummary, "agentId" | "jobId">): run is {
   return run.agentId !== undefined && run.jobId !== undefined;
 }
 
-/** The runs Developer › Runs lists: the owner's tasks and agents' runs, not chat, widget refreshes or checks. */
+/** The runs the preview's Runs screen lists: the owner's tasks and agents' runs, not chat, widget refreshes or checks. */
 export function taskRuns(runs: RunSummary[]): RunSummary[] {
   return runs.filter((r) => r.kind === "task" && !isChatTurn(r));
 }
