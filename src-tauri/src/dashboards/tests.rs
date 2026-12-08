@@ -325,6 +325,39 @@ fn the_catalog_lists_the_five_built_ins_and_search_matches_every_word() {
     assert!(ids("weather").is_empty());
 }
 
+#[test]
+fn an_agent_reads_that_an_alarm_needs_a_time_and_is_told_so_when_it_leaves_it_out() {
+    // The catalog entry an agent is given lists the time as required (it has a default only for
+    // the app's Add form): an alarm the agent didn't time would ring at nine.
+    let alarm = catalog::entry("alarm").expect("alarm");
+    assert_eq!(alarm.config["required"], json!(["time"]));
+    assert_eq!(alarm.config["properties"]["time"]["default"], "09:00");
+    let dir = TempDir::new("alarm-time");
+    let store = open(&dir);
+    let main = create(&store, "Main");
+    let before = read(&dir.file());
+    let add = |config: Value| json!({ "op": "add_widget", "dashboard_id": main, "widget": { "kind": "builtin", "type": "alarm", "config": config } });
+    assert_eq!(
+        refused(&store, add(json!({ "label": "Stand-up" })), &agent()),
+        "The Alarm settings aren't valid: config.time is required"
+    );
+    assert_eq!(read(&dir.file()), before);
+    let id = apply(&store, add(json!({ "time": "07:30" })), &agent())
+        .expect("applied")
+        .id
+        .expect("an id");
+    let widget = store
+        .view()
+        .widgets
+        .into_iter()
+        .find(|w| w.id == id)
+        .expect("made");
+    assert_eq!(
+        serde_json::to_value(&widget).expect("json")["config"]["time"],
+        "07:30"
+    );
+}
+
 // ---- round trip ------------------------------------------------------------------------------
 
 #[test]
