@@ -732,7 +732,13 @@ fn carry_state(widget_type: &str, state: Option<Value>, config: &Value) -> Optio
     match widget_type {
         "timer" if !running => None,
         "pomodoro" if !running => {
-            let done = state.get("done").and_then(Value::as_u64).unwrap_or(0);
+            // A whole count however it is written (3, or 3.0 edited by hand), as the TS store's
+            // Number(done) reads it.
+            let done = state
+                .get("done")
+                .and_then(Value::as_f64)
+                .filter(|d| d.is_finite() && *d > 0.0 && d.fract() == 0.0)
+                .map_or(0, |d| d as u64);
             let work = config
                 .get("workMinutes")
                 .and_then(Value::as_u64)

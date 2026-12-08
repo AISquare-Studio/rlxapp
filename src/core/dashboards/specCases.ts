@@ -82,27 +82,31 @@ function fromTheValidatorTests(): SpecCase[] {
 }
 
 /**
- * A spec `JSON.stringify` writes in exactly `size` bytes, with 32 numbers JS writes out in full
- * (1e20 as 21 digits, where serde writes 1e20): both sides measure the app's text.
+ * A spec `JSON.stringify` writes in exactly `size` bytes, with 32 copies of `number`: both sides
+ * must measure the app's text, and read each number as the app wrote it. 1e20 is 21 digits in
+ * JS where serde writes 1e20; a 17-digit number reads back 1 ULP off without serde's
+ * float_roundtrip, and then writes shorter.
  */
-function bigNumbersSized(size: number): Record<string, unknown> {
+function numbersSized(size: number, number: number): Record<string, unknown> {
   const strings: string[] = [];
-  const input = { n: Array.from({ length: 32 }, () => 1e20), s: strings, p: "", q: "" };
+  const input = { n: Array.from({ length: 32 }, () => number), s: strings, p: "", q: "" };
   const spec = { ...base(), source: { ...source, input } };
   const length = () => new TextEncoder().encode(JSON.stringify(spec)).length;
   // Strings of at most 500 characters, at most 32 of them (the input's limits), make up the rest.
   while (length() + 503 <= size) strings.push("x".repeat(500));
   input.p = "x".repeat(Math.min(500, size - length()));
   input.q = "x".repeat(size - length());
-  if (length() !== size) throw new Error(`bigNumbersSized(${size}) is ${length()} bytes`);
+  if (length() !== size) throw new Error(`numbersSized(${size}, ${number}) is ${length()} bytes`);
   return spec;
 }
 
 /** More edges the port must get the same: whitespace, lengths, numbers, accounts, layouts. */
 function edges(): SpecCase[] {
   const cases: [string, unknown][] = [
-    ["numbers JS writes in full, 16 KB in all", bigNumbersSized(16 * 1024)],
-    ["numbers JS writes in full, a byte over 16 KB", bigNumbersSized(16 * 1024 + 1)],
+    ["numbers JS writes in full, 16 KB in all", numbersSized(16 * 1024, 1e20)],
+    ["numbers JS writes in full, a byte over 16 KB", numbersSized(16 * 1024 + 1, 1e20)],
+    ["17-digit numbers, 16 KB in all", numbersSized(16 * 1024, 934802809.1504499)],
+    ["17-digit numbers, a byte over 16 KB", numbersSized(16 * 1024 + 1, 934802809.1504499)],
     ["title of only spaces", { ...base(), title: "   " }],
     ["title of a no-break space", { ...base(), title: " " }],
     ["title with a BOM", { ...base(), title: "﻿PRs" }],

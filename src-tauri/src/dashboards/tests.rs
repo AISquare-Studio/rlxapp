@@ -252,6 +252,53 @@ fn a_spec_is_measured_as_json_stringify_writes_it() {
 }
 
 #[test]
+fn a_number_the_app_wrote_reads_back_as_it_was_written() {
+    // As JSON.stringify writes them: 17 significant digits, which serde reads 1 ULP off without
+    // its float_roundtrip feature (and then writes as 934802809.15045).
+    let numbers = "[934802809.1504499,6.178787134922198e+305,0.30000000000000004]";
+    let dir = TempDir::new("numbers");
+    let store = open(&dir);
+    let main = create(&store, "Main");
+    let mut spec = example_spec();
+    spec["source"]["input"] = json!({ "n": serde_json::from_str::<Value>(numbers).expect("json") });
+    let op = format!(
+        r#"{{ "op": "add_widget", "dashboard_id": "{main}", "widget": {{ "kind": "declarative", "spec": {spec} }} }}"#
+    );
+    let id = store
+        .apply(serde_json::from_str(&op).expect("op"), &user())
+        .expect("applied")
+        .id
+        .expect("an id");
+    let widget = store
+        .view()
+        .widgets
+        .into_iter()
+        .find(|w| w.id == id)
+        .expect("made");
+    let back = serde_json::to_value(&widget).expect("json")["spec"]["source"]["input"]["n"].clone();
+    let back: Vec<f64> = back
+        .as_array()
+        .expect("a list")
+        .iter()
+        .filter_map(Value::as_f64)
+        .collect();
+    // Rust's own literals are read correctly: the same doubles, bit for bit.
+    assert_eq!(
+        back,
+        [
+            934_802_809.150_449_9,
+            6.178_787_134_922_198e305,
+            0.300_000_000_000_000_04
+        ]
+    );
+    let file = String::from_utf8(read(&dir.file())).expect("utf-8");
+    assert!(
+        file.contains("934802809.1504499"),
+        "the file keeps the number as written"
+    );
+}
+
+#[test]
 fn the_spec_validator_agrees_with_the_ts_one_on_every_shared_fixture() {
     let cases = fixtures(SPEC_FIXTURES);
     assert!(cases.len() > 500, "{} cases", cases.len());
@@ -1875,6 +1922,19 @@ fn a_config_edit_keeps_a_running_timer_an_alarms_switch_and_a_pomodoros_count() 
     assert_eq!(
         state_of(&store, &pomodoro),
         Some(json!({ "phase": "focus", "endsAt": null, "remainingSec": 2400, "done": 3 }))
+    );
+    // A count written 4.0 (by hand) is the same count.
+    ok(
+        &store,
+        json!({ "op": "set_widget_state", "id": pomodoro, "state": { "phase": "break", "endsAt": null, "remainingSec": 100, "done": 4.0 } }),
+    );
+    ok(
+        &store,
+        json!({ "op": "update_widget", "id": pomodoro, "config": { "workMinutes": 30, "breakMinutes": 5 } }),
+    );
+    assert_eq!(
+        state_of(&store, &pomodoro),
+        Some(json!({ "phase": "focus", "endsAt": null, "remainingSec": 1800, "done": 4 }))
     );
 }
 

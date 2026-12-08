@@ -38,7 +38,10 @@ function memoryStorage(): Pick<Storage, "getItem" | "setItem"> {
  */
 class SerialDashboards extends MemoryDashboards {
   private queue: Promise<unknown> = Promise.resolve();
+  /** The state writes asked for, by widget. */
+  readonly stateWrites = new Map<string, number>();
   override apply(op: DashboardOp): Promise<ApplyResult> {
+    if (op.op === "set_widget_state") this.stateWrites.set(op.id, (this.stateWrites.get(op.id) ?? 0) + 1);
     const result = this.queue.then(() => new Promise((landed) => setTimeout(landed, 15))).then(() => super.apply(op));
     this.queue = result.catch(() => {});
     return result;
@@ -396,7 +399,7 @@ describe("the alarm", () => {
 });
 
 describe("with the app's store, which takes writes one at a time", () => {
-  it("two alarms in the same minute, a new one with them, and two timers ending then: each rings or ends once", async () => {
+  it("two alarms in the same minute, two new ones with them, and two timers ending then: each rings or ends once", async () => {
     // 08:41:07; everything is due at 08:43.
     const at = new Date(2026, 11, 8, 8, 43).getTime();
     const chime = vi.fn<() => void>();
@@ -404,7 +407,7 @@ describe("with the app's store, which takes writes one at a time", () => {
     const dashboards = store(
       [
         builtin("w_tea", "alarm", { time: "08:43", label: "Tea" }, { on: true, lastFiredAt: null }),
-        builtin("w_call", "alarm", { time: "08:43", label: "Call" }, { on: true, lastFiredAt: null }),
+        builtin("w_call", "alarm", { time: "08:43", label: "Call" }),
         builtin("w_walk", "alarm", { time: "08:43", label: "Walk" }),
         builtin("w_t1", "timer", { minutes: 5 }, running),
         builtin("w_t2", "timer", { minutes: 5 }, running),
@@ -427,6 +430,9 @@ describe("with the app's store, which takes writes one at a time", () => {
     expect(screen.getAllByRole("alert", { name: "Notification: Timer finished" })).toHaveLength(2);
     expect(chime).toHaveBeenCalledTimes(3);
     expect(screen.getAllByTestId("timer-display").map((el) => el.textContent)).toEqual(["00:00", "00:00"]);
+    // One write each to ring or end, and one to arm each new alarm: none armed twice while the
+    // other's arming write was out.
+    expect(Object.fromEntries((dashboards as SerialDashboards).stateWrites)).toEqual({ w_tea: 1, w_call: 2, w_walk: 2, w_t1: 1, w_t2: 1 });
   });
 
   it("two alarms an agent moves to a time just past both wait for tomorrow", async () => {
