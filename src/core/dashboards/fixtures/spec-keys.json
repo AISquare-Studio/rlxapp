@@ -16,6 +16,22 @@
    "link"
   ]
  ],
+ "spec.pushed": [
+  [
+   "specVersion",
+   "id",
+   "title",
+   "source",
+   "mode",
+   "layout",
+   "empty"
+  ],
+  [
+   "icon",
+   "link",
+   "refresh"
+  ]
+ ],
  "refresh": [
   [
    "everyMin"
@@ -35,6 +51,12 @@
   [
    "kind",
    "agentId"
+  ],
+  []
+ ],
+ "source.pushed": [
+  [
+   "kind"
   ],
   []
  ],

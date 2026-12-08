@@ -353,3 +353,68 @@ describe("an agent's request to delete", () => {
     await waitFor(() => expect(view().widgets).toEqual([]));
   });
 });
+
+describe("a pushed widget", () => {
+  const pushedSpec = (title: string) => {
+    const { refresh: _refresh, ...rest } = structuredClone(OPEN_PRS_SPEC);
+    return { ...rest, title, source: { kind: "pushed" as const } };
+  };
+  const maker = "agent:prj_preview_app.coder-1" as const;
+
+  it("shows its empty state until its agent pushes, then the data, who it's from, and when behind the reveal", async () => {
+    const { dashboards } = await launch();
+    await openDashboard("Main");
+    act(() => {
+      dashboards.applyAs({ op: "add_widget", dashboard_id: "d_main", widget: { kind: "declarative", spec: pushedSpec("Builds") } }, maker);
+    });
+    const tile = await screen.findByRole("region", { name: "Builds" });
+    const body = within(tile).getByTestId("declarative-widget");
+    expect(body.getAttribute("data-source")).toBe("pushed");
+    // The fleet lists prj_preview_app as amber-otter: the label, then the codename.
+    expect(within(tile).getByTestId("decl-meta").textContent).toMatch(/^From coder-1 \(amber-otter\)/);
+    expect(within(tile).getByTestId("decl-updated").textContent).toBe("nothing pushed yet");
+    expect(within(tile).getByText(OPEN_PRS_SPEC.empty)).toBeTruthy();
+    // No refresh of its own: its ⋯ has the spec's link, and no Refresh now.
+    fireEvent.click(within(tile).getByRole("button", { name: "More actions for Builds" }));
+    await waitFor(() => expect(document.querySelector("[role^='menuitem']")).not.toBeNull());
+    expect([...document.querySelectorAll("[role^='menuitem']")].map((el) => el.textContent?.trim())).toEqual(["Open github.com"]);
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+
+    const id = dashboards.view().widgets[0]?.id as string;
+    act(() => {
+      dashboards.applyAs({ op: "push_data", id, data: { items: [{ title: "Fix the flaky test", url: "https://github.com/o/r/pull/1", repo: "o/r", number: 1 }] } }, maker);
+    });
+    await waitFor(() => expect(within(tile).getByTestId("decl-updated").textContent).toBe("updated just now"));
+    expect(within(tile).getByTestId("decl-updated").classList.contains("reveal")).toBe(true);
+    expect(within(tile).getByText("Fix the flaky test")).toBeTruthy();
+    expect(within(tile).queryByText(OPEN_PRS_SPEC.empty)).toBeNull();
+  });
+
+  it("names the agent by its label and project in a request, too", async () => {
+    const { dashboards } = await launch({ widgets: [builtin("w_clock", "clock")], dashboards: [dashboard("d_main", "Main", ["w_clock"])] });
+    await openDashboard("Main");
+    act(() => {
+      dashboards.applyAs({ op: "request_delete", action: "delete_widget", target: "w_clock" }, maker);
+    });
+    const waiting = await screen.findByRole("list", { name: "Waiting for you" });
+    expect(within(waiting).getByRole("listitem").textContent).toMatch(/^coder-1 \(amber-otter\) asks to delete Clock/);
+  });
+});
+
+describe("Settings › Agents", () => {
+  it("shows the one command that lets fleet agents use dashboards, with the app's own executable, to copy", async () => {
+    await launch();
+    await openDashboard("Main");
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Navigation" })).getByRole("button", { name: "Settings" }));
+    const section = await screen.findByRole("region", { name: "Agents" });
+    const command = await within(section).findByTestId("mcp-command");
+    expect(command.textContent).toBe('claude mcp add --scope user rlx-dashboards -- "/Applications/rlx.app/Contents/MacOS/rlxapp" mcp');
+    expect(within(section).getByRole("button", { name: "Copy the command" })).toBeTruthy();
+    expect(section.textContent).toContain("a delete always waits for you to confirm");
+    // Secondary: folded.
+    const fold = within(section).getByText("More than one Claude account").closest("details");
+    expect(fold?.open).toBe(false);
+    expect(fold?.textContent).toContain("CLAUDE_CONFIG_DIR");
+  });
+});
+

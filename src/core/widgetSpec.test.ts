@@ -107,7 +107,7 @@ describe("the widget spec validator", () => {
     it("rejects a connector that isn't a connector id, or a tool name with spaces", () => {
       expect(errorsFor({ ...base(), source: { ...OPEN_PRS_SPEC.source, connector: "GitHub" } })).toContainEqual(error("source.connector", /connector id/));
       expect(errorsFor({ ...base(), source: { ...OPEN_PRS_SPEC.source, tool: "rm -rf /" } })).toContainEqual(error("source.tool", /tool name/));
-      expect(errorsFor({ ...base(), source: { kind: "shell", command: "ls" } })).toContainEqual(error("source.kind", /connector or agent/));
+      expect(errorsFor({ ...base(), source: { kind: "shell", command: "ls" } })).toContainEqual(error("source.kind", /connector, agent or pushed/));
     });
     it("rejects prototype keys and deep nesting in input, and keeps only what JSON keeps", () => {
       const polluted = JSON.parse('{"__proto__": {"x": 1}}') as unknown;

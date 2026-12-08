@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
+import { registerCommand } from "../core/dashboards/agentTools.ts";
 import { SANDBOX_HOME, engineHome, homeProblem } from "../engine/adapter/home.ts";
 import { useFleet } from "../fleet/context.ts";
+import { CopyCommand } from "../fleet/FleetScreen.tsx";
 import { useFleetCrumb } from "../fleet/model.ts";
 import { useApp } from "../state/context.ts";
 import { TERMINAL_FONT_MAX, TERMINAL_FONT_SIZES, type Density, type ThemeMode } from "../state/model.ts";
@@ -10,7 +12,8 @@ import { useSessions } from "../sessions/useSessions.ts";
 
 /**
  * Settings: Appearance (with the terminals' font), Developer (where new agents start, rlx's
- * fleet.host; the engine home) and About. The general-user sections (Send safety, Your agent,
+ * fleet.host; the engine home), Agents (the command that lets fleet agents use dashboards) and
+ * About. The general-user sections (Send safety, Your agent,
  * Pending on you, Widgets, rlx service, This space, Devices, This device) are in
  * deprecated/src/screens/Settings.tsx.
  */
@@ -58,6 +61,7 @@ export function Settings({ osDark }: { osDark: boolean }) {
         sections={[
           { id: "appearance", label: "Appearance" },
           { id: "developer", label: "Developer" },
+          { id: "agents", label: "Agents" },
           { id: "about", label: "About" },
         ]}
       />
@@ -152,6 +156,8 @@ export function Settings({ osDark }: { osDark: boolean }) {
         <EngineHomeField />
       </section>
 
+      <AgentsSection />
+
       <section className="settings__section" id="about" aria-labelledby="about-title">
         <h2 id="about-title">About</h2>
         <div className="button-row">
@@ -161,6 +167,38 @@ export function Settings({ osDark }: { osDark: boolean }) {
         </div>
       </section>
     </div>
+  );
+}
+
+/**
+ * Agents: the one command that lets the fleet's agents (Claude Code) use the dashboards, with
+ * this app's real executable. Copy only: the app never writes an agent's config.
+ */
+function AgentsSection() {
+  const { platform } = useApp();
+  const [exe, setExe] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    void platform.appInfo().then((info) => {
+      if (live) setExe(info.exe);
+    });
+    return () => {
+      live = false;
+    };
+  }, [platform]);
+  return (
+    <section className="settings__section" id="agents" aria-labelledby="agents-title">
+      <h2 id="agents-title">Agents</h2>
+      <div className="field" data-testid="agents-dashboards">
+        <span>Let your fleet agents use dashboards</span>
+        <p className="muted">Run this once in a terminal. Agents started after it can make and arrange dashboards; a delete always waits for you to confirm.</p>
+        {exe ? <CopyCommand command={registerCommand(exe)} testId="mcp-command" /> : <p className="muted">Asking the app where it is…</p>}
+        <details className="fold">
+          <summary>More than one Claude account</summary>
+          <p className="muted">Run it again for each account with its own config, with that account's CLAUDE_CONFIG_DIR set.</p>
+        </details>
+      </div>
+    </section>
   );
 }
 

@@ -256,7 +256,21 @@ export class MemoryDashboards implements DashboardBackend {
           }
         } else {
           if (op.config !== undefined) refuse("A declarative widget changes by its spec.");
-          if (op.spec !== undefined) w.spec = checkedSpec(op.spec) as typeof w.spec;
+          if (op.spec !== undefined) {
+            w.spec = checkedSpec(op.spec) as typeof w.spec;
+            // Pushed data stays while the widget is still a pushed one.
+            if (w.spec.source.kind !== "pushed") delete w.state;
+          }
+        }
+        return undefined;
+      }
+      case "push_data": {
+        const w = widget(op.id);
+        if (w.kind !== "declarative" || w.spec.source.kind !== "pushed") refuse("Only a widget whose source is pushed takes pushed data.");
+        else {
+          if (w.created_by !== actor) refuse("Only the agent that made this widget can push its data.");
+          if (bytes(op.data ?? null) > LIMITS.dataBytes) refuse("That data is over 64 KB, so it wasn't saved.");
+          w.state = { data: structuredClone(op.data ?? null), pushedAt: now };
         }
         return undefined;
       }

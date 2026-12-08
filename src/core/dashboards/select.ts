@@ -10,9 +10,26 @@ export function placedIds(view: DashboardsView): Set<string> {
 
 const isAgent = (actor: Actor): boolean => actor.startsWith("agent:");
 
-/** The agent's label in "agent:<label>"; "you" for the user. */
-export function actorName(actor: Actor): string {
-  return isAgent(actor) ? actor.slice("agent:".length) : "You";
+/** A project as the fleet lists it: enough to name an agent's project. */
+export interface ProjectName {
+  id: string;
+  codename: string | null;
+}
+
+/**
+ * Who made a change, as the screens say it: "You" for the user; for an agent, its label. The
+ * agents' tools record a fleet agent as "<project.id>.<label>" (its row id names one incarnation
+ * only), so the label is the part after the project id, with the project's codename after it
+ * when the fleet lists that project: "coder-tools (rlx-app)". Any other label shows as it is.
+ */
+export function actorName(actor: Actor, projects: readonly ProjectName[] = []): string {
+  if (!isAgent(actor)) return "You";
+  const label = actor.slice("agent:".length);
+  const match = /^(prj_[A-Za-z0-9_-]+)\.(.+)$/.exec(label);
+  const [, projectId, agentLabel] = match ?? [];
+  if (!projectId || !agentLabel) return label;
+  const codename = projects.find((p) => p.id === projectId)?.codename;
+  return codename ? `${agentLabel} (${codename})` : agentLabel;
 }
 
 /** Widgets an agent made in the last day that no dashboard places, newest first. */
@@ -30,7 +47,7 @@ export function unplaced(view: DashboardsView, now: number): StoredWidget[] {
   return view.widgets.filter((w) => !placed.has(w.id) && !fresh.has(w.id)).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
 }
 
-/** A declarative stored widget as the data jobs and renderers take it. */
+/** A declarative stored widget as the data jobs and renderers take it (a pushed widget's data comes from the store: see DeclarativeWidget). */
 export function asInstance(widget: { id: string; spec: unknown }): WidgetInstance {
   return { id: widget.id, type: "declarative", spec: widget.spec as WidgetInstance["spec"] };
 }

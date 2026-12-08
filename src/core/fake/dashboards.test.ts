@@ -218,3 +218,40 @@ describe("the dashboards store", () => {
     expect(unplaced(v, NOW + day + 1)).toHaveLength(2);
   });
 });
+
+describe("pushed data", () => {
+  const pushedSpec = () => {
+    const { refresh: _refresh, ...rest } = structuredClone(OPEN_PRS_SPEC);
+    return { ...rest, source: { kind: "pushed" as const } };
+  };
+
+  it("takes data only from the agent that made the widget, only for a pushed widget, and at most 64 KB, as the Rust store does", () => {
+    const { store, apply, add, view } = fresh();
+    const id = store.applyAs({ op: "add_widget", widget: { kind: "declarative", spec: pushedSpec() } }, "agent:prj_a.maker").id as string;
+    expect(view().problems).toEqual({});
+    const push = (data: unknown, actor: "user" | `agent:${string}` = "agent:prj_a.maker") => store.applyAs({ op: "push_data", id, data }, actor);
+    expect(() => push({}, "agent:prj_a.someone-else")).toThrow("Only the agent that made this widget can push its data.");
+    expect(() => push({}, "user")).toThrow("Only the agent that made this widget can push its data.");
+    const timer = add("timer");
+    expect(() => store.applyAs({ op: "push_data", id: timer, data: {} }, "agent:prj_a.maker")).toThrow("Only a widget whose source is pushed takes pushed data.");
+    const connector = apply({ op: "add_widget", widget: { kind: "declarative", spec: OPEN_PRS_SPEC } }).id as string;
+    expect(() => store.applyAs({ op: "push_data", id: connector, data: {} }, "user")).toThrow("Only a widget whose source is pushed takes pushed data.");
+    // 64 KiB exactly fits; one byte more doesn't (JSON.stringify's length: the quotes count).
+    push("x".repeat(LIMITS.dataBytes - 2));
+    expect(() => push("x".repeat(LIMITS.dataBytes - 1))).toThrow("That data is over 64 KB, so it wasn't saved.");
+    push({ items: [1] });
+    expect(view().widgets.find((w) => w.id === id)).toMatchObject({ state: { data: { items: [1] }, pushedAt: "2026-12-08T09:30:00.000Z" } });
+    expect(AGENT_OPS).toContain("push_data");
+  });
+
+  it("keeps a pushed widget's data through a spec edit while it stays pushed, and drops it when it doesn't", () => {
+    const { store, apply, view } = fresh();
+    const id = store.applyAs({ op: "add_widget", widget: { kind: "declarative", spec: pushedSpec() } }, "agent:prj_a.maker").id as string;
+    store.applyAs({ op: "push_data", id, data: { items: [] } }, "agent:prj_a.maker");
+    apply({ op: "update_widget", id, spec: { ...pushedSpec(), title: "Renamed" } });
+    expect(view().widgets[0]).toHaveProperty("state");
+    apply({ op: "update_widget", id, spec: OPEN_PRS_SPEC });
+    expect(view().widgets[0]).not.toHaveProperty("state");
+  });
+});
+

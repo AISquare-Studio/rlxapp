@@ -27,6 +27,8 @@ export interface AppInfo {
   runtime: Runtime;
   /** Launched to measure the budgets (scripts/measure-budgets.sh). */
   measuring: boolean;
+  /** The app's executable: `<exe> mcp` serves the agents' dashboard tools. Null when unknown. */
+  exe: string | null;
 }
 
 /** How the first-paint timestamp was obtained (see ./firstPaint.ts). */
@@ -74,6 +76,8 @@ export const browserPlatform: Platform = {
       arch: "n/a",
       runtime: "browser",
       measuring: false,
+      // Where the macOS app's executable is once installed: the preview shows the command as it reads there.
+      exe: "/Applications/rlx.app/Contents/MacOS/rlxapp",
     });
   },
   reportFirstPaint() {

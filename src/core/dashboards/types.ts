@@ -53,6 +53,15 @@ export interface BuiltinWidget extends WidgetBase {
 export interface DeclarativeWidget extends WidgetBase {
   kind: "declarative";
   spec: WidgetSpec;
+  /** A pushed widget's data (its spec's source is `pushed`): the latest its creator pushed. Absent until the first push. */
+  state?: PushedState;
+}
+
+/** What a pushed widget shows: the data its creator pushed last, and when. */
+export interface PushedState {
+  data: unknown;
+  /** RFC 3339, UTC, with milliseconds. */
+  pushedAt: string;
 }
 
 export type StoredWidget = BuiltinWidget | DeclarativeWidget;
@@ -72,7 +81,11 @@ export interface Pending {
 
 export interface DashboardsView {
   version: typeof STORE_VERSION;
-  /** Counts this launch's writes: a view with a lower rev than one already shown is stale. */
+  /**
+   * Higher for every change: the file's write count (the app's and every agent's tool server's)
+   * plus one, plus the notices acknowledged this launch. A view with a lower rev than one already
+   * shown is stale.
+   */
   rev: number;
   /** The old Dashboard's widgets were moved in (once; see `migrate`). */
   migrated: boolean;
@@ -109,6 +122,8 @@ export type DashboardOp =
   | { op: "move_widget"; dashboard_id: string; widget_id: string; to: number }
   | { op: "resize_widget"; dashboard_id: string; widget_id: string; size: Size }
   | { op: "request_delete"; action: PendingAction; target: string }
+  /** A pushed widget's new data; only the agent that made the widget may push. */
+  | { op: "push_data"; id: string; data: unknown }
   | { op: "resolve_pending"; id: string; confirm: boolean }
   | { op: "migrate"; widgets: LegacyWidget[] }
   | { op: "ack_notice" };
@@ -127,6 +142,7 @@ export const AGENT_OPS: readonly OpName[] = [
   "move_widget",
   "resize_widget",
   "request_delete",
+  "push_data",
 ];
 
 /** An applied op's answer: the new view, and the id it made (a dashboard, a widget or a request), if any. */
@@ -157,6 +173,8 @@ export const LIMITS = {
   name: 60,
   /** An agent's label, in characters. */
   label: 64,
+  /** The data an agent pushes to a widget, serialized. */
+  dataBytes: 64 * 1024,
 } as const;
 
 /** A widget made by an agent this long ago or less, that no dashboard places, is "Newly created". */

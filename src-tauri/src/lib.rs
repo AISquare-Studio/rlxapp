@@ -6,6 +6,7 @@
 pub mod chrome;
 pub mod dashboards;
 pub mod engine_home;
+pub mod mcp;
 mod probe;
 pub mod rlx;
 pub mod session;
@@ -33,6 +34,9 @@ pub struct AppInfo {
     /// every launch opens on Developer, so the budgets are measured there. (The preview's fake
     /// host still writes its settings blob at launch, as any launch does.)
     pub measuring: bool,
+    /// This executable's path: Settings › Agents shows the command that registers the agents'
+    /// dashboard tools (`<exe> mcp`) with it. None when the OS can't say.
+    pub exe: Option<String>,
 }
 
 impl AppInfo {
@@ -43,6 +47,9 @@ impl AppInfo {
             os: std::env::consts::OS,
             arch: std::env::consts::ARCH,
             measuring: std::env::var_os(probe::ENV_VAR).is_some(),
+            exe: std::env::current_exe()
+                .ok()
+                .map(|path| path.display().to_string()),
         }
     }
 }
@@ -76,11 +83,19 @@ fn show_main<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+/// `rlx mcp`: the agents' dashboard tools on stdin and stdout (src/mcp/), with no window, no
+/// webview and no Tauri runtime. main.rs calls it before [`run`].
+pub fn is_mcp(args: &[std::ffi::OsString]) -> bool {
+    args.get(1).is_some_and(|arg| arg == "mcp")
+}
+
 /// Closing the window hides it and keeps the process alive, so the app's gate stays connected
 /// for scheduled jobs. The app draws no tray: the one tray icon belongs to the rlx service
 /// (rlxd). On macOS the Dock icon goes too, until the window comes back.
 fn hide_main<R: Runtime>(window: &tauri::Window<R>) {
     let _ = window.hide();
+    // Hidden: the dashboards watcher stops looking.
+    dashboards::window_shown(window.app_handle(), false);
     #[cfg(target_os = "macos")]
     let _ = window.app_handle().set_dock_visibility(false);
 }
@@ -109,6 +124,12 @@ pub fn run() {
                 api.prevent_close();
                 hide_main(window);
             }
+            // Focus reads the dashboards file at once (an agent may have written it).
+            if let WindowEvent::Focused(true) = event
+                && window.label() == "main"
+            {
+                dashboards::window_shown(window.app_handle(), true);
+            }
         })
         .invoke_handler(tauri::generate_handler![
             app_info,
@@ -127,7 +148,8 @@ pub fn run() {
             rlx::fleet_host,
             rlx::fleet_set_host,
             dashboards::dashboards_read,
-            dashboards::dashboards_apply
+            dashboards::dashboards_apply,
+            dashboards::dashboards_watch
         ]);
 
     // Test builds of the fleet shell's terminals: a scripted run (src/terminal/drive.rs).
@@ -170,7 +192,7 @@ mod tests {
         let json = serde_json::to_value(AppInfo::current()).unwrap();
         let mut keys: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
         keys.sort();
-        assert_eq!(keys, ["arch", "measuring", "name", "os", "version"]);
+        assert_eq!(keys, ["arch", "exe", "measuring", "name", "os", "version"]);
     }
 
     #[test]
@@ -224,7 +246,8 @@ mod tests {
                 "allow-fleet-set-host",
                 // Dashboards (src/dashboards/): read the store, and change it as the person.
                 "allow-dashboards-read",
-                "allow-dashboards-apply"
+                "allow-dashboards-apply",
+                "allow-dashboards-watch"
             ])
         );
     }

@@ -54,7 +54,7 @@ function ErrorList({ errors }: { errors: SpecError[] }) {
 
 /** The preview card: the widget as it will look on a dashboard, with a one-line description. */
 function PreviewCard({ spec, sample }: { spec: WidgetSpec; sample: unknown }) {
-  const source = spec.source.kind === "connector" ? connectorLabel(spec.source.connector) : "an agent's output";
+  const source = spec.source.kind === "connector" ? connectorLabel(spec.source.connector) : spec.source.kind === "pushed" ? "the data its agent pushes" : "an agent's output";
   return (
     <section className="decl-preview" aria-label={`Preview: ${spec.title}`} data-testid="widget-preview">
       <header className="decl-preview__head">
@@ -67,7 +67,8 @@ function PreviewCard({ spec, sample }: { spec: WidgetSpec; sample: unknown }) {
         {`Drawn by rlx from ${source}`}
         <span className="reveal">
           {" · "}
-          {everyLabel(spec.refresh.everyMin).toLowerCase()} · {spec.mode === "loud" ? "notifies you when something changes" : "quiet"} · no Claude usage per refresh
+          {spec.refresh ? `${everyLabel(spec.refresh.everyMin).toLowerCase()} · ` : ""}
+          {spec.mode === "loud" ? "notifies you when something changes" : "quiet"} · no Claude usage per refresh
         </span>
       </p>
     </section>
@@ -116,18 +117,21 @@ function EditForm({
           ))}
         </select>
       </label>
-      <label className="field">
-        <span>How often</span>
-        <select aria-label="How often" value={spec.refresh.everyMin} onChange={(e) => onChange({ ...spec, refresh: { everyMin: Number(e.target.value) } })}>
-          {[...new Set([...REFRESH_CHOICES, spec.refresh.everyMin])]
-            .sort((a, b) => a - b)
-            .map((min) => (
-              <option key={min} value={min}>
-                {everyLabel(min)}
-              </option>
-            ))}
-        </select>
-      </label>
+      {/* A pushed widget shows what its agent pushes: it has no refresh of its own. */}
+      {spec.refresh && source.kind !== "pushed" ? (
+        <label className="field">
+          <span>How often</span>
+          <select aria-label="How often" value={spec.refresh.everyMin} onChange={(e) => onChange({ ...spec, refresh: { everyMin: Number(e.target.value) } })}>
+            {[...new Set([...REFRESH_CHOICES, spec.refresh.everyMin])]
+              .sort((a, b) => a - b)
+              .map((min) => (
+                <option key={min} value={min}>
+                  {everyLabel(min)}
+                </option>
+              ))}
+          </select>
+        </label>
+      ) : null}
       {source.kind === "connector" ? (
         <>
           <label className="field">

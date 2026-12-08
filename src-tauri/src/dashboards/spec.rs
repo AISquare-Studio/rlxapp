@@ -361,6 +361,21 @@ pub const SPEC_KEYS: &[(&str, &[&str], &[&str])] = &[
         ],
         &["icon", "account", "link"],
     ),
+    // A pushed widget's data comes from its creator's pushes: it has no refresh of its own (one
+    // given is checked, and ignored) and no account to refresh with.
+    (
+        "spec.pushed",
+        &[
+            "specVersion",
+            "id",
+            "title",
+            "source",
+            "mode",
+            "layout",
+            "empty",
+        ],
+        &["icon", "link", "refresh"],
+    ),
     ("refresh", &["everyMin"], &[]),
     (
         "source.connector",
@@ -368,6 +383,7 @@ pub const SPEC_KEYS: &[(&str, &[&str], &[&str])] = &[
         &[],
     ),
     ("source.agent", &["kind", "agentId"], &[]),
+    ("source.pushed", &["kind"], &[]),
     ("labelled", &["label", "field"], &[]),
     (
         "layout.list",
@@ -549,7 +565,13 @@ fn check_source(value: Option<&Value>, errors: &mut Errors) {
                 errors.push(SpecError::new("source.agentId", "must be an agent id"));
             }
         }
-        _ => errors.push(SpecError::new("source.kind", "must be connector or agent")),
+        Some("pushed") => {
+            check_keys(value, at, errors, "source.pushed");
+        }
+        _ => errors.push(SpecError::new(
+            "source.kind",
+            "must be connector, agent or pushed",
+        )),
     }
 }
 
@@ -793,7 +815,13 @@ pub fn validate_spec(spec: &Value) -> Result<(), Vec<SpecError>> {
         )]);
     }
     let mut errors = Vec::new();
-    let Some(object) = check_keys(Some(spec), "", &mut errors, "spec") else {
+    let pushed = spec
+        .get("source")
+        .and_then(|source| source.get("kind"))
+        .and_then(Value::as_str)
+        == Some("pushed");
+    let shape = if pushed { "spec.pushed" } else { "spec" };
+    let Some(object) = check_keys(Some(spec), "", &mut errors, shape) else {
         return Err(errors);
     };
     if object.get("specVersion").and_then(Value::as_f64) != Some(WIDGET_SPEC_VERSION) {

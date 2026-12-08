@@ -32,6 +32,14 @@ serde = { version = "1", features = ["derive"] }
 # (src/dashboards/spec.rs json_len). Without it, serde's faster parse can be 1 ULP off.
 serde_json = { version = "1", features = ["float_roundtrip"] }
 tauri-plugin-single-instance = "2"
+# The agents' dashboard tools (src/mcp/, `rlx mcp`): the official Rust MCP SDK, its server over
+# stdio only (no HTTP transport, no macros), on a current-thread tokio runtime (tokio is already
+# Tauri's). About +1 MB to the binary, +0.4 MB compressed.
+rmcp = { version = "3.12", default-features = false, features = ["server", "transport-io"] }
+tokio = { version = "1", features = ["rt"] }
+# The app's data dir without Tauri, for `rlx mcp` (src/dashboards/mod.rs data_dir): the crate
+# Tauri's own app_data_dir uses, already in the tree.
+dirs = "7"
 # Spec links (src/dashboards/spec.rs): parsed as the WHATWG URL standard does, as the UI's `new URL` does.
 url = "2"
 # The SSH password's holder (src/session.rs, Secret): zeroed on drop.
@@ -42,6 +50,11 @@ zeroize = "1"
 # 5bbdb8ea (rlx 0.11.0 #92 and #95: keep_trailing_spaces, include_modes) until 0.11.0 is tagged:
 # re-pin to that tag (`tag = "v0.11.0"`) then, with ci.yml's RLXD_REV.
 rlxd-client = { git = "https://github.com/AISquare-Studio/rlx", rev = "5bbdb8ea3f0ddc422d5e71ace7822ba848a61e51" }
+
+[dev-dependencies]
+# Tauri's mock runtime, for the test that the agents' tool server resolves the app's data dir as
+# Tauri does (src/dashboards/tests.rs). Tests only.
+tauri = { version = "2", features = ["test"] }
 
 [lints.rust]
 unsafe_code = "forbid"

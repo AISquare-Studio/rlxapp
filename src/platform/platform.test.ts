@@ -24,6 +24,7 @@ describe("detectPlatform", () => {
       arch: "n/a",
       runtime: "browser",
       measuring: false,
+      exe: "/Applications/rlx.app/Contents/MacOS/rlxapp",
     });
     await expect(platform.reportFirstPaint(1, "fcp")).resolves.toBeUndefined();
   });
@@ -41,7 +42,7 @@ describe("nativePlatform", () => {
     mockIPC((cmd) => {
       calls.push(cmd);
       if (cmd === "app_info") {
-        return { name: "rlx", version: "0.1.0", os: "linux", arch: "x86_64", measuring: true };
+        return { name: "rlx", version: "0.1.0", os: "linux", arch: "x86_64", measuring: true, exe: "/usr/bin/rlxapp" };
       }
       throw new Error(`unexpected command ${cmd}`);
     });
@@ -52,6 +53,7 @@ describe("nativePlatform", () => {
       os: "linux",
       arch: "x86_64",
       measuring: true,
+      exe: "/usr/bin/rlxapp",
       runtime: "native",
     });
     expect(calls).toEqual(["app_info"]);

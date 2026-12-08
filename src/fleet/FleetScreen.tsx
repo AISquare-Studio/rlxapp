@@ -13,11 +13,12 @@ import { START_COMMAND, projectCounts, useNarrow } from "./model.ts";
 import { FleetSidebar } from "./Sidebar.tsx";
 import { NO_FLEET } from "../terminal/types.ts";
 
-function CopyCommand({ command }: { command: string }) {
+/** A command to copy: the text, and one button that copies it. */
+export function CopyCommand({ command, testId = "start-command" }: { command: string; testId?: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <div className="copy-command">
-      <code data-testid="start-command">{command}</code>
+      <code data-testid={testId}>{command}</code>
       <button
         type="button"
         className="icon-button icon-button--sm"

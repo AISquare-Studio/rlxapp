@@ -2409,7 +2409,7 @@
   "errors": [
    {
     "path": "source.kind",
-    "message": "must be connector or agent"
+    "message": "must be connector, agent or pushed"
    }
   ]
  },
@@ -4495,6 +4495,212 @@
    {
     "path": "source",
     "message": "must be an object, not null"
+   }
+  ]
+ },
+ {
+  "name": "pushed source",
+  "spec": {
+   "specVersion": 1,
+   "id": "open-prs",
+   "title": "Open pull requests",
+   "icon": "board",
+   "source": {
+    "kind": "pushed"
+   },
+   "refresh": {
+    "everyMin": 15
+   },
+   "mode": "silent",
+   "link": "https://github.com/pulls/review-requested",
+   "layout": {
+    "kind": "list",
+    "items": "items",
+    "title": "title",
+    "subtitle": "repo",
+    "link": "url"
+   },
+   "empty": "No pull requests are waiting on you."
+  },
+  "errors": []
+ },
+ {
+  "name": "pushed source without a refresh",
+  "spec": {
+   "specVersion": 1,
+   "id": "open-prs",
+   "title": "Open pull requests",
+   "icon": "board",
+   "source": {
+    "kind": "pushed"
+   },
+   "mode": "silent",
+   "link": "https://github.com/pulls/review-requested",
+   "layout": {
+    "kind": "list",
+    "items": "items",
+    "title": "title",
+    "subtitle": "repo",
+    "link": "url"
+   },
+   "empty": "No pull requests are waiting on you."
+  },
+  "errors": []
+ },
+ {
+  "name": "pushed source with a bad refresh",
+  "spec": {
+   "specVersion": 1,
+   "id": "open-prs",
+   "title": "Open pull requests",
+   "icon": "board",
+   "source": {
+    "kind": "pushed"
+   },
+   "refresh": {
+    "everyMin": 1
+   },
+   "mode": "silent",
+   "link": "https://github.com/pulls/review-requested",
+   "layout": {
+    "kind": "list",
+    "items": "items",
+    "title": "title",
+    "subtitle": "repo",
+    "link": "url"
+   },
+   "empty": "No pull requests are waiting on you."
+  },
+  "errors": [
+   {
+    "path": "refresh.everyMin",
+    "message": "must be a whole number of minutes from 5 to 1440"
+   }
+  ]
+ },
+ {
+  "name": "pushed source with an account",
+  "spec": {
+   "specVersion": 1,
+   "id": "open-prs",
+   "title": "Open pull requests",
+   "icon": "board",
+   "source": {
+    "kind": "pushed"
+   },
+   "refresh": {
+    "everyMin": 15
+   },
+   "mode": "silent",
+   "link": "https://github.com/pulls/review-requested",
+   "layout": {
+    "kind": "list",
+    "items": "items",
+    "title": "title",
+    "subtitle": "repo",
+    "link": "url"
+   },
+   "empty": "No pull requests are waiting on you.",
+   "account": {
+    "kind": "auto"
+   }
+  },
+  "errors": [
+   {
+    "path": "account",
+    "message": "is not a known key"
+   }
+  ]
+ },
+ {
+  "name": "pushed source with an extra key",
+  "spec": {
+   "specVersion": 1,
+   "id": "open-prs",
+   "title": "Open pull requests",
+   "icon": "board",
+   "source": {
+    "kind": "pushed",
+    "url": "https://example.com"
+   },
+   "refresh": {
+    "everyMin": 15
+   },
+   "mode": "silent",
+   "link": "https://github.com/pulls/review-requested",
+   "layout": {
+    "kind": "list",
+    "items": "items",
+    "title": "title",
+    "subtitle": "repo",
+    "link": "url"
+   },
+   "empty": "No pull requests are waiting on you."
+  },
+  "errors": [
+   {
+    "path": "source.url",
+    "message": "is not a known key"
+   }
+  ]
+ },
+ {
+  "name": "pushed source without a mode or layout",
+  "spec": {
+   "specVersion": 1,
+   "id": "open-prs",
+   "title": "Open pull requests",
+   "icon": "board",
+   "source": {
+    "kind": "pushed"
+   },
+   "refresh": {
+    "everyMin": 15
+   },
+   "link": "https://github.com/pulls/review-requested",
+   "empty": "No pull requests are waiting on you."
+  },
+  "errors": [
+   {
+    "path": "layout",
+    "message": "is required"
+   },
+   {
+    "path": "mode",
+    "message": "is required"
+   }
+  ]
+ },
+ {
+  "name": "connector source without a refresh",
+  "spec": {
+   "specVersion": 1,
+   "id": "open-prs",
+   "title": "Open pull requests",
+   "icon": "board",
+   "source": {
+    "kind": "connector",
+    "connector": "claude.ai GitHub",
+    "tool": "mcp__claude_ai_GitHub__search_pull_requests",
+    "input": {
+     "query": "is:open is:pr review-requested:@me"
+    }
+   },
+   "mode": "silent",
+   "link": "https://github.com/pulls/review-requested",
+   "layout": {
+    "kind": "list",
+    "items": "items",
+    "title": "title",
+    "subtitle": "repo",
+    "link": "url"
+   },
+   "empty": "No pull requests are waiting on you."
+  },
+  "errors": [
+   {
+    "path": "refresh",
+    "message": "is required"
    }
   ]
  },
@@ -6849,7 +7055,7 @@
   "errors": [
    {
     "path": "source.kind",
-    "message": "must be connector or agent"
+    "message": "must be connector, agent or pushed"
    }
   ]
  },
@@ -6886,7 +7092,7 @@
   "errors": [
    {
     "path": "source.kind",
-    "message": "must be connector or agent"
+    "message": "must be connector, agent or pushed"
    }
   ]
  },
@@ -7947,7 +8153,7 @@
   "errors": [
    {
     "path": "source.kind",
-    "message": "must be connector or agent"
+    "message": "must be connector, agent or pushed"
    }
   ]
  },
@@ -8962,7 +9168,7 @@
   "errors": [
    {
     "path": "source.kind",
-    "message": "must be connector or agent"
+    "message": "must be connector, agent or pushed"
    }
   ]
  },
@@ -9431,7 +9637,7 @@
   "errors": [
    {
     "path": "source.kind",
-    "message": "must be connector or agent"
+    "message": "must be connector, agent or pushed"
    }
   ]
  },
@@ -11049,7 +11255,7 @@
    },
    {
     "path": "source.kind",
-    "message": "must be connector or agent"
+    "message": "must be connector, agent or pushed"
    },
    {
     "path": "specVersion",
@@ -13037,7 +13243,7 @@
    },
    {
     "path": "source.kind",
-    "message": "must be connector or agent"
+    "message": "must be connector, agent or pushed"
    },
    {
     "path": "specVersion",
@@ -13181,7 +13387,7 @@
    },
    {
     "path": "source.kind",
-    "message": "must be connector or agent"
+    "message": "must be connector, agent or pushed"
    },
    {
     "path": "specVersion",
@@ -14559,7 +14765,7 @@
   "errors": [
    {
     "path": "source.kind",
-    "message": "must be connector or agent"
+    "message": "must be connector, agent or pushed"
    }
   ]
  },
@@ -14978,7 +15184,7 @@
    },
    {
     "path": "source.kind",
-    "message": "must be connector or agent"
+    "message": "must be connector, agent or pushed"
    },
    {
     "path": "specVersion",
@@ -16988,7 +17194,7 @@
    },
    {
     "path": "source.kind",
-    "message": "must be connector or agent"
+    "message": "must be connector, agent or pushed"
    },
    {
     "path": "specVersion",
@@ -17928,7 +18134,7 @@
   "errors": [
    {
     "path": "source.kind",
-    "message": "must be connector or agent"
+    "message": "must be connector, agent or pushed"
    }
   ]
  },
@@ -18899,7 +19105,7 @@
   "errors": [
    {
     "path": "source.kind",
-    "message": "must be connector or agent"
+    "message": "must be connector, agent or pushed"
    }
   ]
  },
@@ -19090,7 +19296,7 @@
   "errors": [
    {
     "path": "source.kind",
-    "message": "must be connector or agent"
+    "message": "must be connector, agent or pushed"
    }
   ]
  },
@@ -20763,7 +20969,7 @@
   "errors": [
    {
     "path": "source.kind",
-    "message": "must be connector or agent"
+    "message": "must be connector, agent or pushed"
    }
   ]
  },
