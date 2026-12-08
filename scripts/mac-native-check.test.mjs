@@ -126,7 +126,8 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: the run, on
     exec(
       join(app, "Contents", "MacOS", "rlxapp"),
       `#!/bin/bash\n# ${id}\necho "$$ ${id} $RLXAPP_TMUX_SOCKET|$SHELL|\${PATH%%:*}" >> "${marks}/app"\n` +
-        `[ -n "$RLXAPP_STARTUP_PROBE" ] && echo "first_paint epoch_ms=1 source=fake" >> "$RLXAPP_STARTUP_PROBE"\nexec -a "$0" /bin/sleep 600\n`,
+        `if [ -n "$CUT_SHORT" ]; then (sleep 0.5; kill -TERM "$SCRIPT_PID") </dev/null >/dev/null 2>&1 &\n` +
+        `elif [ -n "$RLXAPP_STARTUP_PROBE" ]; then echo "first_paint epoch_ms=1 source=fake" >> "$RLXAPP_STARTUP_PROBE"; fi\nexec -a "$0" /bin/sleep 600\n`,
     );
   };
   const alive = (pid) => {
@@ -172,7 +173,7 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: the run, on
       join(bin, "open"),
       `#!/bin/bash\nenvs=(); app=""\nwhile [ $# -gt 0 ]; do case "$1" in --env) envs+=("$2"); shift ;; -*) ;; *) app=$1 ;; esac; shift; done\n` +
         `echo "$app" >> "${marks}/open"\nexe="$app/Contents/MacOS/rlxapp"\n/usr/bin/pgrep -f "^$exe" >/dev/null && exit 0\n` +
-        `env "\${envs[@]}" "$exe" </dev/null >/dev/null 2>&1 &\nexit 0\n`,
+        `env "\${envs[@]}" SCRIPT_PID=$PPID "$exe" </dev/null >/dev/null 2>&1 &\nexit 0\n`,
     );
     exec(
       join(bin, "osascript"),
@@ -246,6 +247,7 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: the run, on
     const result = run(UI, { NPM_BUILDS: "check" });
     // The output with the status, so a failing run shows why.
     expect({ status: result.status, output: result.status === 0 ? "" : result.stdout + result.stderr }).toEqual({ status: 0, output: "" });
+    expect(result.stderr).not.toContain("never rlx itself");
     const runs = appRuns();
     expect(runs.map((r) => r.id)).toEqual([CHECK_ID]);
     const [app] = runs;
@@ -261,6 +263,18 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: the run, on
     expect(app.path).toMatch(/rlxapp-native-check.*\/bin$/);
     // Ended; the owner's rlx untouched, and its data.
     expect(alive(app.pid)).toBe(false);
+    expect(alive(decoy.pid)).toBe(true);
+    expect(readFileSync(owners, "utf8")).toBe('{"version":1,"owner":true}');
+  });
+
+  it("cut short while the app runs (SIGTERM, as Ctrl-C), ends that app through the lib, and nothing else", async () => {
+    // The app ends the script before its first paint, while the script waits for it.
+    const result = run(UI, { NPM_BUILDS: "check", CUT_SHORT: "1" });
+    expect({ signal: result.signal, refused: result.stderr.includes("never rlx itself") }).toEqual({ signal: "SIGTERM", refused: false });
+    const runs = appRuns();
+    expect(runs.map((r) => r.id)).toEqual([CHECK_ID]);
+    for (let i = 0; i < 100 && alive(runs[0].pid); i++) await new Promise((r) => setTimeout(r, 20));
+    expect(alive(runs[0].pid)).toBe(false);
     expect(alive(decoy.pid)).toBe(true);
     expect(readFileSync(owners, "utf8")).toBe('{"version":1,"owner":true}');
   });

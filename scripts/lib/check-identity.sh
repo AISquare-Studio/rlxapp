@@ -41,14 +41,13 @@ bundle_id() {
 }
 
 # require_check_app <who> <app.app | binary>: returns only when it is a check build. Otherwise it
-# says why and exits 2, so the caller has launched nothing.
+# says why and ends the script (exit 2), so the caller has launched, found and signalled nothing.
 #   - A bundle, or a binary inside one: the bundle's identifier is CHECK_ID (macOS and WebKit key
 #     their data by it), and so is its binary's, below.
 #   - A binary: Tauri compiles the config's identifier in (Tauri's data dir comes from it), so a
 #     check build's binary holds CHECK_ID. rlx's own never does: nothing else names it.
-# Each script makes the variable it vetted readonly on the next line, and the executable it
-# derives from it as soon as it is set: bash then refuses any later change to either, so what
-# the script launches, finds and ends stays the app vetted here.
+# The functions below run it on the exact path they are given, each time, right before they
+# launch, find or signal anything: a script launches, finds and ends the app only through them.
 require_check_app() {
   local who=$1 target=${2%/} bundle="" bin="" id
   case "$target" in
@@ -71,8 +70,65 @@ refuse_app() {
   echo "$1: $2." >&2
   echo "A check runs only the check build ($CHECK_NAME, $CHECK_ID), never rlx itself ($STOCK_ID): macOS and WebKit keep the owner's app data under rlx's identifier." >&2
   echo "Build it with --config $CHECK_CONFIG (the script's --build does)." >&2
+  # The whole script ends, also when the refusal comes inside $( ): its subshell sends the
+  # script ($$, the same in a subshell) USR1, which ends it with 2 once the $( ) returns.
+  kill -USR1 "$$" 2>/dev/null || true
   exit 2
 }
+trap 'exit 2' USR1
+
+# The only ways a script launches, finds or signals the app. Each vets the exact path it is
+# given (require_check_app), every time, so a path of rlx's is refused however a script came by
+# it, and nothing is launched, found or signalled.
+
+# open_check_app <app.app> [open options…]: opens the bundle through LaunchServices.
+open_check_app() {
+  local bundle=$1
+  require_check_app open_check_app "$bundle"
+  shift
+  open "$@" "$bundle"
+}
+
+# start_check_app <binary> <log> [env arguments…]: runs the binary in the background under
+# `env` with those arguments (-u NAME, NAME=value), its output to <log>. Sets CHECK_APP_PID.
+start_check_app() {
+  local bin=$1 log=$2
+  require_check_app start_check_app "$bin"
+  shift 2
+  env "$@" "$bin" >"$log" 2>&1 &
+  CHECK_APP_PID=$!
+}
+
+# check_app_pids <binary>: the pids that run the binary (ps's executable path, compared as a
+# plain string: the path the app was started by), one a line.
+check_app_pids() {
+  require_check_app check_app_pids "$1"
+  ps -axo pid=,comm= | LC_ALL=C awk -v bin="$1" '{ pid = $1; sub(/^ *[0-9]+ /, ""); if ($0 == bin) print pid }'
+}
+
+# is_check_app <pid> <binary>: the pid is alive and runs the binary (is_app, quit-app.sh).
+is_check_app() {
+  require_check_app is_check_app "$2"
+  is_app "$1" "$2"
+}
+
+# stop_check_app <pid> <binary>: SIGTERM, only while the pid runs the binary; no wait (a cleanup).
+stop_check_app() {
+  if is_check_app "$1" "$2"; then kill "$1" 2>/dev/null || true; fi
+}
+
+# end_check_app <pid> <binary> [tenths]: end_app_pid (quit-app.sh): SIGTERM while the pid runs
+# the binary, then up to <tenths> for it to exit. 0 exited, 1 still runs, 2 nothing was sent.
+end_check_app() {
+  require_check_app end_check_app "$2"
+  end_app_pid "$@"
+}
+
+# The kill rules these use.
+if ! declare -F is_app >/dev/null; then
+  # shellcheck source=quit-app.sh
+  source "$(dirname "${BASH_SOURCE[0]}")/quit-app.sh"
+fi
 
 # stand_in_rlx <dir>: an rlx in <dir> that answers every call with a refusal, and logs each to
 # <dir>/rlx-calls. A check launches the app with <dir> first on its PATH and SHELL empty (the app

@@ -102,7 +102,6 @@ if ((build)); then
 fi
 [[ -x "$app" ]] || die "no test build at $app (run with --build)"
 require_check_app terminal-check "$app"
-readonly app
 [[ -z "$rlxd_bin" || -x "$rlxd_bin" ]] || die "no rlxd at $rlxd_bin"
 
 readonly SERVER="rlxapp-test-$RANDOM$RANDOM"
@@ -131,7 +130,7 @@ T2() {
 server_pid=""
 cleanup() {
   # The app only while its pid still runs it: once it has exited, the pid may be another's.
-  is_app "$app_pid" "$app" && kill "$app_pid" 2>/dev/null || true
+  stop_check_app "$app_pid" "$app"
   if [[ -n "$rlxd_home" ]]; then
     R stop >/dev/null 2>&1 || true
     rm -rf "$rlxd_home"
@@ -159,14 +158,13 @@ server_pid=$(T display-message -p '#{pid}')
 panes_before=$(T list-panes -a -F '#{pane_id} #{pane_pid} #{pane_dead}' | sort)
 say "private server $SERVER (pid $server_pid): $(wc -l <<<"$panes_before" | tr -d ' ') panes"
 
-env -u TMUX -u TMUX_PANE \
+start_check_app "$app" "$work/app.log" -u TMUX -u TMUX_PANE \
   RLXAPP_STARTUP_PROBE="$work/probe.txt" \
   RLXAPP_TMUX_SOCKET="$socket_path" \
   RLXAPP_DASHBOARDS_DIR="$work/dashboards" \
   RLXAPP_TERMINAL_DRIVE="$DRIVE" \
-  RLXAPP_TERMINAL_DRIVE_OUT="$notes" \
-  "$app" >"$work/app.log" 2>&1 &
-app_pid=$!
+  RLXAPP_TERMINAL_DRIVE_OUT="$notes"
+app_pid=$CHECK_APP_PID
 disown "$app_pid" # its end is checked below, not reported by the shell
 say "app pid $app_pid"
 
@@ -279,10 +277,10 @@ done
 for _ in $(seq 1 40); do grep -qx done "$notes" && break; sleep 0.25; done
 
 # Quit: the app goes (as Cmd+Q or a crash would end it), the server and every pane stay. The
-# SIGTERM goes only while the pid still runs the app (end_app_pid): one that already exited may
+# SIGTERM goes only while the pid still runs the app (end_check_app): one that already exited may
 # have left its pid to another process.
 ended=0
-end_app_pid "$app_pid" "$app" || ended=$?
+end_check_app "$app_pid" "$app" || ended=$?
 ((ended != 2)) || die "the app exited before the quit check (log: $(tail -5 "$work/app.log"))"
 ((ended == 0)) || die "the app didn't exit"
 app_pid=""
@@ -361,14 +359,13 @@ rlxd_part() {
 
   notes="$work/notes-rlxd.txt"
   : >"$notes"
-  env -u TMUX -u TMUX_PANE -u AISQUARE_HOME -u RLXAPP_TMUX_SOCKET \
+  start_check_app "$app" "$work/app-rlxd.log" -u TMUX -u TMUX_PANE -u AISQUARE_HOME -u RLXAPP_TMUX_SOCKET \
     SHELL= PATH="$bin:$PATH" RLX_HOME="$rlxd_home" TMUX_TMPDIR="$tmux_dir" \
     RLXAPP_STARTUP_PROBE="$work/probe-rlxd.txt" \
     RLXAPP_DASHBOARDS_DIR="$work/dashboards-rlxd" \
     RLXAPP_TERMINAL_DRIVE="$drive" \
-    RLXAPP_TERMINAL_DRIVE_OUT="$notes" \
-    "$app" >"$work/app-rlxd.log" 2>&1 &
-  app_pid=$!
+    RLXAPP_TERMINAL_DRIVE_OUT="$notes"
+  app_pid=$CHECK_APP_PID
   disown "$app_pid"
   say "rlxd part: app pid $app_pid"
 
@@ -398,7 +395,7 @@ rlxd_part() {
 
   # As the tmux part's quit: the SIGTERM only while the pid still runs the app.
   local ended=0
-  end_app_pid "$app_pid" "$app" || ended=$?
+  end_check_app "$app_pid" "$app" || ended=$?
   ((ended != 2)) || die "the app exited before the quit check (log: $(tail -5 "$work/app-rlxd.log"))"
   ((ended == 0)) || die "the app didn't exit"
   app_pid=""

@@ -33,37 +33,30 @@ source "$ROOT/scripts/lib/check-identity.sh"
 app=$(cd "$1" && pwd -P)
 out=$2
 require_check_app mac-window-shot "$app"
-readonly app
 bin="$app/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")"
-readonly bin
-bundle_id=$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")
 
-if lsappinfo list 2>/dev/null | grep -qF "bundleID=\"$bundle_id\""; then
-  echo "mac-window-shot: $bundle_id is already running; not launching another" >&2
+if [[ -n "$(app_running "$CHECK_ID" "$CHECK_NAME")" ]]; then
+  echo "mac-window-shot: $CHECK_ID is already running; not launching another" >&2
   exit 2
 fi
 
 echo "mac-window-shot: preflight $(osascript -l JavaScript "$JXA" preflight $$)"
 
-# PIDs of this exact binary (a plain compare on ps's executable path, as measure-budgets.sh does).
-find_app_pid() {
-  ps -axo pid=,comm= | LC_ALL=C awk -v bin="$bin" '{ pid = $1; sub(/^ *[0-9]+ /, ""); if ($0 == bin) print pid }' | head -1
-}
 
 work=$(mktemp -d -t rlx-shot)
 probe="$work/probe.txt"
 app_pid=""
 cleanup() {
   # The app only while its pid still runs it: once it has exited, the pid may be another's.
-  is_app "$app_pid" "$bin" && kill "$app_pid" 2>/dev/null || true
+  stop_check_app "$app_pid" "$bin"
   rm -rf "$work"
 }
 trap cleanup EXIT
 
 stand_in_rlx "$work/bin"
-open -n -F --env "RLXAPP_STARTUP_PROBE=$probe" --env "RLXAPP_TMUX_SOCKET=$work/no-server" --env SHELL= --env "PATH=$work/bin:$PATH" "$app"
+open_check_app "$app" -n -F --env "RLXAPP_STARTUP_PROBE=$probe" --env "RLXAPP_TMUX_SOCKET=$work/no-server" --env SHELL= --env "PATH=$work/bin:$PATH"
 for _ in $(seq 1 80); do
-  app_pid=$(find_app_pid)
+  app_pid=$(check_app_pids "$bin" | head -1)
   [[ -n "$app_pid" ]] && break
   sleep 0.25
 done

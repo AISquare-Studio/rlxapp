@@ -77,7 +77,6 @@ if ((build)); then
 fi
 [[ -x "$app" ]] || die "no test build at $app (run with --build)"
 require_check_app fleet-idle "$app"
-readonly app
 
 readonly SERVER="rlxapp-test-$RANDOM$RANDOM"
 work=$(mktemp -d -t rlxapp-fleet-idle)
@@ -91,7 +90,7 @@ T() { env -u TMUX -u TMUX_PANE "$TMUX_BIN" -L "$SERVER" -f /dev/null "$@"; }
 
 cleanup() {
   # The app only while its pid still runs it: once it has exited, the pid may be another's.
-  is_app "$app_pid" "$app" && kill "$app_pid" 2>/dev/null || true
+  stop_check_app "$app_pid" "$app"
   T kill-server 2>/dev/null || true
   # Only ever this run's own server: its command line names its private socket.
   if [[ -n "$server_pid" ]] && ps -o command= -p "$server_pid" 2>/dev/null | grep -qF -- "-L $SERVER "; then
@@ -110,14 +109,13 @@ socket_path=$(T display-message -p '#{socket_path}')
 server_pid=$(T display-message -p '#{pid}')
 say "private server $SERVER (pid $server_pid): $(T list-panes -a | wc -l | tr -d ' ') panes"
 
-env -u TMUX -u TMUX_PANE \
+start_check_app "$app" "$work/app.log" -u TMUX -u TMUX_PANE \
   RLXAPP_STARTUP_PROBE="$work/probe.txt" \
   RLXAPP_TMUX_SOCKET="$socket_path" \
   RLXAPP_DASHBOARDS_DIR="$work/dashboards" \
   RLXAPP_TERMINAL_DRIVE="$DRIVE" \
-  RLXAPP_TERMINAL_DRIVE_OUT="$notes" \
-  "$app" >"$work/app.log" 2>&1 &
-app_pid=$!
+  RLXAPP_TERMINAL_DRIVE_OUT="$notes"
+app_pid=$CHECK_APP_PID
 disown "$app_pid"
 say "app pid $app_pid"
 

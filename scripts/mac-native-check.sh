@@ -159,20 +159,20 @@ any_wanted() { local c; for c in "$@"; do wanted "$c" && return 0; done; return 
 with_timeout() {
   local seconds=$1; shift
   "$@" &
-  local pid=$!
+  local job=$!
   # Which process it is: its parent (this shell, which may be a subshell, $( ) or a call run
   # with &, where $$ is still the script's, and bash 3.2 has no $BASHPID) and its start time.
   # A command that ends at once may already be reaped here (bash reaps its jobs as they end):
   # then `started` is empty, the watchdog sends nothing, and under set -e the caller goes on.
   local started
-  started=$(ps -o ppid=,lstart= -p "$pid" 2>/dev/null) || true
+  started=$(ps -o ppid=,lstart= -p "$job" 2>/dev/null) || true
   # Killed only while that pid is still that process: once reaped, its pid may be another's. The
   # watchdog keeps none of the caller's output open: its sleep, left behind when the command ends
   # first, would hold a $( ) open until the limit.
-  ( sleep "$seconds"; [[ -n "$started" && "$(ps -o ppid=,lstart= -p "$pid" 2>/dev/null)" == "$started" ]] && kill "$pid" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
+  ( sleep "$seconds"; [[ -n "$started" && "$(ps -o ppid=,lstart= -p "$job" 2>/dev/null)" == "$started" ]] && kill "$job" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
   local watchdog=$!
   local status=0
-  wait "$pid" || status=$?
+  wait "$job" || status=$?
   kill "$watchdog" 2>/dev/null || true
   wait "$watchdog" 2>/dev/null || true
   return "$status"
@@ -225,14 +225,12 @@ fi
 [[ -d "$APP_BUNDLE" ]] || { echo "no app at $APP_BUNDLE; drop --no-build" >&2; exit 2; }
 # Again after the build, and right before the launch.
 require_check_app mac-native-check "$APP_BUNDLE"
-readonly APP_BUNDLE
 refuse_if_running
 mkdir -p "$SHOTS"
 
 # --- 2. Launch and shoot the main window ----------------------------------------------
 EXE="$APP_BUNDLE/Contents/MacOS/$(plutil -extract CFBundleExecutable raw -o - "$APP_BUNDLE/Contents/Info.plist")"
-readonly EXE
-app_pids() { pgrep -f "^$EXE" || true; }
+app_pids() { check_app_pids "$EXE"; }
 if [[ -n "$(app_pids)" ]]; then
   echo "mac-native-check: $CHECK_NAME from $APP_BUNDLE is already running; quit it first." >&2
   exit 2
@@ -252,7 +250,7 @@ cleanup() {
   # pid may be another's.
   local pid
   for pid in $(app_pids); do
-    is_app "$pid" "$EXE" && kill "$pid" 2>/dev/null || true
+    stop_check_app "$pid" "$EXE"
   done
   if [[ -n "$TMUX_BIN" ]]; then T kill-server 2>/dev/null || true; fi
   # Only ever this run's own server: its command line names its private socket.
@@ -279,7 +277,7 @@ app_data_listing >"$data_before"
 rlx_ran=$(app_running "$STOCK_ID" rlx)
 
 probe="$work/probe.txt"
-open --env "RLXAPP_TMUX_SOCKET=$fleet_socket" --env SHELL= --env "PATH=$work/bin:$PATH" --env "RLXAPP_STARTUP_PROBE=$probe" "$APP_BUNDLE"
+open_check_app "$APP_BUNDLE" --env "RLXAPP_TMUX_SOCKET=$fleet_socket" --env SHELL= --env "PATH=$work/bin:$PATH" --env "RLXAPP_STARTUP_PROBE=$probe"
 for _ in $(seq 1 40); do
   APP_PID=$(app_pids | head -1)
   [[ -n "$APP_PID" ]] && break
@@ -352,7 +350,7 @@ fi
 
 # --- 3. A second launch goes to the running app -----------------------------------------
 if ! skipped second-launch; then
-  open "$APP_BUNDLE"
+  open_check_app "$APP_BUNDLE"
   sleep 2
   count=$(app_pids | wc -l | tr -d ' ')
   front=$(se "get frontmost of ($SE_PROCESS)" || true)
@@ -432,7 +430,7 @@ if ! skipped close; then
 fi
 if ! skipped reopen; then
   if kill -0 "$APP_PID" 2>/dev/null; then
-    open "$APP_BUNDLE"
+    open_check_app "$APP_BUNDLE"
     reopened=$(wait_window 10)
     if [[ -n "$reopened" && "$(app_pids | wc -l | tr -d ' ')" == 1 ]]; then
       pass reopen "window $reopened back on screen, same process"
@@ -462,7 +460,7 @@ fi
 # Whatever the checks left running ends now (SIGTERM, then up to 10 s), so the data check below
 # sees everything the app wrote.
 for pid in $(app_pids); do
-  end_app_pid "$pid" "$EXE" || true
+  end_check_app "$pid" "$EXE" || true
 done
 rlx_calls=$(sort "$work/bin/rlx-calls" 2>/dev/null | uniq -c | sed -E 's/^ +//' | tr '\n' ';' || true)
 info "rlx calls, each answered by the stand-in (never the real rlx): ${rlx_calls:-none}"
