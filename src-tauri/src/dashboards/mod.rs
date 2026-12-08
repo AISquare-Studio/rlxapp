@@ -195,6 +195,16 @@ pub fn window_shown<R: Runtime>(app: &tauri::AppHandle<R>, shown: bool) {
     }
 }
 
+/// rlx is quitting: Cmd-Q, the Dock's Quit, a logout or a restart (on macOS each ends in
+/// `RunEvent::Exit`). A file removed outside rlx while the window was hidden, which no look has
+/// seen, is put back now; otherwise what the app kept would go with the process. One stat while
+/// the file is there. (A crash, a force-kill or a SIGTERM ends the process without that event.)
+pub fn put_back_on_exit<R: Runtime>(app: &tauri::AppHandle<R>) {
+    if let Some(store) = app.try_state::<Arc<Dashboards>>() {
+        store.sync();
+    }
+}
+
 /// The whole store, as the UI shows it.
 #[tauri::command]
 pub async fn dashboards_read<R: Runtime>(app: tauri::AppHandle<R>) -> Result<View, String> {

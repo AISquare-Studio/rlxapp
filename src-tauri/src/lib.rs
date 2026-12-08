@@ -236,14 +236,22 @@ pub fn run() {
         .build(context())
         .expect("error while building tauri application");
 
-    app.run(|_app, _event| {
-        // Opening the app again (Finder, Spotlight, the Dock) while it runs hidden brings the
-        // window back.
-        #[cfg(target_os = "macos")]
-        if let tauri::RunEvent::Reopen { .. } = _event {
-            show_main(_app);
-        }
-    });
+    app.run(|app, event| on_run_event(app, &event));
+}
+
+/// The app's life events, past setup.
+fn on_run_event<R: Runtime>(app: &AppHandle<R>, event: &tauri::RunEvent) {
+    // Quitting, however it's asked for (on macOS, Cmd-Q, the Dock's Quit and a logout all end
+    // here): a dashboards file removed while the window was hidden is put back first.
+    if let tauri::RunEvent::Exit = event {
+        dashboards::put_back_on_exit(app);
+    }
+    // Opening the app again (Finder, Spotlight, the Dock) while it runs hidden brings the
+    // window back.
+    #[cfg(target_os = "macos")]
+    if let tauri::RunEvent::Reopen { .. } = event {
+        show_main(app);
+    }
 }
 
 #[cfg(test)]
@@ -252,6 +260,35 @@ mod tests {
 
     fn json(text: &str) -> serde_json::Value {
         serde_json::from_str(text).expect("valid JSON")
+    }
+
+    // Not on Windows: a mock app can't start in a Windows test binary (Cargo.toml's
+    // dev-dependencies).
+    #[cfg(not(windows))]
+    #[test]
+    fn quitting_puts_back_a_dashboards_file_removed_while_the_window_was_hidden() {
+        use std::sync::Arc;
+        let dir = std::env::temp_dir().join(format!("rlxapp-exit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Arc::new(dashboards::Dashboards::open(
+            dir.clone(),
+            Box::new(|| 0),
+            None,
+        ));
+        let op = serde_json::json!({ "op": "create_dashboard", "name": "Main" });
+        let op = serde_json::from_value(op).expect("an op");
+        store.apply(op, &dashboards::Actor::User).expect("made");
+        // Removed outside rlx while hidden: no look has seen it.
+        let file = dir.join("dashboards.json");
+        std::fs::remove_file(&file).expect("removed");
+        let app = tauri::test::mock_builder()
+            .build(context())
+            .expect("a mock app");
+        app.manage(store);
+        on_run_event(app.handle(), &tauri::RunEvent::Exit);
+        let kept = json(&std::fs::read_to_string(&file).expect("put back at exit"));
+        assert_eq!(kept["dashboards"][0]["name"], "Main");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

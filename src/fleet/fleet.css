@@ -352,8 +352,9 @@
   -webkit-user-select: all;
 }
 
-/* A command wraps only between its words: a word stays whole, and one wider than the box scrolls. */
-.copy-command__word {
+/* A command wraps between its words, or in a path after a '/' (a <wbr> between the pieces):
+   a piece stays whole, and one wider than the box scrolls. */
+.copy-command__piece {
   white-space: nowrap;
 }
 

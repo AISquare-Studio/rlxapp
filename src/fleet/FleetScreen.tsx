@@ -17,10 +17,25 @@ import { NO_FLEET } from "../terminal/types.ts";
 export const COPIED_MS = 2000;
 
 /**
- * A command to copy: the text, and one button that copies it. A narrow window wraps it only
- * between its words, never inside one (a word wider than the box scrolls in it). Once copied,
- * the button shows a check for a moment (and says so to a screen reader): nothing is added
- * beside it, so the command's box keeps its width.
+ * A word's pieces, each ending at a '/': a path may break after one, and nowhere else. No regex
+ * lookbehind: WebKit before Safari 16.4 can't parse one, and the app runs on older Macs.
+ */
+function wordPieces(word: string): string[] {
+  const pieces: string[] = [];
+  let start = 0;
+  for (let slash = word.indexOf("/"); slash !== -1; slash = word.indexOf("/", slash + 1)) {
+    pieces.push(word.slice(start, slash + 1));
+    start = slash + 1;
+  }
+  if (start < word.length || pieces.length === 0) pieces.push(word.slice(start));
+  return pieces;
+}
+
+/**
+ * A command to copy: the text, and one button that copies it. A narrow window wraps it between
+ * its words, or in a path after a '/' (`<wbr>`, which adds no text), never elsewhere in a word;
+ * what is copied is the command exactly. Once copied, the button shows a check for a moment (and
+ * says so to a screen reader): nothing is added beside it, so the command's box keeps its width.
  */
 export function CopyCommand({ command, testId = "start-command" }: { command: string; testId?: string }) {
   // Each copy counts, so copying again shows the check for its own full moment.
@@ -36,7 +51,12 @@ export function CopyCommand({ command, testId = "start-command" }: { command: st
         {command.split(" ").map((word, i) => (
           <Fragment key={i}>
             {i > 0 ? " " : null}
-            <span className="copy-command__word">{word}</span>
+            {wordPieces(word).map((piece, j) => (
+              <Fragment key={j}>
+                {j > 0 ? <wbr /> : null}
+                <span className="copy-command__piece">{piece}</span>
+              </Fragment>
+            ))}
           </Fragment>
         ))}
       </code>
