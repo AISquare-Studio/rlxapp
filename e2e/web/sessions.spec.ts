@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openDashboard, openShell } from "./helpers.ts";
+import { openAsk, openDashboard, openShell } from "./helpers.ts";
 
 // Task #21 in the browser preview: "+ New session", the SSH form, Saved and Recent, the auth
 // prompts and the four outcomes of connecting, on the fake SSH transport (no network), and
@@ -287,7 +287,7 @@ test.describe("dialogs at the minimum window, 480x360", () => {
   test("any dialog: the Ask flow's Edit keeps its actions on screen and its body scrolls", async ({ page }) => {
     await openShell(page, { chrome: "windows" });
     await openDashboard(page);
-    await page.getByRole("button", { name: /Ask an agent to make a widget/ }).first().click();
+    await openAsk(page);
     const dialog = page.getByRole("dialog", { name: "Ask an agent to make a widget" });
     await dialog.getByRole("button", { name: "Make it" }).click();
     await dialog.getByRole("button", { name: "Edit" }).click();

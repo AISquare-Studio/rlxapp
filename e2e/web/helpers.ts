@@ -1,16 +1,20 @@
 import { expect, type Page } from "@playwright/test";
 
 /**
- * Opens the shell in a theme, with the defaults otherwise. The theme and the Dashboard's widgets
- * are the host's settings, so they seed the preview's fake host (main.tsx reads `rlxFakeHost`).
+ * Opens the shell in a theme, with the defaults otherwise. The theme and the old dashboard's
+ * widgets are the host's settings, so they seed the preview's fake host (main.tsx reads
+ * `rlxFakeHost`); on first open those widgets move into the dashboard "Main". `dashboards` seeds
+ * the preview's dashboards store instead (main.tsx reads `rlxDashboards`).
  * The fleet is the preview's made-up one (src/fleet/preview.ts); `fleet` picks its situation
  * (main.tsx reads `rlxPreviewFleet`). It opens on the fleet, as the app does.
  */
 export interface ShellOptions {
   theme?: "dark" | "light";
   family?: "rlx" | "catppuccin" | "solarized";
-  /** The Dashboard's widgets, seeded on the fake host (the defaults when absent). */
+  /** The old dashboard's widgets, seeded on the fake host (the defaults when absent); they become "Main". */
   widgets?: unknown[];
+  /** The dashboards store's file (src/core/fake/dashboards.ts StoreFile), in part. */
+  dashboards?: Record<string, unknown>;
   /** Preview an OS's title bar (src/platform/chrome.ts); the browser has none by default. */
   chrome?: "macos" | "windows" | "linux";
   /** The made-up fleet's situation: its tmux server down, fleet.host, Spawn's and Restart's refusals, none at all. */
@@ -19,18 +23,28 @@ export interface ShellOptions {
 
 export async function openShell(page: Page, options: ShellOptions = {}) {
   await page.addInitScript((opts) => {
-    const w = window as { rlxFakeHost?: unknown; rlxPreviewChrome?: string; rlxPreviewFleet?: unknown };
+    const w = window as { rlxFakeHost?: unknown; rlxPreviewChrome?: string; rlxPreviewFleet?: unknown; rlxDashboards?: unknown };
     w.rlxFakeHost = { mode: opts.theme ?? "dark", family: opts.family ?? "rlx", ...(opts.widgets ? { widgets: opts.widgets } : {}) };
+    if (opts.dashboards) w.rlxDashboards = opts.dashboards;
     if (opts.chrome) w.rlxPreviewChrome = opts.chrome;
     if (opts.fleet) w.rlxPreviewFleet = opts.fleet;
   }, options);
   await page.goto("/");
 }
 
-/** Goes to the Dashboard from the navigation, as a person would (the app opens on the fleet). */
-export async function openDashboard(page: Page) {
-  await page.getByRole("navigation", { name: "Navigation" }).getByRole("button", { name: "Dashboard" }).click();
-  await page.getByRole("heading", { level: 1, name: "Dashboard" }).waitFor();
+/** The sidebar's list of dashboards (with New dashboard and Newly created after them). */
+export const dashboardList = (page: Page) => page.getByRole("navigation", { name: "Navigation" }).getByRole("list", { name: "Dashboards" });
+
+/** Goes to a dashboard ("Main", the old Dashboard's, by default) from the navigation, as a person would (the app opens on the fleet). */
+export async function openDashboard(page: Page, name = "Main") {
+  await dashboardList(page).getByRole("button", { name, exact: true }).click();
+  await page.getByRole("heading", { level: 1, name }).waitFor();
+}
+
+/** Add widget, then the preview's Ask an agent. */
+export async function openAsk(page: Page) {
+  await page.getByRole("button", { name: "Add widget" }).click();
+  await page.getByRole("dialog", { name: "Add a widget" }).getByRole("button", { name: /Ask an agent to make a widget/ }).click();
 }
 
 /** Collects the page's console errors and uncaught exceptions. */

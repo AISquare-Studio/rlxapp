@@ -11,14 +11,16 @@
  * changes; screens never assume a change landed synchronously. `snapshot`, `subscribe`,
  * `watchWidget` and `dispose` are local registrations and stay synchronous.
  *
- * Storage: the theme and the Dashboard's widgets go to the host (rlxd's settings API, handoff
- * addendum §4), so every device on that host sees them; the engine home stays in this device's
- * `DeviceStore`. `FakeCore` (./fake/) implements this over any `Engine`.
+ * Storage: the theme goes to the host (rlxd's settings API, handoff addendum §4), so every device
+ * on that host sees it; the engine home stays in this device's `DeviceStore`; the dashboards and
+ * their widgets are the dashboards store's (the Rust core's in the app: src/core/dashboards/).
+ * `FakeCore` (./fake/) implements this over any `Engine` and any `DashboardBackend`.
  */
 import type { Unsubscribe } from "../engine/types.ts";
 import type { Notice, Settings, WidgetInstance } from "../state/model.ts";
 import type { ConnectorId } from "./connectors.ts";
-import type { PomodoroAction, PomodoroState, TimerAction, TimerState } from "./timers.ts";
+import type { ApplyResult, DashboardOp, DashboardsView } from "./dashboards/types.ts";
+import type { PomodoroAction, StopwatchAction, TimerAction } from "./timers.ts";
 import type { WidgetSpec } from "./widgetSpec.ts";
 
 /** A widget's data, from its data job: the last good output, kept through a failed refresh. */
@@ -59,9 +61,11 @@ export interface CoreSnapshot {
    * widget id, with why. The core never runs them; their tiles say so.
    */
   widgetProblems: Record<string, string>;
-  /** The timer and pomodoro widgets, by widget id; absent until first used. */
-  timers: Record<string, TimerState>;
-  pomodoros: Record<string, PomodoroState>;
+  /**
+   * The dashboards and their widgets, as the store holds them (src/core/dashboards/): null until
+   * the first read. The time widgets' state rides on each widget.
+   */
+  dashboards: DashboardsView | null;
 }
 
 /** Settings any screen may change. */
@@ -83,11 +87,13 @@ export interface Core {
   /** Each key goes to its store: device keys to this device, the rest to the host. */
   updateSettings(patch: SettingsPatch): Promise<void>;
 
-  // ---- the Dashboard's widgets --------------------------------------------------------------
-  /** Adds a widget. Rejects a declarative widget whose spec fails the validator or reads with a tool that isn't a read tool. */
-  addWidget(widget: WidgetInstance): Promise<void>;
-  removeWidget(id: string): Promise<void>;
-  moveWidget(id: string, to: number): Promise<void>;
+  // ---- dashboards and their widgets ---------------------------------------------------------
+  /**
+   * One change to the dashboards store, as the person using the app. Rejects with the store's
+   * calm sentence when it refuses (nothing changed then), and a declarative spec whose source
+   * isn't one of its connector's read tools.
+   */
+  applyDashboards(op: DashboardOp): Promise<ApplyResult>;
   /** Refreshes a watched widget now. */
   refreshWidget(id: string): Promise<void>;
   /**
@@ -106,7 +112,12 @@ export interface Core {
    */
   openLink(widgetId: string, url: string): Promise<boolean>;
   updateTimer(widgetId: string, action: TimerAction): Promise<void>;
+  /** A stopped timer's length; its settings change in the store, so it starts fresh. */
+  setTimerMinutes(widgetId: string, minutes: number): Promise<void>;
+  updateStopwatch(widgetId: string, action: StopwatchAction): Promise<void>;
   updatePomodoro(widgetId: string, action: PomodoroAction): Promise<void>;
+  /** Turns an alarm on or off. It rings in the app while the app runs (a notice until dismissed, and a sound if set). */
+  setAlarmOn(widgetId: string, on: boolean): Promise<void>;
 
   // ---- notifications ---------------------------------------------------------------------------
   dismissNotice(id: string): Promise<void>;

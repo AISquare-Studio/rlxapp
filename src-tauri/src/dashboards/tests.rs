@@ -1,0 +1,1993 @@
+//! The dashboards store's tests. Every store lives in its own temp dir, never the app's data dir.
+
+use super::catalog;
+use super::spec::{SPEC_KEYS, SpecError, json_len, validate_spec};
+use super::store::*;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+/// The shared fixtures: every case with the TS answer (src/core/dashboards/parity.test.ts).
+const SPEC_FIXTURES: &str = include_str!("../../../src/core/dashboards/fixtures/specs.json");
+const CONFIG_FIXTURES: &str = include_str!("../../../src/core/dashboards/fixtures/configs.json");
+const SPEC_KEY_FIXTURES: &str =
+    include_str!("../../../src/core/dashboards/fixtures/spec-keys.json");
+
+const NOW: u64 = 1_765_186_200_123;
+
+/// A temp dir for one test, removed when it ends.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "rlxapp-dashboards-{name}-{}-{}",
+            std::process::id(),
+            COUNT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        Self(dir)
+    }
+
+    fn file(&self) -> PathBuf {
+        self.0.join(FILE_NAME)
+    }
+
+    fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(&self.0)
+            .expect("dir")
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+        }
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn open(dir: &TempDir) -> Dashboards {
+    Dashboards::open(dir.0.clone(), Box::new(|| NOW), None)
+}
+
+/// A store whose clock the test moves, and a count of its announcements.
+fn open_watched(dir: &TempDir) -> (Dashboards, Arc<AtomicU64>, Arc<AtomicUsize>) {
+    let clock = Arc::new(AtomicU64::new(NOW));
+    let heard = Arc::new(AtomicUsize::new(0));
+    let (c, h) = (clock.clone(), heard.clone());
+    let store = Dashboards::open(
+        dir.0.clone(),
+        Box::new(move || c.load(Ordering::Relaxed)),
+        Some(Box::new(move |_view: &View| {
+            h.fetch_add(1, Ordering::Relaxed);
+        })),
+    );
+    (store, clock, heard)
+}
+
+fn user() -> Actor {
+    Actor::User
+}
+
+fn agent() -> Actor {
+    Actor::agent("coder-1").expect("label")
+}
+
+/// Applies an op given as the UI's JSON.
+fn apply(store: &Dashboards, op: Value, actor: &Actor) -> Result<Applied, String> {
+    let op: Op = serde_json::from_value(op).expect("op");
+    store.apply(op, actor)
+}
+
+fn ok(store: &Dashboards, op: Value) -> Applied {
+    apply(store, op, &user()).expect("applied")
+}
+
+fn made(store: &Dashboards, op: Value) -> String {
+    ok(store, op).id.expect("an id")
+}
+
+fn refused(store: &Dashboards, op: Value, actor: &Actor) -> String {
+    apply(store, op, actor).expect_err("refused")
+}
+
+fn create(store: &Dashboards, name: &str) -> String {
+    made(store, json!({ "op": "create_dashboard", "name": name }))
+}
+
+fn add_builtin(store: &Dashboards, dashboard: &str, widget_type: &str) -> String {
+    made(
+        store,
+        json!({ "op": "add_widget", "dashboard_id": dashboard, "widget": { "kind": "builtin", "type": widget_type } }),
+    )
+}
+
+/// The examples' "Open pull requests" (src/core/widgetExamples.ts), from the fixtures.
+fn example_spec() -> Value {
+    fixtures(SPEC_FIXTURES)
+        .into_iter()
+        .find(|f| f["name"] == "example open-prs")
+        .expect("example")["spec"]
+        .clone()
+}
+
+fn fixtures(text: &str) -> Vec<Value> {
+    serde_json::from_str(text).expect("fixtures parse")
+}
+
+fn sorted(mut errors: Vec<SpecError>) -> Vec<SpecError> {
+    errors.sort_by_key(|e| e.path.clone() + &e.message);
+    errors
+}
+
+fn errors_of(value: &Value) -> Vec<SpecError> {
+    serde_json::from_value(value.clone()).expect("errors")
+}
+
+fn read(path: &Path) -> Vec<u8> {
+    std::fs::read(path).expect("file")
+}
+
+fn placed(view: &View, dashboard: &str) -> Vec<String> {
+    view.dashboards
+        .iter()
+        .find(|d| d.id == dashboard)
+        .expect("dashboard")
+        .placements
+        .iter()
+        .map(|p| p.widget_id.clone())
+        .collect()
+}
+
+// ---- parity with the TS checks ---------------------------------------------------------------
+
+#[test]
+fn the_spec_validator_allows_the_same_keys_in_every_object_as_the_ts_one() {
+    type Keys = std::collections::BTreeMap<String, (Vec<String>, Vec<String>)>;
+    let words = |list: &[&str]| -> Vec<String> {
+        let mut list: Vec<String> = list.iter().map(|w| (*w).to_string()).collect();
+        list.sort();
+        list
+    };
+    let ours: Keys = SPEC_KEYS
+        .iter()
+        .map(|(shape, required, optional)| {
+            ((*shape).to_string(), (words(required), words(optional)))
+        })
+        .collect();
+    let mut theirs: Keys = serde_json::from_str(SPEC_KEY_FIXTURES).expect("spec-keys.json");
+    for (required, optional) in theirs.values_mut() {
+        required.sort();
+        optional.sort();
+    }
+    assert_eq!(
+        ours, theirs,
+        "spec.rs SPEC_KEYS against src/core/widgetSpec.ts SPEC_KEYS"
+    );
+}
+
+#[test]
+fn a_spec_is_measured_as_json_stringify_writes_it() {
+    // What node's JSON.stringify writes for each.
+    let numbers = [
+        (1.0, "1"),
+        (1e20, "100000000000000000000"),
+        (1e21, "1e+21"),
+        (0.1, "0.1"),
+        (1e-6, "0.000001"),
+        (1e-7, "1e-7"),
+        (-0.0, "0"),
+        (123.456, "123.456"),
+        (-1.5e-9, "-1.5e-9"),
+        (9_007_199_254_740_992.0, "9007199254740992"),
+        (f64::MAX, "1.7976931348623157e+308"),
+        (5e-324, "5e-324"),
+        (1.234_567_890_123_456_7e21, "1.2345678901234568e+21"),
+        (123_456_789_012_345_680_000.0, "123456789012345680000"),
+        (0.000_123, "0.000123"),
+        (1.234_567_8e-6, "0.0000012345678"),
+        (1.0 / 3.0, "0.3333333333333333"),
+    ];
+    for (x, js) in numbers {
+        assert_eq!(json_len(&json!(x)), js.len(), "{x} as {js}");
+    }
+    assert_eq!(json_len(&json!(u64::MAX)), "18446744073709552000".len());
+    assert_eq!(json_len(&json!(-7)), 2);
+    for (text, js) in [
+        ("a\"b\\c", r#""a\"b\\c""#),
+        ("\u{1}\n\t", r#""\u0001\n\t""#),
+        ("é🙂\u{7f}\u{2028}", "\"é🙂\u{7f}\u{2028}\""),
+    ] {
+        assert_eq!(json_len(&json!(text)), js.len(), "{text:?}");
+    }
+    let mixed = json!({ "a": [1, 2.5, null, true, false], "b": { "c": "d" }, "e": [], "f": {} });
+    assert_eq!(
+        json_len(&mixed),
+        r#"{"a":[1,2.5,null,true,false],"b":{"c":"d"},"e":[],"f":{}}"#.len()
+    );
+
+    // A spec of 1.0s: serde writes each as "1.0", the app as "1". At 16 KB as the app measures
+    // it, it is accepted (serde's text is far longer); a byte more is refused.
+    let sized = |one: Value, pad: usize| {
+        let row = Value::Array(vec![one; 32]);
+        let mut input = serde_json::Map::new();
+        for key in ["a", "b", "c", "d", "e", "f", "g"] {
+            input.insert(key.into(), Value::Array(vec![row.clone(); 32]));
+        }
+        // Up to three strings of at most 500 characters (the input's limit) pad it.
+        for (i, key) in ["p", "q", "r"].into_iter().enumerate() {
+            let left = pad.saturating_sub(i * 500).min(500);
+            input.insert(key.into(), json!("x".repeat(left)));
+        }
+        let mut spec = example_spec();
+        spec["source"]["input"] = Value::Object(input);
+        spec
+    };
+    let base = serde_json::to_string(&sized(json!(1), 0))
+        .expect("json")
+        .len();
+    assert!(base < 16 * 1024 && 16 * 1024 - base < 1500, "{base}");
+    let pad = 16 * 1024 - base;
+    let at_limit = sized(json!(1.0), pad);
+    assert!(serde_json::to_string(&at_limit).expect("json").len() > 16 * 1024 + 10_000);
+    assert_eq!(json_len(&at_limit), 16 * 1024);
+    assert_eq!(validate_spec(&at_limit), Ok(()));
+    let over = sized(json!(1.0), pad + 1);
+    assert_eq!(
+        validate_spec(&over).err().map(|e| e[0].message.clone()),
+        Some("must be plain JSON under 16 KB".to_string())
+    );
+}
+
+#[test]
+fn a_number_the_app_wrote_reads_back_as_it_was_written() {
+    // As JSON.stringify writes them: 17 significant digits, which serde reads 1 ULP off without
+    // its float_roundtrip feature (and then writes as 934802809.15045).
+    let numbers = "[934802809.1504499,6.178787134922198e+305,0.30000000000000004]";
+    let dir = TempDir::new("numbers");
+    let store = open(&dir);
+    let main = create(&store, "Main");
+    let mut spec = example_spec();
+    spec["source"]["input"] = json!({ "n": serde_json::from_str::<Value>(numbers).expect("json") });
+    let op = format!(
+        r#"{{ "op": "add_widget", "dashboard_id": "{main}", "widget": {{ "kind": "declarative", "spec": {spec} }} }}"#
+    );
+    let id = store
+        .apply(serde_json::from_str(&op).expect("op"), &user())
+        .expect("applied")
+        .id
+        .expect("an id");
+    let widget = store
+        .view()
+        .widgets
+        .into_iter()
+        .find(|w| w.id == id)
+        .expect("made");
+    let back = serde_json::to_value(&widget).expect("json")["spec"]["source"]["input"]["n"].clone();
+    let back: Vec<f64> = back
+        .as_array()
+        .expect("a list")
+        .iter()
+        .filter_map(Value::as_f64)
+        .collect();
+    // Rust's own literals are read correctly: the same doubles, bit for bit.
+    assert_eq!(
+        back,
+        [
+            934_802_809.150_449_9,
+            6.178_787_134_922_198e305,
+            0.300_000_000_000_000_04
+        ]
+    );
+    let file = String::from_utf8(read(&dir.file())).expect("utf-8");
+    assert!(
+        file.contains("934802809.1504499"),
+        "the file keeps the number as written"
+    );
+}
+
+#[test]
+fn the_spec_validator_agrees_with_the_ts_one_on_every_shared_fixture() {
+    let cases = fixtures(SPEC_FIXTURES);
+    assert!(cases.len() > 500, "{} cases", cases.len());
+    let mut differ = Vec::new();
+    for case in &cases {
+        let expected = errors_of(&case["errors"]);
+        let got = sorted(validate_spec(&case["spec"]).err().unwrap_or_default());
+        if got != expected {
+            differ.push(format!(
+                "{}: expected {expected:?}, got {got:?}",
+                case["name"]
+            ));
+        }
+    }
+    assert!(
+        differ.is_empty(),
+        "{} of {} differ:\n{}",
+        differ.len(),
+        cases.len(),
+        differ.join("\n")
+    );
+    let accepted = cases.iter().filter(|c| c["errors"] == json!([])).count();
+    assert!(accepted >= 20 && cases.len() - accepted >= 300);
+}
+
+#[test]
+fn the_config_and_state_checks_agree_with_the_ts_ones_on_every_shared_fixture() {
+    let cases = fixtures(CONFIG_FIXTURES);
+    assert!(cases.len() > 50);
+    for case in &cases {
+        let name = &case["name"];
+        let widget_type = case["type"].as_str().expect("type");
+        let expected = errors_of(&case["errors"]);
+        if case["check"] == "state" {
+            let got = sorted(catalog::check_state(widget_type, case.get("value")));
+            assert_eq!(got, expected, "{name}");
+        } else {
+            match catalog::check_config(widget_type, case.get("value")) {
+                Ok(config) => {
+                    assert_eq!(expected, vec![], "{name}: accepted, but TS refused");
+                    assert_eq!(config, case["config"], "{name}: defaults");
+                }
+                Err(errors) => assert_eq!(sorted(errors), expected, "{name}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn integer_valued_floats_come_back_as_integers() {
+    let config = catalog::check_config("timer", Some(&json!({ "minutes": 10.0 }))).expect("ok");
+    assert_eq!(
+        serde_json::to_string(&config).expect("json"),
+        r#"{"minutes":10}"#
+    );
+}
+
+#[test]
+fn the_catalog_lists_the_five_built_ins_and_search_matches_every_word() {
+    let ids: Vec<&str> = catalog::catalog().iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(ids, ["clock", "timer", "stopwatch", "pomodoro", "alarm"]);
+    assert_eq!(catalog::version(), 1);
+    let ids =
+        |q: &str| -> Vec<String> { catalog::search(q).iter().map(|e| e.id.clone()).collect() };
+    assert_eq!(ids("").len(), 5);
+    assert_eq!(ids("  "), ids(""));
+    assert_eq!(ids("Time Zone"), ["clock"]);
+    assert_eq!(ids("countdown"), ["timer"]);
+    assert_eq!(ids("focus break"), ["pomodoro"]);
+    assert_eq!(ids("ALARM"), ["alarm"]);
+    assert!(ids("weather").is_empty());
+}
+
+#[test]
+fn an_agent_reads_that_an_alarm_needs_a_time_and_is_told_so_when_it_leaves_it_out() {
+    // The catalog entry an agent is given lists the time as required (it has a default only for
+    // the app's Add form): an alarm the agent didn't time would ring at nine.
+    let alarm = catalog::entry("alarm").expect("alarm");
+    assert_eq!(alarm.config["required"], json!(["time"]));
+    assert_eq!(alarm.config["properties"]["time"]["default"], "09:00");
+    let dir = TempDir::new("alarm-time");
+    let store = open(&dir);
+    let main = create(&store, "Main");
+    let before = read(&dir.file());
+    let add = |config: Value| json!({ "op": "add_widget", "dashboard_id": main, "widget": { "kind": "builtin", "type": "alarm", "config": config } });
+    assert_eq!(
+        refused(&store, add(json!({ "label": "Stand-up" })), &agent()),
+        "The Alarm settings aren't valid: config.time is required"
+    );
+    assert_eq!(read(&dir.file()), before);
+    let id = apply(&store, add(json!({ "time": "07:30" })), &agent())
+        .expect("applied")
+        .id
+        .expect("an id");
+    let widget = store
+        .view()
+        .widgets
+        .into_iter()
+        .find(|w| w.id == id)
+        .expect("made");
+    assert_eq!(
+        serde_json::to_value(&widget).expect("json")["config"]["time"],
+        "07:30"
+    );
+}
+
+// ---- round trip ------------------------------------------------------------------------------
+
+#[test]
+fn the_store_round_trips_through_its_file() {
+    let dir = TempDir::new("round-trip");
+    let store = open(&dir);
+    let main = create(&store, "Main");
+    let clock = made(
+        &store,
+        json!({ "op": "add_widget", "dashboard_id": main, "widget": { "kind": "builtin", "type": "clock", "config": { "hour12": true, "zone": "Europe/London" } } }),
+    );
+    let timer = add_builtin(&store, &main, "timer");
+    made(
+        &store,
+        json!({ "op": "add_widget", "dashboard_id": main, "size": "l", "widget": { "kind": "declarative", "spec": example_spec() } }),
+    );
+    ok(
+        &store,
+        json!({ "op": "set_widget_state", "id": timer, "state": { "endsAt": NOW + 60_000, "remainingSec": 60 } }),
+    );
+    ok(
+        &store,
+        json!({ "op": "resize_widget", "dashboard_id": main, "widget_id": clock, "size": "m" }),
+    );
+    apply(
+        &store,
+        json!({ "op": "request_delete", "action": "delete_widget", "target": clock }),
+        &agent(),
+    )
+    .expect("asked");
+    let before = store.view();
+    drop(store);
+
+    let after = open(&dir).view();
+    assert_eq!(after.rev, 1, "rev counts this launch's writes");
+    assert_eq!(
+        View {
+            rev: before.rev,
+            ..after
+        },
+        before
+    );
+    assert_eq!(before.dashboards[0].placements.len(), 3);
+    assert_eq!(before.pending[0].requested_by, agent());
+}
+
+#[test]
+fn the_file_has_the_documented_shape() {
+    let dir = TempDir::new("shape");
+    let store = open(&dir);
+    let main = create(&store, "Main");
+    let timer = add_builtin(&store, &main, "timer");
+    ok(
+        &store,
+        json!({ "op": "set_widget_state", "id": timer, "state": { "endsAt": null, "remainingSec": 42 } }),
+    );
+    made(
+        &store,
+        json!({ "op": "add_widget", "widget": { "kind": "declarative", "spec": example_spec() } }),
+    );
+    apply(
+        &store,
+        json!({ "op": "request_delete", "action": "delete_dashboard", "target": main }),
+        &agent(),
+    )
+    .expect("asked");
+    let file: Value = serde_json::from_slice(&read(&dir.file())).expect("json");
+    let keys = |v: &Value| -> Vec<String> {
+        let mut k: Vec<String> = v.as_object().expect("object").keys().cloned().collect();
+        k.sort();
+        k
+    };
+    assert_eq!(
+        keys(&file),
+        ["dashboards", "migrated", "pending", "version", "widgets"]
+    );
+    assert_eq!(file["version"], 1);
+    assert_eq!(
+        keys(&file["dashboards"][0]),
+        ["created_at", "id", "name", "placements", "updated_at"]
+    );
+    assert_eq!(
+        keys(&file["dashboards"][0]["placements"][0]),
+        ["order", "size", "widget_id"]
+    );
+    assert_eq!(file["dashboards"][0]["placements"][0]["size"], "s");
+    assert_eq!(
+        keys(&file["widgets"][0]),
+        [
+            "config",
+            "created_at",
+            "created_by",
+            "id",
+            "kind",
+            "state",
+            "type"
+        ]
+    );
+    assert_eq!(file["widgets"][0]["kind"], "builtin");
+    assert_eq!(file["widgets"][0]["config"], json!({ "minutes": 5 }));
+    assert_eq!(
+        keys(&file["widgets"][1]),
+        ["created_at", "created_by", "id", "kind", "spec"]
+    );
+    assert_eq!(file["widgets"][1]["created_by"], "user");
+    assert_eq!(
+        keys(&file["pending"][0]),
+        ["action", "id", "requested_at", "requested_by", "target"]
+    );
+    assert_eq!(file["pending"][0]["action"], "delete_dashboard");
+    assert_eq!(file["pending"][0]["requested_by"], "agent:coder-1");
+    assert_eq!(
+        file["pending"][0]["requested_at"],
+        "2025-12-08T09:30:00.123Z"
+    );
+}
+
+#[test]
+fn the_view_serializes_to_the_shape_the_ui_reads() {
+    let dir = TempDir::new("view-shape");
+    let store = open(&dir);
+    let applied = serde_json::to_value(ok(
+        &store,
+        json!({ "op": "create_dashboard", "name": "Main" }),
+    ))
+    .expect("json");
+    let mut keys: Vec<&String> = applied["view"].as_object().expect("view").keys().collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        [
+            "dashboards",
+            "migrated",
+            "notice",
+            "pending",
+            "problems",
+            "rev",
+            "version",
+            "widgets"
+        ]
+    );
+    assert!(applied["id"].as_str().expect("id").starts_with("d_"));
+    let none = serde_json::to_value(ok(&store, json!({ "op": "ack_notice" }))).expect("json");
+    assert!(none.get("id").is_none(), "no id key when the op made none");
+}
+
+// ---- atomic writes ---------------------------------------------------------------------------
+
+#[test]
+fn every_write_is_whole_no_temp_file_is_left_and_the_file_always_parses() {
+    let dir = TempDir::new("atomic");
+    let store = open(&dir);
+    let main = create(&store, "Main");
+    for widget_type in ["clock", "timer", "stopwatch", "pomodoro"] {
+        add_builtin(&store, &main, widget_type);
+        let file: StoreFile =
+            serde_json::from_slice(&read(&dir.file())).expect("parses after each write");
+        assert_eq!(file.dashboards[0].placements.len(), file.widgets.len());
+        assert_eq!(dir.names(), [FILE_NAME], "only the file: no temp left");
+    }
+}
+
+#[test]
+fn a_refused_op_leaves_the_file_byte_for_byte_and_says_nothing() {
+    let dir = TempDir::new("refused");
+    let (store, _clock, heard) = open_watched(&dir);
+    let main = create(&store, "Main");
+    let bytes = read(&dir.file());
+    let rev = store.view().rev;
+    let count = heard.load(Ordering::Relaxed);
+    for op in [
+        json!({ "op": "create_dashboard", "name": "main" }),
+        json!({ "op": "add_widget", "dashboard_id": main, "widget": { "kind": "builtin", "type": "timer", "config": { "minutes": 0 } } }),
+        json!({ "op": "add_widget", "dashboard_id": "d_missing", "widget": { "kind": "builtin", "type": "clock" } }),
+        json!({ "op": "rename_dashboard", "id": main, "name": "" }),
+    ] {
+        refused(&store, op, &user());
+    }
+    assert_eq!(read(&dir.file()), bytes);
+    assert_eq!(store.view().rev, rev);
+    assert_eq!(heard.load(Ordering::Relaxed), count);
+    assert_eq!(dir.names(), [FILE_NAME]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_write_that_fails_changes_nothing_on_disk_or_in_memory() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("write-fails");
+    let store = open(&dir);
+    create(&store, "Main");
+    let bytes = read(&dir.file());
+    let before = store.view();
+    std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o500)).expect("chmod");
+    let error = refused(
+        &store,
+        json!({ "op": "create_dashboard", "name": "Later" }),
+        &user(),
+    );
+    std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    assert!(
+        error.starts_with("rlx couldn't save your dashboards: "),
+        "{error}"
+    );
+    assert_eq!(store.view(), before);
+    assert_eq!(read(&dir.file()), bytes);
+    assert_eq!(dir.names(), [FILE_NAME]);
+}
+
+#[test]
+fn temp_files_a_crashed_write_left_are_removed_on_open() {
+    let dir = TempDir::new("temps");
+    std::fs::write(dir.0.join(format!("{FILE_NAME}.tmp-1-0")), b"{half").expect("write");
+    let store = open(&dir);
+    assert!(dir.names().is_empty());
+    create(&store, "Main");
+    assert_eq!(dir.names(), [FILE_NAME]);
+}
+
+#[test]
+fn every_change_is_announced_once_with_the_new_view() {
+    let dir = TempDir::new("announce");
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<u64>::new()));
+    let s = seen.clone();
+    let store = Dashboards::open(
+        dir.0.clone(),
+        Box::new(|| NOW),
+        Some(Box::new(move |view: &View| {
+            s.lock().expect("lock").push(view.rev)
+        })),
+    );
+    let main = create(&store, "Main");
+    add_builtin(&store, &main, "clock");
+    apply(
+        &store,
+        json!({ "op": "create_dashboard", "name": "Agent's" }),
+        &agent(),
+    )
+    .expect("agent");
+    // A request already waiting, and a migration already done, change nothing: no event.
+    let target = json!({ "op": "request_delete", "action": "delete_dashboard", "target": main });
+    apply(&store, target.clone(), &agent()).expect("asked");
+    apply(&store, target, &agent()).expect("asked again");
+    assert_eq!(*seen.lock().expect("lock"), [2, 3, 4, 5]);
+}
+
+// ---- a file it can't read --------------------------------------------------------------------
+
+#[test]
+fn a_corrupt_file_is_kept_aside_and_the_store_starts_empty_and_says_so_once() {
+    let dir = TempDir::new("corrupt");
+    std::fs::write(dir.file(), b"{ not json").expect("write");
+    let store = open(&dir);
+    let view = store.view();
+    let aside = format!("{FILE_NAME}.bad-{NOW}");
+    assert_eq!(
+        dir.names(),
+        std::slice::from_ref(&aside),
+        "set aside, not overwritten"
+    );
+    assert_eq!(read(&dir.0.join(&aside)), b"{ not json");
+    assert!(view.dashboards.is_empty() && !view.migrated);
+    assert_eq!(
+        view.notice.as_deref(),
+        Some(format!("Your dashboards file couldn't be read, so rlx kept it as {aside} and started fresh.").as_str())
+    );
+    // Said once: the UI acks it, and it's gone.
+    let acked = ok(&store, json!({ "op": "ack_notice" }));
+    assert_eq!(acked.view.notice, None);
+    // The next write starts a new file; the bad one stays as it was.
+    create(&store, "Main");
+    assert_eq!(dir.names(), [FILE_NAME.to_owned(), aside.clone()]);
+    assert_eq!(read(&dir.0.join(&aside)), b"{ not json");
+    let reopened = open(&dir).view();
+    assert_eq!(reopened.notice, None);
+    assert_eq!(reopened.dashboards.len(), 1);
+}
+
+#[test]
+fn a_file_from_a_newer_version_or_with_the_wrong_shape_is_kept_aside_too() {
+    for (name, text) in [
+        ("newer", r#"{"version":2,"dashboards":[]}"#),
+        ("shape", r#"{"version":1,"dashboards":{}}"#),
+        (
+            "actor",
+            r#"{"version":1,"widgets":[{"id":"w_a","kind":"builtin","type":"clock","config":{},"created_at":"x","created_by":"someone"}]}"#,
+        ),
+        ("empty", ""),
+    ] {
+        let dir = TempDir::new(name);
+        std::fs::write(dir.file(), text).expect("write");
+        let view = open(&dir).view();
+        assert!(view.notice.is_some(), "{name}");
+        assert_eq!(dir.names(), [format!("{FILE_NAME}.bad-{NOW}")], "{name}");
+        assert_eq!(
+            std::fs::read_to_string(dir.0.join(format!("{FILE_NAME}.bad-{NOW}"))).expect("kept"),
+            text
+        );
+    }
+}
+
+#[test]
+fn a_second_bad_file_in_the_same_millisecond_gets_its_own_name() {
+    let dir = TempDir::new("bad-twice");
+    std::fs::write(dir.0.join(format!("{FILE_NAME}.bad-{NOW}")), b"first").expect("write");
+    std::fs::write(dir.file(), b"second").expect("write");
+    open(&dir);
+    assert_eq!(
+        read(&dir.0.join(format!("{FILE_NAME}.bad-{NOW}"))),
+        b"first"
+    );
+    assert_eq!(
+        read(&dir.0.join(format!("{FILE_NAME}.bad-{NOW}-1"))),
+        b"second"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_bad_file_that_cant_be_set_aside_is_never_written_over() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("read-only");
+    std::fs::write(dir.file(), b"garbage").expect("write");
+    std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o500)).expect("chmod");
+    let store = open(&dir);
+    std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    assert_eq!(store.view().notice.as_deref(), Some(READ_ONLY));
+    assert_eq!(
+        refused(
+            &store,
+            json!({ "op": "create_dashboard", "name": "Main" }),
+            &user()
+        ),
+        READ_ONLY
+    );
+    assert_eq!(read(&dir.file()), b"garbage");
+    assert_eq!(dir.names(), [FILE_NAME]);
+}
+
+#[test]
+fn a_stored_widget_that_fails_todays_checks_is_kept_and_listed_as_a_problem() {
+    let dir = TempDir::new("problems");
+    let mut spec = example_spec();
+    spec["title"] = json!("<b>x</b>");
+    let file = json!({
+        "version": 1,
+        "migrated": true,
+        "dashboards": [{ "id": "d_a", "name": "Main", "created_at": "t", "updated_at": "t", "placements": [
+            { "widget_id": "w_gone", "order": 0, "size": "s" },
+            { "widget_id": "w_bad", "order": 2, "size": "m" },
+            { "widget_id": "w_clock", "order": 1, "size": "s" },
+            { "widget_id": "w_clock", "order": 3, "size": "s" }
+        ] }],
+        "widgets": [
+            { "id": "w_bad", "kind": "declarative", "spec": spec, "created_at": "t", "created_by": "agent:x" },
+            { "id": "w_clock", "kind": "builtin", "type": "clock", "config": { "hour12": "yes" }, "created_at": "t", "created_by": "user" },
+            { "id": "w_odd", "kind": "builtin", "type": "weather", "config": {}, "created_at": "t", "created_by": "user" }
+        ],
+        "pending": []
+    });
+    std::fs::write(dir.file(), serde_json::to_vec(&file).expect("json")).expect("write");
+    let view = open(&dir).view();
+    assert_eq!(view.notice, None);
+    assert_eq!(view.widgets.len(), 3, "kept");
+    assert_eq!(view.problems["w_bad"], "title can't contain HTML");
+    assert_eq!(
+        view.problems["w_clock"],
+        "config.hour12 must be true or false, not a string"
+    );
+    assert_eq!(view.problems["w_odd"], "type is not a built-in widget");
+    // A missing widget's placement and a second placement of one widget are dropped, in order.
+    let placements = &view.dashboards[0].placements;
+    assert_eq!(
+        placements
+            .iter()
+            .map(|p| (p.widget_id.as_str(), p.order))
+            .collect::<Vec<_>>(),
+        [("w_clock", 0), ("w_bad", 1)]
+    );
+}
+
+// ---- caps ------------------------------------------------------------------------------------
+
+#[test]
+fn the_51st_dashboard_is_refused_and_nothing_is_written() {
+    let dir = TempDir::new("cap-dashboards");
+    let store = open(&dir);
+    for i in 0..MAX_DASHBOARDS {
+        create(&store, &format!("Board {i}"));
+    }
+    let bytes = read(&dir.file());
+    let error = refused(
+        &store,
+        json!({ "op": "create_dashboard", "name": "One more" }),
+        &user(),
+    );
+    assert_eq!(
+        error,
+        "You have 50 dashboards, the most rlx keeps. Delete one first."
+    );
+    let first = store.view().dashboards[0].id.clone();
+    assert_eq!(
+        refused(
+            &store,
+            json!({ "op": "clone_dashboard", "id": first, "name": "Copy", "duplicate_widgets": false }),
+            &user()
+        ),
+        error
+    );
+    assert_eq!(read(&dir.file()), bytes);
+    assert_eq!(store.view().dashboards.len(), 50);
+}
+
+#[test]
+fn the_201st_widget_is_refused_and_so_is_a_clone_that_would_pass_200() {
+    let dir = TempDir::new("cap-widgets");
+    let store = open(&dir);
+    let main = create(&store, "Main");
+    for _ in 0..3 {
+        add_builtin(&store, &main, "clock");
+    }
+    for _ in 3..MAX_WIDGETS {
+        made(
+            &store,
+            json!({ "op": "add_widget", "widget": { "kind": "builtin", "type": "stopwatch" } }),
+        );
+    }
+    let bytes = read(&dir.file());
+    let error = refused(
+        &store,
+        json!({ "op": "add_widget", "widget": { "kind": "builtin", "type": "clock" } }),
+        &user(),
+    );
+    assert_eq!(error, "rlx keeps at most 200 widgets. Discard one first.");
+    let clone =
+        json!({ "op": "clone_dashboard", "id": main, "name": "Copy", "duplicate_widgets": true });
+    assert_eq!(refused(&store, clone, &user()), error);
+    assert_eq!(read(&dir.file()), bytes);
+    // Sharing them adds no widget, so that clone is fine.
+    made(
+        &store,
+        json!({ "op": "clone_dashboard", "id": main, "name": "Copy", "duplicate_widgets": false }),
+    );
+    assert_eq!(store.view().widgets.len(), 200);
+}
+
+#[test]
+fn a_spec_over_64_kb_is_refused_before_it_is_validated() {
+    let dir = TempDir::new("cap-spec");
+    let store = open(&dir);
+    let mut spec = example_spec();
+    spec["empty"] = json!("x".repeat(65 * 1024));
+    let error = refused(
+        &store,
+        json!({ "op": "add_widget", "widget": { "kind": "declarative", "spec": spec } }),
+        &user(),
+    );
+    assert_eq!(error, "That widget's description is over 64 KB.");
+    // Under 64 KB but over the validator's 16 KB: the validator says why.
+    let mut spec = example_spec();
+    spec["empty"] = json!("x".repeat(20 * 1024));
+    let error = refused(
+        &store,
+        json!({ "op": "add_widget", "widget": { "kind": "declarative", "spec": spec } }),
+        &user(),
+    );
+    assert_eq!(
+        error,
+        "The widget description isn't valid: spec must be plain JSON under 16 KB"
+    );
+    assert!(!dir.file().exists(), "nothing written");
+}
+
+#[test]
+fn a_change_that_would_make_the_file_over_2_mb_is_refused_without_a_partial_write() {
+    let dir = TempDir::new("cap-file");
+    // Specs just under the validator's 16 KB: about 135 of them pass 2 MB.
+    let big = |i: usize| {
+        let mut spec = example_spec();
+        let mut input = serde_json::Map::new();
+        for k in 0..30 {
+            input.insert(format!("k{k:02}"), json!("y".repeat(480)));
+        }
+        spec["source"]["input"] = Value::Object(input);
+        spec["id"] = json!(format!("big-{i}"));
+        spec
+    };
+    assert!(validate_spec(&big(0)).is_ok());
+    let widgets: Vec<Value> = (0..125)
+        .map(|i| json!({ "id": format!("w_{i:010}"), "kind": "declarative", "spec": big(i), "created_at": "t", "created_by": "user" }))
+        .collect();
+    let file = json!({ "version": 1, "migrated": true, "dashboards": [], "widgets": widgets, "pending": [] });
+    std::fs::write(dir.file(), serde_json::to_vec_pretty(&file).expect("json")).expect("write");
+    let store = open(&dir);
+    let mut added = 0;
+    let error = loop {
+        match apply(
+            &store,
+            json!({ "op": "add_widget", "widget": { "kind": "declarative", "spec": big(1000 + added) } }),
+            &user(),
+        ) {
+            Ok(_) => added += 1,
+            Err(error) => break error,
+        }
+        assert!(added < 20, "never refused");
+    };
+    assert!(added > 0, "the file had room for some");
+    assert_eq!(
+        error,
+        "That change would make the dashboards file larger than 2 MB, so it wasn't made."
+    );
+    let bytes = read(&dir.file());
+    assert!(bytes.len() <= MAX_FILE_BYTES);
+    let kept: StoreFile = serde_json::from_slice(&bytes).expect("parses");
+    assert_eq!(kept.widgets.len(), 125 + added);
+    assert_eq!(store.view().widgets.len(), 125 + added);
+}
+
+#[test]
+fn the_101st_waiting_request_is_refused() {
+    let dir = TempDir::new("cap-pending");
+    let store = open(&dir);
+    for _ in 0..MAX_PENDING {
+        let widget = made(
+            &store,
+            json!({ "op": "add_widget", "widget": { "kind": "builtin", "type": "clock" } }),
+        );
+        apply(
+            &store,
+            json!({ "op": "request_delete", "action": "delete_widget", "target": widget }),
+            &agent(),
+        )
+        .expect("asked");
+    }
+    let widget = made(
+        &store,
+        json!({ "op": "add_widget", "widget": { "kind": "builtin", "type": "clock" } }),
+    );
+    let error = refused(
+        &store,
+        json!({ "op": "request_delete", "action": "delete_widget", "target": widget }),
+        &agent(),
+    );
+    assert_eq!(
+        error,
+        "Too many requests are waiting for you. Answer some first."
+    );
+    assert_eq!(store.view().pending.len(), 100);
+}
+
+// ---- validation ------------------------------------------------------------------------------
+
+#[test]
+fn names_are_trimmed_at_most_60_characters_without_controls_and_unique_ignoring_case() {
+    let dir = TempDir::new("names");
+    let store = open(&dir);
+    let main = create(&store, "  Main\u{a0}");
+    assert_eq!(store.view().dashboards[0].name, "Main");
+    let name = |n: &str| {
+        refused(
+            &store,
+            json!({ "op": "create_dashboard", "name": n }),
+            &user(),
+        )
+    };
+    assert_eq!(name("   "), "A dashboard needs a name.");
+    assert_eq!(
+        name(&"x".repeat(61)),
+        "A dashboard's name can be at most 60 characters."
+    );
+    assert_eq!(
+        name("a\tb"),
+        "A dashboard's name can't contain control characters."
+    );
+    for bad in [
+        "a\u{202e}b",
+        "a\u{85}b",
+        "a\u{9b}b",
+        "a\u{2028}b",
+        "a\u{2029}b",
+    ] {
+        assert_eq!(
+            name(bad),
+            "A dashboard's name can't contain control characters.",
+            "{bad:?}"
+        );
+    }
+    assert_eq!(name("MAIN"), "There's already a dashboard called “MAIN”.");
+    create(&store, &"🙂".repeat(60));
+    // Renaming to its own name, in another case, is fine; to another's isn't.
+    ok(
+        &store,
+        json!({ "op": "rename_dashboard", "id": main, "name": "main" }),
+    );
+    let other = create(&store, "Other");
+    assert_eq!(
+        refused(
+            &store,
+            json!({ "op": "rename_dashboard", "id": other, "name": " Main " }),
+            &user()
+        ),
+        "There's already a dashboard called “Main”."
+    );
+    assert_eq!(
+        refused(
+            &store,
+            json!({ "op": "rename_dashboard", "id": "d_gone", "name": "X" }),
+            &user()
+        ),
+        "That dashboard isn't there any more."
+    );
+}
+
+#[test]
+fn built_in_configs_are_checked_and_their_defaults_filled_in() {
+    let dir = TempDir::new("configs");
+    let store = open(&dir);
+    let add = |widget: Value| {
+        apply(
+            &store,
+            json!({ "op": "add_widget", "widget": widget }),
+            &user(),
+        )
+    };
+    let id = add(json!({ "kind": "builtin", "type": "pomodoro", "config": { "workMinutes": 50 } }))
+        .expect("ok")
+        .id
+        .expect("id");
+    let view = store.view();
+    let widget = view.widgets.iter().find(|w| w.id == id).expect("widget");
+    assert!(
+        matches!(&widget.body, Body::Builtin { config, .. } if *config == json!({ "workMinutes": 50, "breakMinutes": 5 }))
+    );
+    add(json!({ "kind": "builtin", "type": "alarm", "config": { "time": "07:30", "days": ["mon", "fri"] } })).expect("alarm");
+    assert_eq!(
+        add(json!({ "kind": "builtin", "type": "alarm" })).expect_err("no time"),
+        "The Alarm settings aren't valid: config.time is required"
+    );
+    assert_eq!(
+        add(json!({ "kind": "builtin", "type": "timer", "config": null })).expect_err("null"),
+        "The Timer settings aren't valid: config must be an object, not null"
+    );
+    assert_eq!(
+        add(json!({ "kind": "builtin", "type": "weather" })).expect_err("unknown"),
+        "There's no built-in widget called “weather”."
+    );
+    // A new config replaces the old one; a stopped widget starts afresh (a pomodoro keeps its count).
+    ok(
+        &store,
+        json!({ "op": "set_widget_state", "id": id, "state": { "phase": "focus", "endsAt": null, "remainingSec": 100, "done": 1 } }),
+    );
+    ok(
+        &store,
+        json!({ "op": "update_widget", "id": id, "config": { "breakMinutes": 10 } }),
+    );
+    let view = store.view();
+    let widget = view.widgets.iter().find(|w| w.id == id).expect("widget");
+    assert!(
+        matches!(&widget.body, Body::Builtin { config, state: Some(state), .. } if *config == json!({ "workMinutes": 25, "breakMinutes": 10 })
+            && *state == json!({ "phase": "focus", "endsAt": null, "remainingSec": 1500, "done": 1 }))
+    );
+    assert_eq!(
+        refused(
+            &store,
+            json!({ "op": "update_widget", "id": id, "spec": example_spec() }),
+            &user()
+        ),
+        "A built-in widget changes by its config."
+    );
+}
+
+#[test]
+fn state_is_checked_and_null_clears_it() {
+    let dir = TempDir::new("state");
+    let store = open(&dir);
+    let timer = made(
+        &store,
+        json!({ "op": "add_widget", "widget": { "kind": "builtin", "type": "timer" } }),
+    );
+    assert_eq!(
+        refused(
+            &store,
+            json!({ "op": "set_widget_state", "id": timer, "state": { "endsAt": "soon", "remainingSec": 1 } }),
+            &user()
+        ),
+        "That widget's state isn't valid: state.endsAt must be a whole number from 0 to 9000000000000000"
+    );
+    ok(
+        &store,
+        json!({ "op": "set_widget_state", "id": timer, "state": { "endsAt": null, "remainingSec": 1 } }),
+    );
+    ok(
+        &store,
+        json!({ "op": "set_widget_state", "id": timer, "state": null }),
+    );
+    assert!(matches!(
+        &store.view().widgets[0].body,
+        Body::Builtin { state: None, .. }
+    ));
+    let spec = made(
+        &store,
+        json!({ "op": "add_widget", "widget": { "kind": "declarative", "spec": example_spec() } }),
+    );
+    assert_eq!(
+        refused(
+            &store,
+            json!({ "op": "set_widget_state", "id": spec, "state": null }),
+            &user()
+        ),
+        "Only built-in widgets have state."
+    );
+}
+
+#[test]
+fn specs_pass_the_validator_on_add_and_on_update() {
+    let dir = TempDir::new("specs");
+    let store = open(&dir);
+    let mut bad = example_spec();
+    bad["html"] = json!("<p>hi</p>");
+    assert_eq!(
+        refused(
+            &store,
+            json!({ "op": "add_widget", "widget": { "kind": "declarative", "spec": bad } }),
+            &agent()
+        ),
+        "The widget description isn't valid: html is not allowed: widgets have no HTML, scripts or styles"
+    );
+    let id = apply(
+        &store,
+        json!({ "op": "add_widget", "widget": { "kind": "declarative", "spec": example_spec() } }),
+        &agent(),
+    )
+    .expect("ok")
+    .id
+    .expect("id");
+    let mut renamed = example_spec();
+    renamed["title"] = json!("Reviews");
+    apply(
+        &store,
+        json!({ "op": "update_widget", "id": id, "spec": renamed }),
+        &agent(),
+    )
+    .expect("updated");
+    let mut worse = example_spec();
+    worse["link"] = json!("javascript:alert(1)");
+    assert_eq!(
+        refused(
+            &store,
+            json!({ "op": "update_widget", "id": id, "spec": worse }),
+            &agent()
+        ),
+        "The widget description isn't valid: link must be an https link"
+    );
+    assert_eq!(
+        refused(
+            &store,
+            json!({ "op": "update_widget", "id": id, "config": {} }),
+            &agent()
+        ),
+        "A declarative widget changes by its spec."
+    );
+    assert!(
+        matches!(&store.view().widgets[0].body, Body::Declarative { spec } if spec["title"] == "Reviews")
+    );
+}
+
+// ---- placing, moving, sizing, cloning, deleting ---------------------------------------------
+
+#[test]
+fn widgets_are_placed_moved_resized_and_taken_off_a_dashboard_but_stay_in_the_store() {
+    let dir = TempDir::new("place");
+    let (store, clock, _heard) = open_watched(&dir);
+    let main = create(&store, "Main");
+    let [a, b, c] = ["clock", "timer", "stopwatch"].map(|t| add_builtin(&store, &main, t));
+    let spec = made(
+        &store,
+        json!({ "op": "add_widget", "dashboard_id": main, "widget": { "kind": "declarative", "spec": example_spec() } }),
+    );
+    let view = store.view();
+    let sizes: Vec<Size> = view.dashboards[0]
+        .placements
+        .iter()
+        .map(|p| p.size)
+        .collect();
+    assert_eq!(
+        sizes,
+        [Size::S, Size::S, Size::S, Size::M],
+        "the catalog's sizes, M for a spec"
+    );
+    clock.store(NOW + 1000, Ordering::Relaxed);
+    ok(
+        &store,
+        json!({ "op": "move_widget", "dashboard_id": main, "widget_id": c, "to": 0 }),
+    );
+    assert_eq!(
+        placed(&store.view(), &main),
+        [c.clone(), a.clone(), b.clone(), spec.clone()]
+    );
+    assert_eq!(
+        store.view().dashboards[0].updated_at,
+        "2025-12-08T09:30:01.123Z"
+    );
+    ok(
+        &store,
+        json!({ "op": "move_widget", "dashboard_id": main, "widget_id": c, "to": 99 }),
+    );
+    ok(
+        &store,
+        json!({ "op": "move_widget", "dashboard_id": main, "widget_id": a, "to": -5 }),
+    );
+    assert_eq!(
+        placed(&store.view(), &main),
+        [a.clone(), b.clone(), spec.clone(), c.clone()]
+    );
+    let orders: Vec<u32> = store.view().dashboards[0]
+        .placements
+        .iter()
+        .map(|p| p.order)
+        .collect();
+    assert_eq!(orders, [0, 1, 2, 3]);
+    ok(
+        &store,
+        json!({ "op": "resize_widget", "dashboard_id": main, "widget_id": b, "size": "l" }),
+    );
+    assert_eq!(store.view().dashboards[0].placements[1].size, Size::L);
+    ok(
+        &store,
+        json!({ "op": "unplace_widget", "dashboard_id": main, "widget_id": b }),
+    );
+    assert_eq!(
+        placed(&store.view(), &main),
+        [a.clone(), spec.clone(), c.clone()]
+    );
+    assert_eq!(store.view().widgets.len(), 4, "still in the store");
+    assert_eq!(
+        refused(
+            &store,
+            json!({ "op": "unplace_widget", "dashboard_id": main, "widget_id": b }),
+            &user()
+        ),
+        "That widget isn't on this dashboard."
+    );
+    assert_eq!(
+        refused(
+            &store,
+            json!({ "op": "move_widget", "dashboard_id": main, "widget_id": b, "to": 0 }),
+            &user()
+        ),
+        "That widget isn't on this dashboard."
+    );
+    assert_eq!(
+        refused(
+            &store,
+            json!({ "op": "place_widget", "dashboard_id": main, "widget_id": a }),
+            &user()
+        ),
+        "That widget is already on this dashboard."
+    );
+    ok(
+        &store,
+        json!({ "op": "place_widget", "dashboard_id": main, "widget_id": b, "size": "m" }),
+    );
+    assert_eq!(placed(&store.view(), &main).last(), Some(&b));
+    assert_eq!(
+        refused(
+            &store,
+            json!({ "op": "place_widget", "dashboard_id": main, "widget_id": "w_gone" }),
+            &user()
+        ),
+        "That widget isn't there any more."
+    );
+}
+
+#[test]
+fn a_clone_shares_its_widgets_unless_asked_to_duplicate_them() {
+    let dir = TempDir::new("clone");
+    let store = open(&dir);
+    let main = create(&store, "Main");
+    let timer = add_builtin(&store, &main, "timer");
+    let clock = add_builtin(&store, &main, "clock");
+    ok(
+        &store,
+        json!({ "op": "resize_widget", "dashboard_id": main, "widget_id": clock, "size": "l" }),
+    );
+    ok(
+        &store,
+        json!({ "op": "set_widget_state", "id": timer, "state": { "endsAt": null, "remainingSec": 7 } }),
+    );
+
+    let shared = made(
+        &store,
+        json!({ "op": "clone_dashboard", "id": main, "name": "Shared", "duplicate_widgets": false }),
+    );
+    let view = store.view();
+    assert_eq!(placed(&view, &shared), placed(&view, &main));
+    assert_eq!(view.widgets.len(), 2);
+    assert_eq!(view.dashboards[1].placements[1].size, Size::L);
+
+    let copied = apply(
+        &store,
+        json!({ "op": "clone_dashboard", "id": main, "name": "Copied", "duplicate_widgets": true }),
+        &agent(),
+    )
+    .expect("agent may clone")
+    .id
+    .expect("id");
+    let view = store.view();
+    let ids = placed(&view, &copied);
+    assert_eq!(view.widgets.len(), 4);
+    assert!(
+        ids.iter()
+            .all(|id| ![timer.clone(), clock.clone()].contains(id))
+    );
+    let copy = view.widgets.iter().find(|w| w.id == ids[0]).expect("copy");
+    assert_eq!(copy.created_by, agent());
+    assert!(
+        matches!(&copy.body, Body::Builtin { widget_type, state: None, .. } if widget_type == "timer"),
+        "fresh state"
+    );
+    assert_eq!(view.dashboards[2].placements[1].size, Size::L);
+    assert_eq!(
+        refused(
+            &store,
+            json!({ "op": "clone_dashboard", "id": main, "name": "shared", "duplicate_widgets": false }),
+            &user()
+        ),
+        "There's already a dashboard called “shared”."
+    );
+}
+
+#[test]
+fn deleting_a_dashboard_keeps_its_widgets_and_discarding_a_widget_takes_it_off_every_dashboard() {
+    let dir = TempDir::new("delete");
+    let store = open(&dir);
+    let main = create(&store, "Main");
+    let clock = add_builtin(&store, &main, "clock");
+    let other = made(
+        &store,
+        json!({ "op": "clone_dashboard", "id": main, "name": "Other", "duplicate_widgets": false }),
+    );
+    ok(&store, json!({ "op": "delete_dashboard", "id": main }));
+    let view = store.view();
+    assert_eq!(view.dashboards.len(), 1);
+    assert_eq!(view.widgets.len(), 1, "the widget stays");
+    ok(&store, json!({ "op": "discard_widget", "id": clock }));
+    let view = store.view();
+    assert!(view.widgets.is_empty());
+    assert!(placed(&view, &other).is_empty());
+    assert_eq!(
+        refused(
+            &store,
+            json!({ "op": "discard_widget", "id": clock }),
+            &user()
+        ),
+        "That widget isn't there any more."
+    );
+}
+
+// ---- migration -------------------------------------------------------------------------------
+
+#[test]
+fn the_old_dashboard_moves_into_main_once_in_order_and_survives_a_reopen() {
+    let dir = TempDir::new("migrate");
+    let store = open(&dir);
+    assert!(!store.view().migrated);
+    let mut bad = example_spec();
+    bad["script"] = json!("x");
+    let old = json!({ "op": "migrate", "widgets": [
+        { "type": "clock" },
+        { "type": "ask" },
+        { "type": "pomodoro" },
+        { "type": "declarative", "spec": example_spec() },
+        { "type": "declarative", "spec": bad },
+        { "type": "slack-digest" },
+        { "type": "timer" }
+    ] });
+    let main = made(&store, old.clone());
+    let view = store.view();
+    assert!(view.migrated);
+    assert_eq!(view.dashboards[0].name, "Main");
+    let kinds: Vec<String> = placed(&view, &main)
+        .iter()
+        .map(|id| {
+            match &view
+                .widgets
+                .iter()
+                .find(|w| &w.id == id)
+                .expect("widget")
+                .body
+            {
+                Body::Builtin { widget_type, .. } => widget_type.clone(),
+                Body::Declarative { .. } => "declarative".into(),
+            }
+        })
+        .collect();
+    assert_eq!(kinds, ["clock", "pomodoro", "declarative", "timer"]);
+    assert!(view.widgets.iter().all(|w| w.created_by == Actor::User));
+    // Once: a second migration changes nothing, in this launch or the next.
+    let bytes = read(&dir.file());
+    assert_eq!(ok(&store, old.clone()).id, None);
+    drop(store);
+    let store = open(&dir);
+    assert!(store.view().migrated);
+    assert_eq!(ok(&store, old).id, None);
+    assert_eq!(read(&dir.file()), bytes);
+    assert_eq!(store.view().dashboards.len(), 1);
+}
+
+#[test]
+fn a_migration_into_a_store_with_a_main_names_it_main_2() {
+    let dir = TempDir::new("migrate-main-2");
+    let store = open(&dir);
+    create(&store, "main");
+    let id = made(&store, json!({ "op": "migrate", "widgets": [] }));
+    let view = store.view();
+    assert_eq!(
+        view.dashboards
+            .iter()
+            .find(|d| d.id == id)
+            .expect("made")
+            .name,
+        "Main 2"
+    );
+}
+
+// ---- the user's confirm ----------------------------------------------------------------------
+
+#[test]
+fn an_agent_can_only_ask_to_delete_and_only_the_apps_delete_does_it() {
+    let dir = TempDir::new("pending");
+    let store = open(&dir);
+    let main = create(&store, "Main");
+    let clock = add_builtin(&store, &main, "clock");
+    for op in [
+        json!({ "op": "delete_dashboard", "id": main }),
+        json!({ "op": "discard_widget", "id": clock }),
+        json!({ "op": "set_widget_state", "id": clock, "state": null }),
+        json!({ "op": "migrate", "widgets": [] }),
+        json!({ "op": "ack_notice" }),
+        json!({ "op": "resolve_pending", "id": "p_any", "confirm": true }),
+    ] {
+        assert_eq!(refused(&store, op, &agent()), AGENT_REFUSED);
+    }
+    let request = apply(
+        &store,
+        json!({ "op": "request_delete", "action": "delete_dashboard", "target": main }),
+        &agent(),
+    )
+    .expect("asked")
+    .id
+    .expect("id");
+    let view = store.view();
+    assert_eq!(view.dashboards.len(), 1, "asking deletes nothing");
+    assert_eq!(view.pending[0].requested_by, agent());
+    assert_eq!(view.pending[0].requested_at, "2025-12-08T09:30:00.123Z");
+    // The agent can't answer its own request; the person can.
+    let answer = json!({ "op": "resolve_pending", "id": request, "confirm": true });
+    assert_eq!(refused(&store, answer.clone(), &agent()), AGENT_REFUSED);
+    ok(&store, answer.clone());
+    let view = store.view();
+    assert!(view.dashboards.is_empty() && view.pending.is_empty());
+    assert_eq!(view.widgets.len(), 1, "a deleted dashboard's widgets stay");
+    assert_eq!(
+        refused(&store, answer, &user()),
+        "That request isn't there any more."
+    );
+}
+
+#[test]
+fn keep_drops_the_request_and_deletes_nothing() {
+    let dir = TempDir::new("keep");
+    let store = open(&dir);
+    let widget = made(
+        &store,
+        json!({ "op": "add_widget", "widget": { "kind": "builtin", "type": "clock" } }),
+    );
+    let request = apply(
+        &store,
+        json!({ "op": "request_delete", "action": "delete_widget", "target": widget }),
+        &agent(),
+    )
+    .expect("asked")
+    .id
+    .expect("id");
+    ok(
+        &store,
+        json!({ "op": "resolve_pending", "id": request, "confirm": false }),
+    );
+    let view = store.view();
+    assert_eq!(view.widgets.len(), 1);
+    assert!(view.pending.is_empty());
+    let again = apply(
+        &store,
+        json!({ "op": "request_delete", "action": "delete_widget", "target": widget }),
+        &agent(),
+    )
+    .expect("asked")
+    .id
+    .expect("id");
+    ok(
+        &store,
+        json!({ "op": "resolve_pending", "id": again, "confirm": true }),
+    );
+    assert!(
+        store.view().widgets.is_empty(),
+        "Delete discards the widget"
+    );
+}
+
+#[test]
+fn a_request_already_waiting_is_not_asked_twice_and_a_missing_target_cant_be_asked() {
+    let dir = TempDir::new("dedup");
+    let store = open(&dir);
+    let main = create(&store, "Main");
+    let ask = json!({ "op": "request_delete", "action": "delete_dashboard", "target": main });
+    let first = apply(&store, ask.clone(), &agent()).expect("asked").id;
+    let bytes = read(&dir.file());
+    let other = Actor::agent("tester.2").expect("label");
+    assert_eq!(apply(&store, ask, &other).expect("asked").id, first);
+    assert_eq!(read(&dir.file()), bytes);
+    assert_eq!(store.view().pending.len(), 1);
+    assert_eq!(
+        refused(
+            &store,
+            json!({ "op": "request_delete", "action": "delete_widget", "target": main }),
+            &agent()
+        ),
+        "That widget isn't there any more."
+    );
+    assert_eq!(
+        refused(
+            &store,
+            json!({ "op": "request_delete", "action": "delete_dashboard", "target": "d_gone" }),
+            &agent()
+        ),
+        "That dashboard isn't there any more."
+    );
+}
+
+#[test]
+fn deleting_a_target_in_the_app_drops_the_requests_for_it() {
+    let dir = TempDir::new("drop-requests");
+    let store = open(&dir);
+    let main = create(&store, "Main");
+    let clock = add_builtin(&store, &main, "clock");
+    for (action, target) in [("delete_dashboard", &main), ("delete_widget", &clock)] {
+        apply(
+            &store,
+            json!({ "op": "request_delete", "action": action, "target": target }),
+            &agent(),
+        )
+        .expect("asked");
+    }
+    ok(&store, json!({ "op": "discard_widget", "id": clock }));
+    assert_eq!(store.view().pending.len(), 1);
+    ok(&store, json!({ "op": "delete_dashboard", "id": main }));
+    assert!(store.view().pending.is_empty());
+}
+
+#[test]
+fn an_agent_may_build_and_arrange_dashboards() {
+    let dir = TempDir::new("agent-ops");
+    let store = open(&dir);
+    let a = agent();
+    let main = apply(
+        &store,
+        json!({ "op": "create_dashboard", "name": "Ops" }),
+        &a,
+    )
+    .expect("create")
+    .id
+    .expect("id");
+    let widget = apply(&store, json!({ "op": "add_widget", "widget": { "kind": "builtin", "type": "timer", "config": { "minutes": 3 } } }), &a)
+        .expect("add")
+        .id
+        .expect("id");
+    assert_eq!(
+        store.view().widgets[0].created_by,
+        a,
+        "unplaced: the app shows it as newly created"
+    );
+    for op in [
+        json!({ "op": "place_widget", "dashboard_id": main, "widget_id": widget }),
+        json!({ "op": "resize_widget", "dashboard_id": main, "widget_id": widget, "size": "m" }),
+        json!({ "op": "move_widget", "dashboard_id": main, "widget_id": widget, "to": 0 }),
+        json!({ "op": "update_widget", "id": widget, "config": { "minutes": 4 } }),
+        json!({ "op": "rename_dashboard", "id": main, "name": "Ops 2" }),
+        json!({ "op": "unplace_widget", "dashboard_id": main, "widget_id": widget }),
+    ] {
+        apply(&store, op, &a).expect("allowed");
+    }
+}
+
+// ---- ids, time, actors, the wire -------------------------------------------------------------
+
+#[test]
+fn ids_are_a_prefix_and_ten_base32_characters_all_different() {
+    let dir = TempDir::new("ids");
+    let store = open(&dir);
+    let mut ids = std::collections::HashSet::new();
+    for i in 0..40 {
+        let id = create(&store, &format!("D{i}"));
+        assert!(ids.insert(id.clone()));
+        let (prefix, rest) = id.split_at(2);
+        assert_eq!(prefix, "d_");
+        assert_eq!(rest.len(), 10);
+        assert!(
+            rest.bytes()
+                .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b)),
+            "{id}"
+        );
+    }
+    let main = store.view().dashboards[0].id.clone();
+    assert!(add_builtin(&store, &main, "clock").starts_with("w_"));
+    let request = apply(
+        &store,
+        json!({ "op": "request_delete", "action": "delete_dashboard", "target": main }),
+        &agent(),
+    )
+    .expect("p");
+    assert!(request.id.expect("id").starts_with("p_"));
+}
+
+#[test]
+fn timestamps_are_rfc_3339_in_utc_with_milliseconds_as_javascript_writes_them() {
+    for (ms, text) in [
+        (0, "1970-01-01T00:00:00.000Z"),
+        (1_765_186_200_123, "2025-12-08T09:30:00.123Z"),
+        (951_782_400_000, "2000-02-29T00:00:00.000Z"),
+        (1_709_210_096_789, "2024-02-29T12:34:56.789Z"),
+        (4_102_444_800_999, "2100-01-01T00:00:00.999Z"),
+    ] {
+        assert_eq!(timestamp(ms), text);
+    }
+}
+
+#[test]
+fn actors_are_user_or_an_agent_by_its_label() {
+    assert_eq!(Actor::parse("user"), Ok(Actor::User));
+    assert_eq!(
+        Actor::parse("agent:coder-1.a_b"),
+        Ok(Actor::Agent("coder-1.a_b".into()))
+    );
+    for bad in [
+        "agent:",
+        "agent:a b",
+        "agent:<x>",
+        "someone",
+        "",
+        &format!("agent:{}", "a".repeat(65)),
+    ] {
+        assert_eq!(Actor::parse(bad), Err(BAD_LABEL.to_owned()), "{bad}");
+    }
+    assert_eq!(
+        serde_json::to_value(agent()).expect("json"),
+        json!("agent:coder-1")
+    );
+    assert_eq!(
+        serde_json::from_value::<Actor>(json!("user")).expect("user"),
+        Actor::User
+    );
+    assert!(serde_json::from_value::<Actor>(json!("agent:a b")).is_err());
+}
+
+#[test]
+fn every_op_the_ui_sends_reads_as_an_op() {
+    for (text, name) in [
+        (
+            r#"{"op":"create_dashboard","name":"A"}"#,
+            "create_dashboard",
+        ),
+        (
+            r#"{"op":"rename_dashboard","id":"d","name":"A"}"#,
+            "rename_dashboard",
+        ),
+        (
+            r#"{"op":"clone_dashboard","id":"d","name":"A","duplicate_widgets":true}"#,
+            "clone_dashboard",
+        ),
+        (r#"{"op":"delete_dashboard","id":"d"}"#, "delete_dashboard"),
+        (
+            r#"{"op":"add_widget","widget":{"kind":"builtin","type":"clock"}}"#,
+            "add_widget",
+        ),
+        (
+            r#"{"op":"add_widget","widget":{"kind":"declarative","spec":{}},"dashboard_id":"d","size":"l"}"#,
+            "add_widget",
+        ),
+        (
+            r#"{"op":"update_widget","id":"w","config":{"minutes":3}}"#,
+            "update_widget",
+        ),
+        (
+            r#"{"op":"set_widget_state","id":"w","state":null}"#,
+            "set_widget_state",
+        ),
+        (r#"{"op":"discard_widget","id":"w"}"#, "discard_widget"),
+        (
+            r#"{"op":"place_widget","dashboard_id":"d","widget_id":"w"}"#,
+            "place_widget",
+        ),
+        (
+            r#"{"op":"unplace_widget","dashboard_id":"d","widget_id":"w"}"#,
+            "unplace_widget",
+        ),
+        (
+            r#"{"op":"move_widget","dashboard_id":"d","widget_id":"w","to":2}"#,
+            "move_widget",
+        ),
+        (
+            r#"{"op":"resize_widget","dashboard_id":"d","widget_id":"w","size":"s"}"#,
+            "resize_widget",
+        ),
+        (
+            r#"{"op":"request_delete","action":"delete_widget","target":"w"}"#,
+            "request_delete",
+        ),
+        (
+            r#"{"op":"resolve_pending","id":"p","confirm":false}"#,
+            "resolve_pending",
+        ),
+        (
+            r#"{"op":"migrate","widgets":[{"type":"clock"},{"type":"declarative","spec":{}}]}"#,
+            "migrate",
+        ),
+        (r#"{"op":"ack_notice"}"#, "ack_notice"),
+    ] {
+        let op: Op = serde_json::from_str(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+        assert_eq!(op.name(), name);
+    }
+    // A config of null is a config of null (refused by the schema), not a missing one.
+    let op: Op = serde_json::from_str(
+        r#"{"op":"add_widget","widget":{"kind":"builtin","type":"clock","config":null}}"#,
+    )
+    .expect("op");
+    assert!(matches!(
+        op,
+        Op::AddWidget {
+            widget: NewWidget::Builtin {
+                config: Some(Value::Null),
+                ..
+            },
+            ..
+        }
+    ));
+    assert!(
+        serde_json::from_str::<Op>(
+            r#"{"op":"resize_widget","dashboard_id":"d","widget_id":"w","size":"xl"}"#
+        )
+        .is_err()
+    );
+    assert!(serde_json::from_str::<Op>(r#"{"op":"drop_tables"}"#).is_err());
+}
+
+#[test]
+fn the_agent_ops_match_the_ts_list() {
+    let types = include_str!("../../../src/core/dashboards/types.ts");
+    let start = types
+        .find("export const AGENT_OPS")
+        .expect("AGENT_OPS in types.ts");
+    let list = &types[start..types[start..].find("];").expect("end") + start];
+    let ts: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
+    assert_eq!(ts, AGENT_OPS);
+}
+
+// ---- review fixes: labels, unreadable files, caps, state across an edit, two writers ---------
+
+#[test]
+fn an_agent_label_built_directly_is_checked_before_anything_runs() {
+    let dir = TempDir::new("bad-label");
+    let store = open(&dir);
+    create(&store, "Main");
+    let bytes = read(&dir.file());
+    for label in ["a b", "", "a/b", "agent:x", &"x".repeat(65)] {
+        let bad = Actor::Agent(label.to_owned());
+        assert_eq!(
+            refused(
+                &store,
+                json!({ "op": "create_dashboard", "name": "Ops" }),
+                &bad
+            ),
+            BAD_LABEL,
+            "{label:?}"
+        );
+    }
+    assert_eq!(read(&dir.file()), bytes, "the file stays byte for byte");
+    // And so the file always reads back.
+    drop(store);
+    let again = open(&dir);
+    assert_eq!(again.view().notice, None);
+    assert_eq!(again.view().dashboards.len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_cant_be_opened_is_left_as_it_is_and_nothing_is_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("unreadable");
+    {
+        let store = open(&dir);
+        create(&store, "Main");
+    }
+    let healthy = read(&dir.file());
+    std::fs::set_permissions(dir.file(), std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    if std::fs::read(dir.file()).is_ok() {
+        // Running as root: permissions don't stop a read, so there's nothing to test.
+        return;
+    }
+    let store = open(&dir);
+    std::fs::set_permissions(dir.file(), std::fs::Permissions::from_mode(0o644)).expect("chmod");
+    assert_eq!(store.view().notice.as_deref(), Some(UNREADABLE));
+    assert!(store.view().dashboards.is_empty());
+    assert_eq!(
+        refused(
+            &store,
+            json!({ "op": "migrate", "widgets": [{ "type": "clock" }] }),
+            &user()
+        ),
+        UNREADABLE
+    );
+    assert_eq!(read(&dir.file()), healthy, "the healthy file is untouched");
+    assert_eq!(dir.names(), [FILE_NAME], "and not set aside");
+}
+
+#[test]
+fn a_file_over_a_cap_can_still_shrink_but_not_grow() {
+    let dir = TempDir::new("over-cap");
+    let at = "2025-12-08T09:30:00.123Z";
+    let dashboards: Vec<Value> = (0..=MAX_DASHBOARDS)
+        .map(|i| json!({ "id": format!("d_{i:010}"), "name": format!("D{i}"), "created_at": at, "updated_at": at, "placements": [] }))
+        .collect();
+    let file = json!({ "version": 1, "migrated": true, "dashboards": dashboards, "widgets": [], "pending": [] });
+    std::fs::write(dir.file(), serde_json::to_vec(&file).expect("json")).expect("write");
+    let store = open(&dir);
+    assert_eq!(store.view().dashboards.len(), MAX_DASHBOARDS + 1);
+    refused(
+        &store,
+        json!({ "op": "create_dashboard", "name": "One more" }),
+        &user(),
+    );
+    ok(
+        &store,
+        json!({ "op": "rename_dashboard", "id": "d_0000000000", "name": "Renamed" }),
+    );
+    ok(
+        &store,
+        json!({ "op": "delete_dashboard", "id": "d_0000000001" }),
+    );
+    assert_eq!(store.view().dashboards.len(), MAX_DASHBOARDS);
+}
+
+#[test]
+fn a_config_edit_keeps_a_running_timer_an_alarms_switch_and_a_pomodoros_count() {
+    let dir = TempDir::new("carry-state");
+    let store = open(&dir);
+    let main = create(&store, "Main");
+    let state_of = |store: &Dashboards, id: &str| {
+        let view = store.view();
+        let widget = view.widgets.iter().find(|w| w.id == id).expect("widget");
+        match &widget.body {
+            Body::Builtin { state, .. } => state.clone(),
+            Body::Declarative { .. } => None,
+        }
+    };
+    // A running timer runs on to its end; a stopped one starts afresh.
+    let timer = add_builtin(&store, &main, "timer");
+    let running = json!({ "endsAt": 1_765_186_500_000u64, "remainingSec": 300 });
+    ok(
+        &store,
+        json!({ "op": "set_widget_state", "id": timer, "state": running }),
+    );
+    apply(
+        &store,
+        json!({ "op": "update_widget", "id": timer, "config": { "minutes": 9 } }),
+        &agent(),
+    )
+    .expect("agent edit");
+    assert_eq!(state_of(&store, &timer), Some(running));
+    ok(
+        &store,
+        json!({ "op": "set_widget_state", "id": timer, "state": { "endsAt": null, "remainingSec": 60 } }),
+    );
+    ok(
+        &store,
+        json!({ "op": "update_widget", "id": timer, "config": { "minutes": 12 } }),
+    );
+    assert_eq!(state_of(&store, &timer), None);
+    // An alarm the person turned off stays off.
+    let alarm = made(
+        &store,
+        json!({ "op": "add_widget", "dashboard_id": main, "widget": { "kind": "builtin", "type": "alarm", "config": { "time": "09:00" } } }),
+    );
+    let off = json!({ "on": false, "lastFiredAt": null });
+    ok(
+        &store,
+        json!({ "op": "set_widget_state", "id": alarm, "state": off }),
+    );
+    apply(
+        &store,
+        json!({ "op": "update_widget", "id": alarm, "config": { "time": "07:15" } }),
+        &agent(),
+    )
+    .expect("agent edit");
+    assert_eq!(state_of(&store, &alarm), Some(off));
+    // A stopped pomodoro keeps its count and starts its next focus at the new length.
+    let pomodoro = add_builtin(&store, &main, "pomodoro");
+    ok(
+        &store,
+        json!({ "op": "set_widget_state", "id": pomodoro, "state": { "phase": "break", "endsAt": null, "remainingSec": 100, "done": 3 } }),
+    );
+    ok(
+        &store,
+        json!({ "op": "update_widget", "id": pomodoro, "config": { "workMinutes": 40, "breakMinutes": 5 } }),
+    );
+    assert_eq!(
+        state_of(&store, &pomodoro),
+        Some(json!({ "phase": "focus", "endsAt": null, "remainingSec": 2400, "done": 3 }))
+    );
+    // A state written with 4.0 is kept as 4, as a config is (JS has one number type).
+    ok(
+        &store,
+        json!({ "op": "set_widget_state", "id": pomodoro, "state": { "phase": "break", "endsAt": null, "remainingSec": 100.0, "done": 4.0 } }),
+    );
+    assert_eq!(
+        state_of(&store, &pomodoro),
+        Some(json!({ "phase": "break", "endsAt": null, "remainingSec": 100, "done": 4 }))
+    );
+    // A count edited to 3.0 by hand in the file is the same count on a config edit, as in the TS
+    // store.
+    drop(store);
+    let text = String::from_utf8(read(&dir.file())).expect("utf-8");
+    assert_eq!(text.matches("\"done\": 4").count(), 1);
+    std::fs::write(dir.file(), text.replace("\"done\": 4", "\"done\": 3.0")).expect("edit");
+    let store = open(&dir);
+    ok(
+        &store,
+        json!({ "op": "update_widget", "id": pomodoro, "config": { "workMinutes": 30, "breakMinutes": 5 } }),
+    );
+    assert_eq!(
+        state_of(&store, &pomodoro),
+        Some(json!({ "phase": "focus", "endsAt": null, "remainingSec": 1800, "done": 3 }))
+    );
+}
+
+#[test]
+fn two_writers_at_once_lose_nothing_and_every_change_has_its_own_rev() {
+    let dir = TempDir::new("two-writers");
+    let revs = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let heard = revs.clone();
+    let store = Arc::new(Dashboards::open(
+        dir.0.clone(),
+        Box::new(|| NOW),
+        Some(Box::new(move |view: &View| {
+            heard.lock().expect("revs").push(view.rev);
+        })),
+    ));
+    let main = create(&store, "Main");
+    let writers: Vec<_> = [user(), agent()]
+        .into_iter()
+        .map(|actor| {
+            let (store, main) = (store.clone(), main.clone());
+            std::thread::spawn(move || {
+                for _ in 0..40 {
+                    apply(
+                        &store,
+                        json!({ "op": "add_widget", "dashboard_id": main, "widget": { "kind": "builtin", "type": "clock" } }),
+                        &actor,
+                    )
+                    .expect("added");
+                }
+            })
+        })
+        .collect();
+    for writer in writers {
+        writer.join().expect("writer");
+    }
+    assert_eq!(store.view().widgets.len(), 80);
+    assert_eq!(store.view().dashboards[0].placements.len(), 80);
+    let file: StoreFile = serde_json::from_slice(&read(&dir.file())).expect("the file parses");
+    assert_eq!(file.widgets.len(), 80);
+    let mut revs = revs.lock().expect("revs").clone();
+    assert_eq!(revs.len(), 81, "one announcement per change");
+    revs.sort_unstable();
+    revs.dedup();
+    assert_eq!(revs.len(), 81, "each with its own rev");
+}

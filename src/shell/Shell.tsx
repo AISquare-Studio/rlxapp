@@ -80,10 +80,11 @@ export function Shell({ children, fill = false }: { children: ReactNode; fill?: 
           </>
         )}
         <main className={`main${fill ? " main--fill" : ""}`} id="main" aria-label={screenTitle(screen)} data-pane="centre">
+          {fill ? null : <Notices inline />}
           {children}
         </main>
       </div>
-      <Notices />
+      {fill ? <Notices /> : null}
       <Toasts />
       {state.aboutOpen ? <AboutDialog /> : null}
     </div>
@@ -125,16 +126,26 @@ function TitleBar() {
   );
 }
 
-/** Mock system notifications, as a loud widget or a timer fires them. */
-function Notices() {
+/**
+ * Mock system notifications, as a loud widget or a timer fires them. On a page that scrolls they
+ * take room at its top (and stay in view as it scrolls), so one that stays until dismissed (an
+ * alarm) never covers the page's own buttons; over a terminal, which fills its pane, they float.
+ * Newest first: past half the page's height they scroll, and the latest is the one in view.
+ */
+function Notices({ inline = false }: { inline?: boolean }) {
   const { state, core, navigate } = useApp();
+  // Open goes to the dashboard that shows the widget (the first one, if none does any more).
+  const open = (widgetId?: string) => {
+    const shown = widgetId && state.dashboards ? state.dashboards.dashboards.find((d) => d.placements.some((p) => p.widget_id === widgetId)) : undefined;
+    navigate(shown ? { name: "home", dashboardId: shown.id } : { name: "home" });
+  };
   if (!state.notices.length) return null;
   return (
-    <div className="notices" aria-live="assertive">
-      {state.notices.map((n) => (
+    <div className={inline ? "notices notices--inline" : "notices"} aria-live="assertive">
+      {state.notices.toReversed().map((n) => (
         <div key={n.id} className="notice" role="alert" aria-label={`Notification: ${n.title}`}>
           <div className="notice__app">
-            <RlxMark className="notice__mark" /> rlx <span className="muted">· now · mock notification</span>
+            <RlxMark className="notice__mark" /> rlx <span className="muted">· now</span>
           </div>
           <strong className="notice__title">{n.title}</strong>
           <p className="notice__body">{n.body}</p>
@@ -144,7 +155,7 @@ function Notices() {
               className="button button--sm button--primary"
               onClick={() => {
                 void core.dismissNotice(n.id);
-                navigate({ name: "home" });
+                open(n.widgetId);
               }}
             >
               Open

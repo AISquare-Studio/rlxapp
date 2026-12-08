@@ -27,8 +27,13 @@ terminal-drive = []
 # app's widgets webview, kept in deprecated/src-tauri/src/widget_host/.
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# float_roundtrip: a number reads back as the double the webview (or an agent) wrote, so the
+# dashboards store keeps it as written and measures a spec's size as the app does
+# (src/dashboards/spec.rs json_len). Without it, serde's faster parse can be 1 ULP off.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 tauri-plugin-single-instance = "2"
+# Spec links (src/dashboards/spec.rs): parsed as the WHATWG URL standard does, as the UI's `new URL` does.
+url = "2"
 # The SSH password's holder (src/session.rs, Secret): zeroed on drop.
 zeroize = "1"
 # rlxd's own client library (src/terminal/rlxd/): the home's socket, short socket or named

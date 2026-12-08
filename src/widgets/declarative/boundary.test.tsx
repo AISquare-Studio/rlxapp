@@ -27,7 +27,7 @@ describe("a declarative widget's error boundary", () => {
       await openDashboard();
       const tile = await screen.findByRole("region", { name: "Open pull requests" });
       expect(await within(tile).findByText("This widget couldn't be drawn.")).toBeTruthy();
-      expect(screen.getByRole("heading", { level: 1, name: "Dashboard" })).toBeTruthy();
+      expect(screen.getByRole("heading", { level: 1, name: "Main" })).toBeTruthy();
       expect(within(screen.getByRole("region", { name: "Clock" })).getByTestId("clock-time")).toBeTruthy();
     } finally {
       errors.mockRestore();

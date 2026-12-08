@@ -10,6 +10,7 @@ import { ProjectView } from "./fleet/ProjectView.tsx";
 import { SpawnDialog } from "./fleet/SpawnDialog.tsx";
 import type { Platform } from "./platform/index.ts";
 import { Home } from "./screens/Home.tsx";
+import { NewlyCreated } from "./screens/NewlyCreated.tsx";
 import { Runs } from "./screens/Runs.tsx";
 import { Settings } from "./screens/Settings.tsx";
 import { Shell } from "./shell/Shell.tsx";
@@ -72,7 +73,7 @@ export function App(props: AppProps) {
   );
 }
 
-/** The window: the fleet (where it opens: projects, agents and their terminals), the Dashboard and Settings. */
+/** The window: the fleet (where it opens: projects, agents and their terminals), the dashboards and Settings. */
 function Root() {
   const { state, screen, demo } = useApp();
   const { spawnOpen, closeSpawn } = useFleet();
@@ -104,7 +105,8 @@ function Root() {
           </Suspense>
         ) : null}
         {screen.name === "runs" && demo ? <Runs /> : null}
-        {screen.name === "home" ? <Home /> : null}
+        {screen.name === "home" ? <Home key={screen.dashboardId ?? "first"} /> : null}
+        {screen.name === "newly" ? <NewlyCreated /> : null}
         {screen.name === "settings" ? <Settings osDark={osDark} /> : null}
       </Shell>
       {spawnOpen ? <SpawnDialog projectId={spawnOpen.projectId} onClose={closeSpawn} /> : null}

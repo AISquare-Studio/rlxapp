@@ -81,14 +81,14 @@ for (const theme of ["dark", "light"] as const) {
       await shot("66-spawn");
       await page.keyboard.press("Escape");
 
-      // The Dashboard, Settings and the preview's Runs.
+      // A dashboard, Settings and the preview's Runs.
       for (const [name, file] of [
-        ["Dashboard", "67-dashboard"],
+        ["Main", "67-dashboard"],
         ["Settings", "68-settings"],
         ["Runs (preview)", "69-runs"],
       ] as const) {
         await toTree(page, narrow);
-        await tree(page).getByRole("button", { name }).click();
+        await tree(page).getByRole("button", { name, exact: true }).click();
         await expect(page.getByRole("heading", { level: 1, name: name.replace(" (preview)", "") })).toBeVisible();
         await noOverflow(page, width, name);
         await shot(file);

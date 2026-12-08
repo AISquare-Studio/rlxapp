@@ -19,7 +19,10 @@ import type { ThemeFamily } from "../theme/themes.ts";
 export type ProjectTab = "manager" | "board" | "settings";
 
 export type Screen =
-  | { name: "home" }
+  /** A dashboard: this one, or the first. */
+  | { name: "home"; dashboardId?: string }
+  /** Widgets agents made that no dashboard shows yet, and the rest that none shows. */
+  | { name: "newly" }
   | { name: "settings"; section?: "appearance" | "developer" | "about" }
   /** The fleet: the first project, or how to start a fleet. */
   | { name: "fleet" }
@@ -35,10 +38,11 @@ export type ThemeMode = "dark" | "light" | "system";
 export type Accent = { kind: "theme" } | { kind: "preset"; id: string } | { kind: "custom"; hex: string };
 
 /**
- * The Dashboard's widget kinds: the time widgets, an agent-made widget rlx draws from a spec
- * ("declarative"), and "Ask an agent". The general-user kinds (the Slack and Gmail digests, the
- * generic connector widget, Custom HTML) are deprecated: stored ones stay in the host's data,
- * but aren't shown (src/core/settings.ts).
+ * The old single Dashboard's widget kinds: the time widgets, an agent-made widget rlx draws from
+ * a spec ("declarative"), and "Ask an agent". Dashboards now live in the dashboards store
+ * (src/core/dashboards/); these are what the one-time migration reads. The general-user kinds
+ * (the Slack and Gmail digests, the generic connector widget, Custom HTML) are deprecated: stored
+ * ones stay in the host's data, but aren't shown (src/core/settings.ts).
  */
 export const WIDGET_TYPES = ["clock", "timer", "pomodoro", "declarative", "ask"] as const;
 export type WidgetType = (typeof WIDGET_TYPES)[number];
@@ -61,7 +65,11 @@ export interface AppSettings {
   mode: ThemeMode;
   accent: Accent;
   density: Density;
-  /** The Dashboard's widgets, in order. */
+  /**
+   * The old single Dashboard's widgets, in order: moved into the "Main" dashboard once, on the
+   * first start with the dashboards store, and otherwise left exactly as they were (a downgrade
+   * finds them).
+   */
   widgets: WidgetInstance[];
 }
 
@@ -88,12 +96,14 @@ export const TERMINAL_FONT_MAX = 200;
 /** Both, as one view for the screens; the core routes each key to its store. */
 export type Settings = AppSettings & DeviceSettings;
 
-/** A mock system notification, as a loud widget or a timer fires it. Open goes to the Dashboard. */
+/** A notice in the window, as a loud widget, a timer or an alarm fires it. Open goes to the widget's dashboard. */
 export interface Notice {
   id: string;
   title: string;
   body: string;
   widgetId?: string;
+  /** Stays until dismissed, however many come after (an alarm). */
+  sticky?: boolean;
 }
 
 export interface Toast {
@@ -136,6 +146,8 @@ export function screenTitle(screen: Screen): string {
   switch (screen.name) {
     case "home":
       return "Dashboard";
+    case "newly":
+      return "Newly created";
     case "runs":
       return "Runs";
     case "settings":

@@ -32,13 +32,16 @@ vi.mock("@xterm/addon-webgl", async () => ({ WebglAddon: (await import("./test/f
 vi.mock("@xterm/addon-unicode11", async () => ({ Unicode11Addon: (await import("./test/fakeXterm.ts")).FakeAddon }));
 
 describe("App", () => {
-  it("opens on the fleet, with no setup first: the sidebar lists projects and agents, and its foot the Dashboard and Settings", async () => {
+  it("opens on the fleet, with no setup first: the sidebar lists projects and agents, and its foot the dashboards and Settings", async () => {
     await renderApp({ ...DEFAULT_SETTINGS });
     expect(await screen.findByRole("heading", { level: 1, name: "Fleet" })).toBeTruthy();
     const nav = screen.getByRole("navigation", { name: "Navigation" });
     const projects = within(nav).getByRole("list", { name: "Projects" });
     expect(await within(projects).findByRole("list", { name: "demo-app's agents" })).toBeTruthy();
-    expect(within(nav).getByRole("button", { name: "Dashboard" })).toBeTruthy();
+    const dashboards = await within(nav).findByRole("list", { name: "Dashboards" });
+    expect(await within(dashboards).findByRole("button", { name: "Main" })).toBeTruthy();
+    expect(within(dashboards).getByRole("button", { name: "New dashboard" })).toBeTruthy();
+    expect(within(dashboards).getByRole("button", { name: "Newly created" })).toBeTruthy();
     expect(within(nav).getByRole("button", { name: "Settings" })).toBeTruthy();
     // The preview's runs are the preview's only.
     expect(within(nav).getByRole("button", { name: "Runs (preview)" })).toBeTruthy();
@@ -48,7 +51,7 @@ describe("App", () => {
     expect(screen.queryByTestId("pending-link")).toBeNull();
   });
 
-  it("shows every screen: the fleet, a project's Manager, Board and Settings, an agent, the Dashboard and Settings", async () => {
+  it("shows every screen: the fleet, a project's Manager, Board and Settings, an agent, a dashboard, Newly created and Settings", async () => {
     await renderApp();
     const nav = await screen.findByRole("navigation", { name: "Navigation" });
     fireEvent.click(await within(nav).findByRole("button", { name: /^demo-app:/ }));
@@ -59,8 +62,10 @@ describe("App", () => {
     }
     fireEvent.click(within(nav).getByRole("button", { name: /^coder-login:/ }));
     expect(await screen.findByRole("heading", { level: 1, name: "coder-login" })).toBeTruthy();
-    fireEvent.click(within(nav).getByRole("button", { name: "Dashboard" }));
-    expect(await screen.findByRole("heading", { level: 1, name: "Dashboard" })).toBeTruthy();
+    fireEvent.click(await within(nav).findByRole("button", { name: "Main" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Main" })).toBeTruthy();
+    fireEvent.click(within(nav).getByRole("button", { name: "Newly created" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Newly created" })).toBeTruthy();
     fireEvent.click(within(nav).getByRole("button", { name: "Settings" }));
     expect(await screen.findByRole("heading", { level: 1, name: "Settings" })).toBeTruthy();
     expect(screen.queryByRole("switch", { name: /Developer mode/ })).toBeNull();
@@ -140,8 +145,10 @@ describe("2-way split (owner amendment 4)", () => {
     render(<App platform={browserPlatform} {...fakeServices({ stepMs: 50 })} />);
     const nav = await screen.findByRole("navigation", { name: "Navigation" });
     await within(nav).findByRole("button", { name: /^demo-app:/ });
+    await within(nav).findByRole("button", { name: "Main" });
     const visit: [string, () => void][] = [
-      ["Dashboard", () => fireEvent.click(within(nav).getByRole("button", { name: "Dashboard" }))],
+      ["Main", () => fireEvent.click(within(nav).getByRole("button", { name: "Main" }))],
+      ["Newly created", () => fireEvent.click(within(nav).getByRole("button", { name: "Newly created" }))],
       ["Settings", () => fireEvent.click(within(nav).getByRole("button", { name: "Settings" }))],
       ["Runs", () => fireEvent.click(within(nav).getByRole("button", { name: "Runs (preview)" }))],
       ["demo-app", () => fireEvent.click(within(nav).getByRole("button", { name: /^demo-app:/ }))],

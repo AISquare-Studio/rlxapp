@@ -98,9 +98,15 @@ export class SettingsStore {
     for (const listener of this.listeners) listener(next);
   }
 
-  /** Writes the kept host keys into the host's blob, leaving every other key as it was. */
+  /**
+   * Writes the kept host keys into the host's blob, leaving every other key as it was. The old
+   * Dashboard's widgets are written once, when the blob has none (a first launch), and from then
+   * on left exactly as stored: the dashboards store has them now (src/core/dashboards/), and a
+   * downgrade finds the old entry as it was.
+   */
   private save(): void {
     const stored = this.host.load() ?? { settings: {} };
-    this.host.save({ ...stored, settings: { ...stored.settings, ...pickHost(this.settings), widgets: [...this.settings.widgets, ...hiddenWidgets(stored.settings.widgets)] as WidgetInstance[] } });
+    const widgets = Array.isArray(stored.settings.widgets) ? stored.settings.widgets : [...this.settings.widgets, ...hiddenWidgets(stored.settings.widgets)];
+    this.host.save({ ...stored, settings: { ...stored.settings, ...pickHost(this.settings), widgets: widgets as WidgetInstance[] } });
   }
 }

@@ -22,6 +22,8 @@ fn main() {
         "fleet_board",
         "fleet_host",
         "fleet_set_host",
+        "dashboards_read",
+        "dashboards_apply",
     ];
     // The directory outlives a build, so drop files left by a build with another list (the
     // widget host's commands before the developer pivot; a test build's e2e_canary).
