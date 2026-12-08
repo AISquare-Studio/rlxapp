@@ -264,7 +264,7 @@ const FORMS = {
   command: (a) => a.length === 2 && a[0] === "-v" && NAME.test(a[1]),
   xargs: (a) => a.length === 0,
   npm: (a) => a.slice(0, 3).join(" ") === "run tauri build",
-  node: (a) => a[0] === "-e" && /^'[^']*'$/.test(a[1] ?? "") && !/child_process|\b(spawn|spawnSync|exec|execSync|execFile|execFileSync|fork)\s*\(|process\.(binding|dlopen)|\bimport\s*\(|\beval\s*\(|require\s*\((?!"fs"\))/.test(a[1]),
+  node: (a) => a[0] === "-e" && /^'[^']*'$/.test(a[1] ?? "") && !/child_process|\b(spawn|spawnSync|exec|execSync|execFile|execFileSync|fork)\s*\(|process\.(binding|dlopen|kill)\s*\(|\bFunction\s*\(|\bimport\s*\(|\beval\s*\(|require\s*\((?!"fs"\))/.test(a[1]),
   awk: (a) => !a.some((w) => /\bsystem\s*\(|\bgetline\b|(^|[^|])\|(?!\|)/.test(w)),
   open_check_app: (a) => {
     for (let k = 1; k < a.length; k++) {
@@ -393,6 +393,8 @@ describe("every scripts/mac-*.sh launches, finds, drives and signals the app onl
     ["an open as the trap's action", "mac-fleet-idle.sh", "trap cleanup EXIT", 'trap "open -a rlx" EXIT'],
     ["an open after the cleanup in the trap", "mac-terminal-check.sh", "trap cleanup EXIT", "trap 'cleanup; open -a rlx' EXIT"],
     ["a function the script doesn't define as the trap's action", "mac-window-shot.sh", "trap cleanup EXIT", "trap end_all EXIT"],
+    ["process.kill in node", "mac-native-check.sh", ...add(FRONT, "  node -e 'process.kill(Number(process.argv[1]))' \"$APP_PID\"")],
+    ["code built at run time in node", "mac-native-check.sh", ...add(FRONT, "  node -e 'new Function(process.argv[1])()' 'x'")],
     // Input to whichever app is frontmost.
     ["Cmd-Q to the frontmost app", "mac-native-check.sh", ...add(FRONT, "  system_events 10 'keystroke \"q\" using command down' || true")],
     ["a key code to the frontmost app", "mac-native-check.sh", ...add(FRONT, "  system_events 10 \"tell ($SE_PROCESS) to key code 12 using command down\" || true")],

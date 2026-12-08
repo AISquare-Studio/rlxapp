@@ -263,10 +263,11 @@ info "launched $APP_BUNDLE ($CHECK_ID), pid $APP_PID"
 SE_PROCESS="first process whose unix id is $APP_PID"
 
 windows() { osascript -l JavaScript "$JXA" windows "$APP_PID"; }
-# The id of the largest on-screen window at a layer test, e.g. '== 0'.
+# The id of the largest on-screen window at a layer test: '== N' or '> N'.
 window_id() {
   windows | node -e '
-    const test = new Function("layer", `return layer ${process.argv[1]}`);
+    const [, op, n] = process.argv[1].match(/^(==|>) (\d+)$/);
+    const test = (layer) => (op === "==" ? layer === Number(n) : layer > Number(n));
     const ws = JSON.parse(require("fs").readFileSync(0, "utf8")).filter((w) => w.onScreen && test(w.layer));
     ws.sort((a, b) => b.width * b.height - a.width * a.height);
     console.log(ws.length ? ws[0].id : "");' "$1"
