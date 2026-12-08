@@ -234,8 +234,10 @@ const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const ENV_VALUE = /^"?[A-Za-z_][A-Za-z0-9_]*=/;
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=/;
 // A System Events text names a process only as ($SE_PROCESS), whose pid the lib checks runs a
-// check build; no other process or app, and no script or shell.
+// check build; no other process or app, and no script or shell. Nor does it send input to
+// whichever app is frontmost, but for the Escape that closes the check app's menu.
 const NAMES_ANOTHER = /(^|[^a-z])(process|processes|app|apps|application|applications|script|shell)([^a-z]|$)/i;
+const FRONTMOST_INPUT = /(^|[^a-z])(keystroke|key code|key down|key up|click at)([^a-z]|$)/i;
 const unquote = (word) => word.replace(/^(['"])([\s\S]*)\1$/, "$2");
 
 /** Whether a[from..end) are env arguments only: -u NAME, NAME=value. */
@@ -253,7 +255,10 @@ const FORMS = {
   ps: (a) => a.length >= 2 && a.length % 2 === 0 && a.every((w, k) => k % 2 === 1 || w === "-o" || w === "-p") && a.includes("-p"),
   launchctl: (a) => a.join(" ") === 'print "pid/$app_pid"',
   osascript: (a) => a.slice(0, 3).join(" ") === '-l JavaScript "$JXA"',
-  trap: (a) => a.length >= 2 && a.slice(1).every((signal) => ["EXIT", "INT", "TERM", "HUP"].includes(signal)),
+  // The action is code the shell runs: only a function the script defines (read like any
+  // other), or none.
+  trap: (a, state) =>
+    a.length >= 2 && (["-", "''", '""'].includes(a[0]) || state.defined.has(a[0])) && a.slice(1).every((signal) => ["EXIT", "INT", "TERM", "HUP"].includes(signal)),
   source: (a) => a.length === 1 && LIBS.includes(a[0]),
   ".": (a) => a.length === 1 && LIBS.includes(a[0]),
   command: (a) => a.length === 2 && a[0] === "-v" && NAME.test(a[1]),
@@ -269,9 +274,21 @@ const FORMS = {
     return a.length >= 1;
   },
   start_check_app: (a) => a.length >= 2 && envWords(a, 2),
-  run_test_tool: (a) => ["tmux", "rlxd"].includes(a[0]) && a.indexOf("--") >= 2 && envWords(a, 2, a.indexOf("--")),
-  system_events: (a) =>
-    a.length === 2 && /^\d+$/.test(a[0]) && (unquote(a[1]) === "count processes" || !NAMES_ANOTHER.test(unquote(a[1]).replaceAll("($SE_PROCESS)", ""))),
+  // A private server or home only: tmux -L "$SERVER", or -L under the run's own TMUX_TMPDIR;
+  // rlxd with AISQUARE_HOME unset and its own RLX_HOME.
+  run_test_tool: (a) => {
+    const end = a.indexOf("--");
+    if (!["tmux", "rlxd"].includes(a[0]) || end < 2 || !envWords(a, 2, end)) return false;
+    const envs = a.slice(2, end);
+    if (a[0] === "tmux") return a[end + 1] === "-L" && (a[end + 2] === '"$SERVER"' || envs.some((w) => /^"?TMUX_TMPDIR=/.test(w)));
+    return envs.join(" ").includes("-u AISQUARE_HOME") && envs.some((w) => /^"?RLX_HOME=/.test(w));
+  },
+  system_events: (a) => {
+    const text = a.length === 2 && /^\d+$/.test(a[0]) ? unquote(a[1]) : null;
+    if (text === null) return false;
+    if (text !== "count processes" && NAMES_ANOTHER.test(text.replaceAll("($SE_PROCESS)", ""))) return false;
+    return text === "key code 53" || !FRONTMOST_INPUT.test(text);
+  },
 };
 
 /** Each command of a script's source outside what it may run, as `line: command`. */
@@ -290,7 +307,7 @@ function outsideTheLib(source) {
     if (args.length === 0 && ASSIGNMENT.test(word)) continue;
     const form = Object.hasOwn(FORMS, word) ? FORMS[word] : null;
     const known = form || BUILTINS.has(word) || TOOLS.has(word) || LIB_FUNCTIONS.has(word) || state.defined.has(word) || /^(\[\[|\(\()/.test(word);
-    if (!known || (form && !form(args))) out.push(`${n}: ${[word, ...args].join(" ").replace(/\s+/g, " ").slice(0, 160)}`);
+    if (!known || (form && !form(args, state))) out.push(`${n}: ${[word, ...args].join(" ").replace(/\s+/g, " ").slice(0, 160)}`);
   }
   return out;
 }
@@ -369,6 +386,21 @@ describe("every scripts/mac-*.sh launches, finds, drives and signals the app onl
     ["trap : usr1", "mac-native-check.sh", "\nfailures=0\n", "\ntrap : usr1\nfailures=0\n"],
     ["trap '' 30", "mac-native-check.sh", "\nfailures=0\n", "\ntrap '' 30\nfailures=0\n"],
     ["a lib function redefined", "mac-window-shot.sh", "\ncleanup() {", "\nstop_check_app() { :; }\ncleanup() {"],
+    // A trap's action is code too.
+    ...macScripts.map((script) => [`pkill in the trap's action`, script, "trap cleanup EXIT", "trap 'cleanup; pkill -x rlxapp || true' EXIT"]),
+    ["a pkill as the trap's action", "mac-native-check.sh", "trap cleanup EXIT", "trap 'pkill -x rlxapp' EXIT"],
+    ["a kill as the trap's action", "mac-dashboard-idle.sh", "trap cleanup EXIT", "trap 'kill \"$app_pid\"' EXIT"],
+    ["an open as the trap's action", "mac-fleet-idle.sh", "trap cleanup EXIT", 'trap "open -a rlx" EXIT'],
+    ["an open after the cleanup in the trap", "mac-terminal-check.sh", "trap cleanup EXIT", "trap 'cleanup; open -a rlx' EXIT"],
+    ["a function the script doesn't define as the trap's action", "mac-window-shot.sh", "trap cleanup EXIT", "trap end_all EXIT"],
+    // Input to whichever app is frontmost.
+    ["Cmd-Q to the frontmost app", "mac-native-check.sh", ...add(FRONT, "  system_events 10 'keystroke \"q\" using command down' || true")],
+    ["a key code to the frontmost app", "mac-native-check.sh", ...add(FRONT, "  system_events 10 \"tell ($SE_PROCESS) to key code 12 using command down\" || true")],
+    ["a click at a point", "mac-native-check.sh", ...add(FRONT, "  system_events 10 'click at {10, 10}' || true")],
+    // The owner's tmux server or rlx home.
+    ["tmux without -L", "mac-dashboard-idle.sh", '-- -L "$SERVER" -f /dev/null "$@"; }', '-- -f /dev/null "$@"; }'],
+    ["tmux on asq without its own TMUX_TMPDIR", "mac-terminal-check.sh", ' TMUX_TMPDIR="$tmux_dir" -- -L asq', " -- -L asq"],
+    ["rlxd on the owner's home", "mac-terminal-check.sh", 'run_test_tool rlxd "$rlxd_bin" -u AISQUARE_HOME RLX_HOME="$rlxd_home"', 'run_test_tool rlxd "$rlxd_bin" RLX_HOME="$rlxd_home"'],
   ];
 
   for (const [what, script, from, to] of mutants) {
@@ -549,11 +581,13 @@ describe.skipIf(process.platform !== "darwin")("check-identity.sh launches, find
     expect(alive(decoy.pid)).toBe(true);
   });
 
-  it("runs only a check's own tmux or rlxd, never an app's binary under their name, and a command for env is refused", () => {
+  it("runs only a check's own tmux or rlxd, on a private server or home, never an app's binary under their name, and a command for env is refused", () => {
     const tools = join(work, "tools");
     mkdirSync(tools);
     const tmux = join(tools, "tmux");
     writeExecutable(tmux, '#!/bin/sh\necho "tmux $* [$A] [${TMUX-unset}]"\n');
+    const rlxd = join(tools, "rlxd");
+    writeExecutable(rlxd, '#!/bin/sh\necho "rlxd $* [$RLX_HOME] [${AISQUARE_HOME-unset}]"\n');
     // rlx's executable, by the name tmux, in its bundle.
     const inApp = fakeBinary(join(stock.app, "Contents", "MacOS"), "tmux", `${STOCK_ID}\necho "$$" >> "${marks}/stock"`);
     const calls = [
@@ -565,11 +599,27 @@ describe.skipIf(process.platform !== "darwin")("check-identity.sh launches, find
       ["run_test_tool", "tmux", "tmux", "--", "ls"],
       ["run_test_tool", "tmux", tmux, "ls"],
       ["run_test_tool", "tmux", tmux, "-u", "TMUX", stock.exe, "--", "ls"],
+      // Not a private server, or home: the owner's.
+      ["run_test_tool", "tmux", tmux, "--", "-L", "asq", "kill-server"],
+      ["run_test_tool", "tmux", tmux, "--", "kill-server"],
+      ["run_test_tool", "tmux", tmux, "TMUX_TMPDIR=/tmp/x", "--", "-L", "asq", "ls"],
+      ["run_test_tool", "tmux", tmux, "TMUX_TMPDIR=/tmp/rlxapp-tmux.a/../b", "--", "-L", "asq", "ls"],
+      ["run_test_tool", "rlxd", rlxd, "RLX_HOME=/tmp/rlxapp-rlxd.Ab12Cd", "--", "status"],
+      ["run_test_tool", "rlxd", rlxd, "-u", "AISQUARE_HOME", `RLX_HOME=${work}/.rlx`, "--", "status"],
+      ["run_test_tool", "rlxd", rlxd, "-u", "AISQUARE_HOME", "--", "status"],
     ];
     expect(outcomes(calls)).toEqual(refusedAll(calls));
     expect(readdirSync(marks)).toEqual([]);
-    const result = run('TMUX=x run_test_tool tmux "$1" -u TMUX A=7 -- -L rlxapp-test-x ls', [tmux]);
-    expect({ status: result.status, out: result.stdout }).toEqual({ status: 0, out: "tmux -L rlxapp-test-x ls [7] [unset]\n" });
+    const result = run(
+      `TMUX=x run_test_tool tmux "$1" -u TMUX A=7 -- -L rlxapp-test-x ls
+      run_test_tool tmux "$1" -u TMUX TMUX_TMPDIR=/tmp/rlxapp-tmux.Ab12Cd A=8 -- -L asq ls
+      AISQUARE_HOME=y run_test_tool rlxd "$2" -u AISQUARE_HOME RLX_HOME=/tmp/rlxapp-rlxd.Ab12Cd -- status`,
+      [tmux, rlxd],
+    );
+    expect({ status: result.status, out: result.stdout }).toEqual({
+      status: 0,
+      out: "tmux -L rlxapp-test-x ls [7] [unset]\ntmux -L asq ls [8] [unset]\nrlxd status [/tmp/rlxapp-rlxd.Ab12Cd] [unset]\n",
+    });
   });
 
   it("ends only a check's private tmux server, by the -L name on its command line", async () => {
@@ -606,6 +656,12 @@ describe.skipIf(process.platform !== "darwin")("check-identity.sh launches, find
       "get name of every application process",
       `tell (first process whose unix id is ${decoy.pid}) to get name of window 1`,
       `tell (first process whose unix id is ${check.pid} or name is "rlx") to get name of window 1`,
+      // Input to whichever app is frontmost.
+      'keystroke "q" using command down',
+      `tell (first process whose unix id is ${check.pid}) to keystroke "q" using command down`,
+      "key code 12 using command down",
+      "key down command",
+      "click at {10, 10}",
     ];
     const calls = texts.map((text) => ["system_events", "5", text]);
     expect(outcomes(calls)).toEqual(refusedAll(calls));

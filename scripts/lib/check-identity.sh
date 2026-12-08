@@ -195,6 +195,8 @@ check_app_do() {
 # "(first process whose unix id is <pid>)", and that pid must run a check build (one that has
 # exited: nothing is told, status 1). Any other mention of a process or an application, and any
 # script or shell it would run, is refused. "count processes" alone is the permission probe's.
+# So is input that goes to whichever app is frontmost (keystroke, key down/up, click at, a key
+# code), but for "key code 53" alone: the Escape that closes the check app's open menu.
 system_events() {
   local seconds=$1 text=$2 rest exe
   local by_pid='\(first process whose unix id is ([0-9]+)\)'
@@ -208,6 +210,9 @@ system_events() {
   if [[ "$rest" != "count processes" ]] && printf '%s' "$rest" | LC_ALL=C grep -qiE '(^|[^a-z])(process|processes|app|apps|application|applications|script|shell)([^a-z]|$)'; then
     refuse system_events "'$text' names an app or a process other than a check build's by pid, or runs a script"
   fi
+  if [[ "$text" != "key code 53" ]] && printf '%s' "$text" | LC_ALL=C grep -qiE '(^|[^a-z])(keystroke|key code|key down|key up|click at)([^a-z]|$)'; then
+    refuse system_events "'$text' sends input to whichever app is frontmost"
+  fi
   with_timeout "$seconds" osascript -e "tell application \"System Events\" to $text" 2>/dev/null
 }
 
@@ -215,7 +220,10 @@ system_events() {
 
 # run_test_tool <tmux | rlxd> <binary> [-u NAME | NAME=value]… -- [arguments…]: runs the private
 # tmux server's tmux, or the private rlxd, under `env` with those arguments. The binary must be
-# named tmux or rlxd and lie outside any app bundle, so no app runs through it.
+# named tmux or rlxd and lie outside any app bundle, so no app runs through it. And it must reach
+# only a private one: tmux's arguments start with -L rlxapp-test-*, or -L <name> under a
+# TMUX_TMPDIR=/tmp/rlxapp-tmux.* (never the owner's server); rlxd runs with AISQUARE_HOME unset
+# and RLX_HOME=/tmp/rlxapp-rlxd.* (never the owner's rlx home).
 run_test_tool() {
   local kind=$1 bin=$2
   case "$kind" in tmux | rlxd) ;; *) refuse run_test_tool "'$kind' isn't a test tool (tmux, rlxd)" ;; esac
@@ -227,6 +235,22 @@ run_test_tool() {
   shift "$ENV_TAKEN"
   if [[ "${1-}" != -- ]]; then refuse run_test_tool "'${1-}' isn't an env argument (-u NAME, NAME=value) or --"; fi
   shift
+  local arg tmpdir="" home="" unset_home=0
+  for arg in ${ENV_ARGS[@]+"${ENV_ARGS[@]}"}; do
+    case "$arg" in
+      TMUX_TMPDIR=*) tmpdir=${arg#*=} ;;
+      RLX_HOME=*) home=${arg#*=} ;;
+      # env_args takes a bare NAME only after -u.
+      AISQUARE_HOME) unset_home=1 ;;
+    esac
+  done
+  local tmux_dir='^/tmp/rlxapp-tmux\.[A-Za-z0-9]+$' rlxd_home='^/tmp/rlxapp-rlxd\.[A-Za-z0-9]+$'
+  if [[ "$kind" == tmux ]] && ! [[ "${1-}" == -L && ("${2-}" == rlxapp-test-* || "$tmpdir" =~ $tmux_dir) ]]; then
+    refuse run_test_tool "tmux reaches only a private server: -L rlxapp-test-*, or -L <name> under TMUX_TMPDIR=/tmp/rlxapp-tmux.*"
+  fi
+  if [[ "$kind" == rlxd ]] && ! [[ $unset_home == 1 && "$home" =~ $rlxd_home ]]; then
+    refuse run_test_tool "rlxd runs only on a private home: -u AISQUARE_HOME and RLX_HOME=/tmp/rlxapp-rlxd.*"
+  fi
   env ${ENV_ARGS[@]+"${ENV_ARGS[@]}"} "$bin" "$@"
 }
 
