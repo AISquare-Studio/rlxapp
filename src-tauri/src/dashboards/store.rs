@@ -611,8 +611,10 @@ type OnChange = Box<dyn Fn(&View) + Send + Sync>;
 struct Inner {
     /// The file as last read or written, made consistent ([`tidy`]).
     file: StoreFile,
-    /// Notices acknowledged this launch: an ack changes the view but writes nothing.
-    acks: u64,
+    /// Changes to the notice this launch (said, cleared or OK'd). Each changes the view but
+    /// writes nothing, so each raises the view's rev ([`view_of`]): a listener that takes only a
+    /// newer view (the page does) sees it at once.
+    notice_changes: u64,
     problems: BTreeMap<String, String>,
     notice: Option<String>,
     /// Set when the file couldn't be opened, or couldn't be set aside: nothing is written then,
@@ -624,11 +626,13 @@ struct Inner {
     /// The file went away after this process saw it ([`VANISHED`]): what it had is kept, not
     /// taken as empty, until a file is read or written again.
     kept: bool,
-    /// The tool server last found the file unreadable ([`CHANGED_UNREADABLE`]). If it then goes
-    /// away, that is the app setting it aside and starting fresh: what the tool server had from
-    /// before is stale. Never set in the app, which sets a file aside only when it opens: there a
-    /// file that goes is always moved or deleted outside rlx.
-    found_unreadable: bool,
+    /// When the tool server last found the file unreadable ([`CHANGED_UNREADABLE`]), in ms since
+    /// the epoch. If it then goes away and the app's set-aside is beside it, named at or after
+    /// then ([`set_aside_since`]), the app set it aside and started fresh: what the tool server
+    /// had from before is stale. Without one, it was moved or deleted outside rlx. Never set in
+    /// the app, which sets a file aside only when it opens: there a file that goes is always
+    /// moved or deleted outside rlx.
+    found_unreadable: Option<u64>,
 }
 
 /// What opening the store does with a file this rlx can't read.
@@ -701,13 +705,17 @@ struct FileLock(#[allow(dead_code)] std::fs::File);
 /// Takes the lock beside `path`: exclusive for a write, shared for a read. Waits up to `wait`
 /// for other processes' writes to finish (each holds it for one write: milliseconds).
 fn lock_beside(path: &Path, exclusive: bool, wait: Duration) -> Result<FileLock, String> {
+    let failed = |e: std::io::Error| {
+        let what = if exclusive { "save" } else { "read" };
+        format!("rlx couldn't {what} your dashboards: {e}")
+    };
     let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(path.with_file_name(LOCK_NAME))
-        .map_err(|e| format!("rlx couldn't save your dashboards: {e}"))?;
+        .map_err(failed)?;
     let start = Instant::now();
     let mut pause = Duration::from_millis(1);
     loop {
@@ -723,9 +731,7 @@ fn lock_beside(path: &Path, exclusive: bool, wait: Duration) -> Result<FileLock,
                 pause = (pause * 2).min(Duration::from_millis(4));
             }
             Err(std::fs::TryLockError::WouldBlock) => return Err(BUSY.into()),
-            Err(std::fs::TryLockError::Error(e)) => {
-                return Err(format!("rlx couldn't save your dashboards: {e}"));
-            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(failed(e)),
         }
     }
 }
@@ -738,6 +744,36 @@ fn read_file(path: &Path) -> Result<Option<StoreFile>, &'static str> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(_) => Err(UNREADABLE),
     }
+}
+
+/// Whether the app set the file at `path` aside at or after `since` (ms since the epoch): a
+/// `dashboards.json.bad-<ms>` beside it ([`load`] names it when the app opens) with `<ms>` at or
+/// after then.
+fn set_aside_since(path: &Path, since: u64) -> bool {
+    let Some(Ok(entries)) = path.parent().map(std::fs::read_dir) else {
+        return false;
+    };
+    let prefix = format!("{FILE_NAME}.bad-");
+    entries.flatten().any(|entry| {
+        entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.strip_prefix(&prefix))
+            .and_then(|rest| rest.split('-').next())
+            .and_then(|ms| ms.parse::<u64>().ok())
+            .is_some_and(|ms| ms >= since)
+    })
+}
+
+/// Sets the notice. A change raises the view's rev ([`Inner::notice_changes`]); true when it
+/// changed.
+fn set_notice(inner: &mut Inner, notice: Option<String>) -> bool {
+    if inner.notice == notice {
+        return false;
+    }
+    inner.notice = notice;
+    inner.notice_changes += 1;
+    true
 }
 
 /// How deep `value` nests: 0 for a number, string, bool or null; one more for each array or
@@ -799,11 +835,11 @@ impl Dashboards {
             (true, true) => OnUnreadable::Say,
             (true, false) => OnUnreadable::SetAside,
         };
-        // Without the lock, another process can rename its write over the file between the read
-        // and a stat: the stat comes first then, so that write reads as a change at the next sync
+        // While another process holds the lock, it can rename its write over the file between
+        // the read and a stat: the stat comes first then, so that write reads as a change at the next sync
         // rather than as what this process already has. (With the lock it comes after: the app
         // may have set the file aside.)
-        let seen_first = lock.is_err().then(|| signature(&path));
+        let seen_first = busy.then(|| signature(&path));
         let (mut file, notice, read_only) = load(&path, now(), on_unreadable);
         #[cfg(test)]
         if let Some(write) = AFTER_OPEN_READ.take() {
@@ -821,13 +857,13 @@ impl Dashboards {
             on_change,
             inner: Mutex::new(Inner {
                 file,
-                acks: 0,
+                notice_changes: 0,
                 problems,
                 notice,
                 read_only,
                 seen,
                 kept: false,
-                found_unreadable: false,
+                found_unreadable: None,
             }),
         }
     }
@@ -898,34 +934,36 @@ impl Dashboards {
         inner.seen = signature(&self.path);
         let read = read_file(&self.path);
         if !self.set_aside && matches!(read, Err(CHANGED_UNREADABLE)) {
-            inner.found_unreadable = true;
+            inner.found_unreadable = Some((self.now)());
         }
         let read = read?;
         // It reads again, or it's gone: either way the notice that it couldn't be read goes.
-        let unsaid = inner.notice.as_deref() == Some(CHANGED_UNREADABLE) && {
-            inner.notice = None;
-            true
-        };
+        let unsaid = inner.notice.as_deref() == Some(CHANGED_UNREADABLE) && set_notice(inner, None);
         let Some(mut file) = read else {
-            // Gone since this process saw it: never taken as an empty store. What it had stays
-            // (said once), and the next write saves it again. Gone after the tool server found it
-            // unreadable, it is the app's set-aside: the fresh store is taken in, never the stale
-            // copy.
-            let set_aside = std::mem::take(&mut inner.found_unreadable);
+            // Gone since this process saw it: never taken as an empty store. What it had stays,
+            // the app says so once, and the next write saves it again. Gone after the tool server
+            // found it unreadable, with the app's set-aside beside it, the app started fresh: the
+            // fresh store is taken in, never the stale copy.
+            let set_aside = inner
+                .found_unreadable
+                .take()
+                .is_some_and(|since| set_aside_since(&self.path, since));
             if had_file && !set_aside && inner.file != StoreFile::default() {
                 if inner.kept {
                     return Ok(unsaid);
                 }
                 inner.kept = true;
-                inner.notice = Some(VANISHED.into());
-                return Ok(true);
+                let said = self.set_aside && set_notice(inner, Some(VANISHED.into()));
+                return Ok(said || unsaid);
             }
             return Ok(self.take_in(inner, StoreFile::default())? || unsaid);
         };
         inner.kept = false;
-        inner.found_unreadable = false;
+        inner.found_unreadable = None;
+        // It's back: the notice that it went no longer holds.
+        let back = inner.notice.as_deref() == Some(VANISHED) && set_notice(inner, None);
         tidy(&mut file);
-        Ok(self.take_in(inner, file)? || unsaid)
+        Ok(self.take_in(inner, file)? || unsaid || back)
     }
 
     fn take_in(&self, inner: &mut Inner, mut file: StoreFile) -> Result<bool, &'static str> {
@@ -952,13 +990,12 @@ impl Dashboards {
         if matches!(op, Op::AckNotice) {
             let view = {
                 let mut inner = self.lock();
-                if inner.notice.take().is_none() {
+                if !set_notice(&mut inner, None) {
                     return Ok(Applied {
                         view: view_of(&inner),
                         id: None,
                     });
                 }
-                inner.acks += 1;
                 view_of(&inner)
             };
             if let Some(on_change) = &self.on_change {
@@ -1047,6 +1084,10 @@ impl Dashboards {
         // Still under the lock: no other write can come between the rename and this stat.
         inner.seen = signature(&self.path);
         inner.kept = false;
+        // Saved again, as the notice that it went said: that notice is done.
+        if inner.notice.as_deref() == Some(VANISHED) {
+            set_notice(inner, None);
+        }
         inner.problems = problems(&file);
         inner.file = file;
         let view = view_of(inner);
@@ -1058,7 +1099,7 @@ impl Dashboards {
 fn view_of(inner: &Inner) -> View {
     View {
         version: inner.file.version,
-        rev: inner.file.rev + 1 + inner.acks,
+        rev: inner.file.rev + 1 + inner.notice_changes,
         migrated: inner.file.migrated,
         dashboards: inner.file.dashboards.clone(),
         widgets: inner.file.widgets.clone(),

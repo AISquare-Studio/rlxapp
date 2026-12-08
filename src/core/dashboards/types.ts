@@ -83,8 +83,8 @@ export interface DashboardsView {
   version: typeof STORE_VERSION;
   /**
    * Higher for every change: the file's write count (the app's and every agent's tool server's)
-   * plus one, plus the notices acknowledged this launch. A view with a lower rev than one already
-   * shown is stale.
+   * plus one, plus each change to the notice this launch (said, cleared or OK'd). A view whose rev
+   * isn't higher than one already shown is stale.
    */
   rev: number;
   /** The old Dashboard's widgets were moved in (once; see `migrate`). */
@@ -94,7 +94,10 @@ export interface DashboardsView {
   pending: Pending[];
   /** Stored widgets that fail today's checks, by id, with why: never run, and their tiles say so. */
   problems: Record<string, string>;
-  /** Said once, calmly: the store file couldn't be read and was set aside. Cleared by `ack_notice`. */
+  /**
+   * Said once, calmly: the store file couldn't be read (and was set aside), or went. Cleared by
+   * `ack_notice`, or by the core once it no longer holds (the file reads again, or is saved again).
+   */
   notice: string | null;
 }
 

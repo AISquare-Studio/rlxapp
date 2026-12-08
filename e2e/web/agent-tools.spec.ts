@@ -112,6 +112,14 @@ for (const theme of ["dark", "light"] as const) {
       await expect(agents.getByRole("button", { name: "Copy the command" })).toBeVisible();
       await noOverflow(page, width, "Settings › Agents");
       await shot("87-settings-agents");
+      // Copied: a check on the button for a moment, and the command's box keeps its width.
+      const box = agents.getByTestId("mcp-command");
+      const before = await box.evaluate((code) => code.getBoundingClientRect().width);
+      await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+      await agents.getByRole("button", { name: "Copy the command" }).click();
+      await expect(agents.getByRole("button", { name: "Copy the command" })).toHaveAttribute("title", "Copied");
+      expect(await box.evaluate((code) => code.getBoundingClientRect().width)).toBe(before);
+      await expect(agents.getByRole("button", { name: "Copy the command" })).toHaveAttribute("title", "Copy", { timeout: 4000 });
       expect(errors).toEqual([]);
     });
   }

@@ -58,8 +58,9 @@ pub struct Server {
 impl Server {
     pub fn new(tools: Tools) -> Self {
         let (calls, queue) = mpsc::channel::<Call>();
-        // It ends with the server (when every sender is gone). A call that panics answers nothing
-        // (the agent gets an internal error), and the worker goes on to the next.
+        // It ends with the server (when every sender is gone). In a debug or test build, a call
+        // that panics answers nothing (the agent gets an internal error) and the worker goes on
+        // to the next; a release build aborts on a panic, and the agent sees the server close.
         let _ = std::thread::Builder::new()
             .name("rlx-mcp-tools".into())
             .spawn(move || {
@@ -142,9 +143,9 @@ impl ServerHandler for Server {
             args: request.arguments.unwrap_or_default(),
             answer,
         };
-        let stopped = || ErrorData::internal_error("The dashboard tools stopped.", None);
-        self.calls.send(call).map_err(|_| stopped())?;
-        let answer = answered.await.map_err(|_| stopped())?;
+        let failed = || ErrorData::internal_error("That tool call failed inside rlx.", None);
+        self.calls.send(call).map_err(|_| failed())?;
+        let answer = answered.await.map_err(|_| failed())?;
         match answer {
             Some(answer) => Ok(result(answer).into()),
             None => Err(ErrorData::invalid_params(

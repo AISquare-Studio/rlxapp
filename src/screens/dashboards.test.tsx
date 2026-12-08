@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { App } from "../App.tsx";
 import { CATALOG, defaultConfig } from "../core/dashboards/catalog.ts";
 import { MemoryDashboards } from "../core/fake/dashboards.ts";
-import type { Dashboard, DashboardsView, StoredWidget } from "../core/dashboards/types.ts";
+import type { Actor, ApplyResult, Dashboard, DashboardOp, DashboardsView, StoredWidget } from "../core/dashboards/types.ts";
 import { OPEN_PRS_SPEC } from "../core/widgetExamples.ts";
 import { browserPlatform } from "../platform/index.ts";
 import { DEFAULT_SETTINGS } from "../state/model.ts";
@@ -398,6 +398,66 @@ describe("a pushed widget", () => {
     });
     const waiting = await screen.findByRole("list", { name: "Waiting for you" });
     expect(within(waiting).getByRole("listitem").textContent).toMatch(/^coder-1 \(amber-otter\) asks to delete Clock/);
+  });
+});
+
+/**
+ * The store as the app's Rust core sends it, with its notice (a file it can't read, or one that
+ * went): a notice change writes nothing, but raises the view's rev (store.rs `set_notice`).
+ * `say(…, false)` is a core that kept the rev.
+ */
+class NoticeDashboards extends MemoryDashboards {
+  private notice: string | null = null;
+  private changes = 0;
+  private readonly heard = new Set<(view: DashboardsView) => void>();
+  override view(): DashboardsView {
+    const view = super.view();
+    return { ...view, rev: view.rev + this.changes, notice: this.notice };
+  }
+  override subscribe(listener: (view: DashboardsView) => void): () => void {
+    this.heard.add(listener);
+    const off = super.subscribe(listener);
+    return () => {
+      this.heard.delete(listener);
+      off();
+    };
+  }
+  override applyAs(op: DashboardOp, actor: Actor): ApplyResult {
+    if (op.op !== "ack_notice") return super.applyAs(op, actor);
+    this.say(null);
+    return { view: this.view() };
+  }
+  say(notice: string | null, raise = true): void {
+    if (notice === this.notice) return;
+    this.notice = notice;
+    if (raise) this.changes += 1;
+    const view = this.view();
+    for (const listener of this.heard) listener(view);
+  }
+}
+
+describe("the store's notice", () => {
+  const unreadable = "Your dashboards file was changed in a way this rlx can't read, so it won't write over it. Restart rlx to set it aside.";
+  const vanished = "Your dashboards file was moved or deleted outside rlx. rlx still shows what it had, and your next change saves it again.";
+
+  it("shows and goes as soon as the core says, with no other change", async () => {
+    const dashboards = new NoticeDashboards({ seed: { migrated: true, widgets: [], dashboards: [dashboard("d_main", "Main", [])] } });
+    render(<App platform={browserPlatform} {...fakeServices({ settings, stepMs: 20, seed: false, dashboards })} />);
+    await openDashboard("Main");
+    act(() => dashboards.say(unreadable));
+    expect(await screen.findByText(unreadable)).toBeTruthy();
+    // The bad file is moved away: the notice goes, and nothing else changed.
+    act(() => dashboards.say(null));
+    await waitFor(() => expect(screen.queryByText(unreadable)).toBeNull());
+    // Removed outside rlx: it says so at once.
+    act(() => dashboards.say(vanished));
+    expect(await screen.findByText(vanished)).toBeTruthy();
+    // A view whose rev didn't rise is taken as stale, which is why a notice change raises it.
+    act(() => dashboards.say(null, false));
+    expect(screen.getByText(vanished)).toBeTruthy();
+    act(() => dashboards.say(vanished, false));
+    fireEvent.click(within(screen.getByText(vanished).closest(".dash-note") as HTMLElement).getByRole("button", { name: "OK" }));
+    await waitFor(() => expect(screen.queryByText(vanished)).toBeNull());
   });
 });
 
