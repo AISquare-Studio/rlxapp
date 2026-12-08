@@ -224,7 +224,11 @@ impl Shared {
 
     /// `pty_id`'s screen with [`screen::SEED_HISTORY`] lines of history.
     fn screen(&self, pty: &PtyId) -> Result<PtyScreen, TerminalError> {
-        let params = object(json!({"pty_id": pty.as_str(), "scrollback": screen::SEED_HISTORY}));
+        let params = screen_params(
+            pty,
+            json!({"scrollback": screen::SEED_HISTORY}),
+            KEEP_TRAILING_SPACES,
+        );
         let data = self.call("pty.screen", params)?;
         read(data)
     }
@@ -256,6 +260,24 @@ fn object(value: Value) -> Params {
         Value::Object(map) => map,
         _ => Params::new(),
     }
+}
+
+/// Whether rlxd's screens keep each row's trailing spaces: `pty.screen`'s text and every
+/// `pty.snapshot` of a view's stream, as `capture-pane -e -p -N` (tmux's seed) keeps them.
+/// Without it a trailing space an earlier SGR coloured is dropped (docs/architecture.md §19).
+/// rlx 0.11.0 #92 adds `keep_trailing_spaces` to both requests; rlxd at the 9a98bf14 pin
+/// predates it. Turn this on when rlxd-client is re-pinned to a release that has it.
+const KEEP_TRAILING_SPACES: bool = false;
+
+/// The params of a request for `pty`'s screen (`pty.screen`, or `pty.subscribe`, whose
+/// snapshots are screens): `extra` with the PTY, and `keep_trailing_spaces` when `keep`.
+fn screen_params(pty: &PtyId, extra: Value, keep: bool) -> Params {
+    let mut params = object(extra);
+    params.insert("pty_id".into(), Value::String(pty.as_str().to_owned()));
+    if keep {
+        params.insert("keep_trailing_spaces".into(), Value::Bool(true));
+    }
+    params
 }
 
 /// A reply's or an event's data, read as rlxd-proto's type (which checks it).
@@ -414,7 +436,7 @@ impl TerminalBackend for RlxdBackend {
         let subscribe = Method::new("pty.subscribe")?;
         stream.send(
             subscribe,
-            object(json!({"pty_id": pty.as_str(), "read_only": false})),
+            screen_params(&pty, json!({"read_only": false}), KEEP_TRAILING_SPACES),
         )?;
         let snapshot: PtyScreen = match stream.read()? {
             Frame::Event(event) if event.r#type == event_types::PTY_SNAPSHOT => read(event.data)?,
@@ -576,6 +598,25 @@ impl Drop for RlxdBackend {
 mod unit_tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn both_screen_requests_carry_the_trailing_spaces_switch() {
+        let pty = PtyId::parse(ID).unwrap();
+        let screen = |keep| screen_params(&pty, json!({"scrollback": 2000}), keep);
+        let subscribe = |keep| screen_params(&pty, json!({"read_only": false}), keep);
+        // Off, as the 9a98bf14 pin takes them: no field it doesn't know.
+        assert_eq!(
+            Value::Object(screen(false)),
+            json!({"pty_id": ID, "scrollback": 2000})
+        );
+        assert_eq!(
+            Value::Object(subscribe(false)),
+            json!({"pty_id": ID, "read_only": false})
+        );
+        // Turned on, both ask for it.
+        assert_eq!(screen(true)["keep_trailing_spaces"], json!(true));
+        assert_eq!(subscribe(true)["keep_trailing_spaces"], json!(true));
+    }
 
     fn view(after: u64) -> (Arc<View>, mpsc::Receiver<ViewEvent>) {
         let (tx, rx) = mpsc::channel();
