@@ -46,6 +46,9 @@ bundle_id() {
 #     their data by it), and so is its binary's, below.
 #   - A binary: Tauri compiles the config's identifier in (Tauri's data dir comes from it), so a
 #     check build's binary holds CHECK_ID. rlx's own never does: nothing else names it.
+# Each script makes the variable it vetted readonly on the next line, and the executable it
+# derives from it as soon as it is set: bash then refuses any later change to either, so what
+# the script launches, finds and ends stays the app vetted here.
 require_check_app() {
   local who=$1 target=${2%/} bundle="" bin="" id
   case "$target" in

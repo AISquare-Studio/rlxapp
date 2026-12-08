@@ -33,7 +33,9 @@ source "$ROOT/scripts/lib/check-identity.sh"
 app=$(cd "$1" && pwd -P)
 out=$2
 require_check_app mac-window-shot "$app"
+readonly app
 bin="$app/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")"
+readonly bin
 bundle_id=$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")
 
 if lsappinfo list 2>/dev/null | grep -qF "bundleID=\"$bundle_id\""; then

@@ -225,11 +225,13 @@ fi
 [[ -d "$APP_BUNDLE" ]] || { echo "no app at $APP_BUNDLE; drop --no-build" >&2; exit 2; }
 # Again after the build, and right before the launch.
 require_check_app mac-native-check "$APP_BUNDLE"
+readonly APP_BUNDLE
 refuse_if_running
 mkdir -p "$SHOTS"
 
 # --- 2. Launch and shoot the main window ----------------------------------------------
 EXE="$APP_BUNDLE/Contents/MacOS/$(plutil -extract CFBundleExecutable raw -o - "$APP_BUNDLE/Contents/Info.plist")"
+readonly EXE
 app_pids() { pgrep -f "^$EXE" || true; }
 if [[ -n "$(app_pids)" ]]; then
   echo "mac-native-check: $CHECK_NAME from $APP_BUNDLE is already running; quit it first." >&2

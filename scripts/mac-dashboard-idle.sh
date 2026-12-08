@@ -75,6 +75,7 @@ if ((build)); then
 fi
 [[ -x "$app" ]] || die "no test build at $app (run with --build)"
 require_check_app dashboard-idle "$app"
+readonly app
 
 readonly SERVER="rlxapp-test-$RANDOM$RANDOM"
 work=$(mktemp -d -t rlxapp-dashboard-idle)

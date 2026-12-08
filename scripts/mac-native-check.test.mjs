@@ -97,8 +97,9 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: a running a
 // tmux, lsappinfo and pgrep first on PATH, and a temp HOME holding the owner's app data. The
 // "app" writes its first paint to the startup probe, then becomes /bin/sleep under its own path,
 // so ps and pgrep name it as they name the real one. Next to it runs a decoy of the owner's rlx,
-// from an rlx.app: the run must never find or signal it. The UI checks are skipped (they need
-// System Events); every other step runs.
+// from an rlx.app: the run must never find or signal it. A build of rlx itself sits in the bundle
+// folder, as it does after any build of rlx: the run must never launch it. The UI checks are
+// skipped (they need System Events); every other step runs.
 describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: the run, on fakes", () => {
   const UI = ["window", "second-launch", "menu", "no-tray", "no-login-item", "close", "reopen", "quit"].flatMap((c) => ["--skip", c]);
   const STOCK_ID = "studio.aisquare.rlx";
@@ -157,6 +158,9 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: the run, on
     built = join(root, "src-tauri", "target", "release", "bundle", "macos", "rlx-check.app");
     bundle(join(work, "check.app"), CHECK_ID);
     bundle(join(work, "stock.app"), STOCK_ID);
+    // A build of rlx itself next to where the check build goes, as on any machine that has built
+    // rlx: its executable leaves a mark with rlx's identifier if anything runs it.
+    bundle(join(built, "..", "rlx.app"), STOCK_ID);
     owners = join(home, "Library", "Application Support", STOCK_ID, "dashboards.json");
     mkdirSync(join(owners, ".."), { recursive: true });
     writeFileSync(owners, '{"version":1,"owner":true}');

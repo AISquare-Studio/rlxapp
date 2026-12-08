@@ -102,6 +102,7 @@ if ((build)); then
 fi
 [[ -x "$app" ]] || die "no test build at $app (run with --build)"
 require_check_app terminal-check "$app"
+readonly app
 [[ -z "$rlxd_bin" || -x "$rlxd_bin" ]] || die "no rlxd at $rlxd_bin"
 
 readonly SERVER="rlxapp-test-$RANDOM$RANDOM"
