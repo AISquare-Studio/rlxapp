@@ -632,6 +632,12 @@ mod tests {
         assert!(destructive_literals("clean.rs", "Cmd::new(\"list-panes\")").is_empty());
     }
 
+    /// rlx CLI verbs that share a word with an rlxd method, each in the one file that sends it:
+    /// the fleet shell's Stop is `rlx --json fleet stop` (src/rlx/actions.rs), sent to rlx through
+    /// fleet::run, never to rlxd, whose `stop` method (it stops rlxd) is what the scan keeps out.
+    /// The file must not use the rlxd module, so the word can't reach rlxd from there.
+    const RLX_CLI_VERBS: &[(&str, &str)] = &[("rlx/actions.rs", concat!("st", "op"))];
+
     #[test]
     fn no_product_source_names_a_destructive_tmux_command() {
         let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
@@ -653,7 +659,26 @@ mod tests {
                     continue;
                 }
                 let text = std::fs::read_to_string(&path).expect("readable");
-                offenders.extend(destructive_literals(&path.display().to_string(), &text));
+                let rel = path
+                    .strip_prefix(root)
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                let verbs: Vec<&str> = RLX_CLI_VERBS
+                    .iter()
+                    .filter(|(file, _)| *file == rel)
+                    .map(|(_, verb)| *verb)
+                    .collect();
+                if !verbs.is_empty() {
+                    assert!(
+                        !text.contains("rlxd::") && !text.contains("RlxdBackend"),
+                        "{rel} sends rlx CLI verbs, so it must not use the rlxd module"
+                    );
+                }
+                offenders.extend(
+                    destructive_literals(&path.display().to_string(), &text)
+                        .into_iter()
+                        .filter(|o| !verbs.iter().any(|v| o.ends_with(&format!(" names {v}")))),
+                );
             }
         }
         assert_eq!(offenders, Vec::<String>::new());

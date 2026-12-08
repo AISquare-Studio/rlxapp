@@ -339,7 +339,7 @@ rlxd_part() {
     console.log(JSON.stringify({ project: { id: "prj_check" }, name: "demo-app", codename: "check", tmux_session: "asq-demo", spawn_host: "rlxd",
       agents: [row("agent-1", "tmux", pane, null), row("agent-pty", "rlxd", null, pty)] }));
   ' "$pane" "$pty" >"$listing"
-  printf '#!/bin/sh\n# The check'"'"'s stand-in rlx (scripts/mac-terminal-check.sh --rlxd).\ncase "$2" in project) echo '"'"'[{"codename": "check"}]'"'"' ;; *) cat '"'"'%s'"'"' ;; esac\n' "$listing" >"$bin/rlx"
+  printf '#!/bin/sh\n# The check'"'"'s stand-in rlx (scripts/mac-terminal-check.sh --rlxd).\ncase "$2" in project) echo '"'"'[{"id": "prj_check", "codename": "check", "name": "demo-app"}]'"'"' ;; *) cat '"'"'%s'"'"' ;; esac\n' "$listing" >"$bin/rlx"
   chmod +x "$bin/rlx"
   { echo 'window["__rlxDriveMode"] = "rlxd";'; cat "$DRIVE"; } >"$drive"
 

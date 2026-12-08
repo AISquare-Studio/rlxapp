@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App.tsx";
 import { browserPlatform } from "../platform/index.ts";
 import { fakeServices } from "../test/fakeServices.ts";
+import { PREVIEW_PTY } from "../terminal/backend.ts";
 import type { PreviewFleetOptions } from "./preview.ts";
 import { START_FLEET } from "./types.ts";
 
@@ -47,12 +48,12 @@ describe("the sidebar", () => {
     const projects = within(nav).getByRole("list", { name: "Projects" });
     const app = await within(projects).findByRole("list", { name: "demo-app's agents" });
     const rows = within(app).getAllByTestId("fleet-agent").map((row) => row.textContent);
-    expect(rows).toEqual(["manager Waiting#1", "coder-login Working#2", "tester-login Needs you#3", "reviewer-pricing Paused#1"].map((t) => t.replace(" ", "")));
+    expect(rows).toEqual(["manager Waiting#1", "coder-login Working#2", "tester-login Needs you#3", "reviewer-pricing Paused#1", "reviewerrlxd Working#2"].map((t) => t.replace(" ", "")));
     expect(within(projects).getByRole("button", { name: "demo-api: 1 live, 1 limited" })).toBeTruthy();
-    expect(within(projects).getByRole("button", { name: "demo-app: 3 live, 1 needs you" })).toBeTruthy();
+    expect(within(projects).getByRole("button", { name: "demo-app: 4 live, 1 needs you" })).toBeTruthy();
     // A project without agents waits behind "more".
     expect(within(projects).queryByRole("button", { name: /^demo-site:/ })).toBeNull();
-    expect(within(nav).getByTestId("live-count").textContent).toBe("4 live");
+    expect(within(nav).getByTestId("live-count").textContent).toBe("5 live");
     fireEvent.click(within(nav).getByRole("button", { name: /1 more project without agents/ }));
     expect(within(projects).getByRole("button", { name: /^demo-site:/ })).toBeTruthy();
   });
@@ -65,6 +66,29 @@ describe("the sidebar", () => {
     expect(screen.getByTestId("agent-facts").textContent).toContain("Working");
     await openAgent(nav, "reviewer-pricing");
     expect(within(await screen.findByTestId("terminal-deck")).getByText(/is paused: no pane until it resumes/)).toBeTruthy();
+  });
+
+  it("marks an agent on rlxd, in its row and its header; tmux, the default, only in the header", async () => {
+    const { nav } = await open();
+    const rlxd = await within(nav).findByRole("button", { name: /^reviewer: Working, reviewer, account #2, on rlxd$/ });
+    expect(within(rlxd).getByTitle("Runs in rlxd").textContent).toBe("rlxd");
+    expect(within(nav).getAllByTitle("Runs in rlxd")).toHaveLength(1);
+    expect(within(nav).queryByTitle("Runs in tmux")).toBeNull();
+    await openAgent(nav, "reviewer");
+    expect(within(screen.getByTestId("agent-facts")).getByTitle("Runs in rlxd").textContent).toBe("rlxd");
+    await openAgent(nav, "coder-login");
+    expect(within(screen.getByTestId("agent-facts")).getByTitle("Runs in tmux").textContent).toBe("tmux");
+  });
+
+  it("opens each agent through its own host's target: the rlxd PTY by its id, the tmux pane by its id", async () => {
+    const { nav, services } = await open();
+    const opened = vi.spyOn(services.fleet.terminals, "open");
+    await openAgent(nav, "reviewer");
+    await waitFor(() => expect(opened).toHaveBeenCalledTimes(1));
+    expect(opened.mock.calls[0]?.[0]).toEqual({ host: "rlxd", ptyId: PREVIEW_PTY });
+    await openAgent(nav, "coder-login");
+    await waitFor(() => expect(opened).toHaveBeenCalledTimes(2));
+    expect(opened.mock.calls[1]?.[0]).toEqual({ host: "tmux", socket: "preview", paneId: "%2" });
   });
 });
 

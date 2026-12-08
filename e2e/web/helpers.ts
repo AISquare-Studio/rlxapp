@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
 /**
  * Opens the shell in a theme, with the defaults otherwise. The theme and the Dashboard's widgets
@@ -31,4 +31,58 @@ export async function openShell(page: Page, options: ShellOptions = {}) {
 export async function openDashboard(page: Page) {
   await page.getByRole("navigation", { name: "Navigation" }).getByRole("button", { name: "Dashboard" }).click();
   await page.getByRole("heading", { level: 1, name: "Dashboard" }).waitFor();
+}
+
+/** Collects the page's console errors and uncaught exceptions. */
+export function watchErrors(page: Page): string[] {
+  const errors: string[] = [];
+  page.on("console", (msg) => {
+    if (msg.type() === "error") errors.push(msg.text());
+  });
+  page.on("pageerror", (error) => errors.push(error.message));
+  return errors;
+}
+
+/**
+ * Nothing sticks out: the page never scrolls sideways, the centre never scrolls sideways, and
+ * no part of the centre shows past its right edge (what an ancestor clips doesn't show). A pane
+ * wider than its view scrolls inside its own frame, by design. An open dialog stays in the window.
+ */
+export async function noOverflow(page: Page, width: number, where: string) {
+  const found = await page.evaluate(() => {
+    const out: string[] = [];
+    if (document.documentElement.scrollWidth > window.innerWidth) out.push(`page scrolls sideways: ${document.documentElement.scrollWidth}`);
+    const main = document.querySelector("main");
+    if (!main) return ["no main"];
+    if (main.scrollWidth > main.clientWidth + 1) out.push(`centre scrolls sideways: ${main.scrollWidth} > ${main.clientWidth}`);
+    const edge = main.getBoundingClientRect().right + 0.5;
+    for (const el of main.querySelectorAll<HTMLElement>("*")) {
+      if (el.closest(".term-view")) continue;
+      const rect = el.getBoundingClientRect();
+      if (!rect.width || !rect.height) continue;
+      let right = rect.right;
+      for (let up = el.parentElement; up && up !== main; up = up.parentElement) {
+        const style = getComputedStyle(up);
+        if (style.overflowX !== "visible") right = Math.min(right, up.getBoundingClientRect().right);
+      }
+      if (right > edge) out.push(`${el.tagName.toLowerCase()}.${el.className} ${Math.round(right)} > ${Math.round(edge)}`);
+    }
+    for (const dialog of document.querySelectorAll<HTMLElement>("[role=dialog]")) {
+      const rect = dialog.getBoundingClientRect();
+      if (rect.left < 0 || rect.right > window.innerWidth + 0.5) out.push(`dialog ${Math.round(rect.left)}–${Math.round(rect.right)} outside the window`);
+      if (dialog.scrollWidth > dialog.clientWidth + 1) out.push("dialog scrolls sideways");
+    }
+    return out;
+  });
+  expect(found, `${where} at ${width} px`).toEqual([]);
+}
+
+/** The fleet's tree: the sidebar, or the Fleet screen in a narrow window. */
+export const tree = (page: Page) => page.getByRole("navigation", { name: "Navigation" });
+
+/** Back to where the fleet's tree is: the sidebar, or the Fleet screen in a narrow window. */
+export async function toTree(page: Page, narrow: boolean) {
+  if (!narrow || (await tree(page).isVisible())) return;
+  await page.getByRole("list", { name: "Where you are" }).getByRole("button", { name: "Fleet" }).click();
+  await expect(tree(page)).toBeVisible();
 }

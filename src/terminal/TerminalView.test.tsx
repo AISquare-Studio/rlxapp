@@ -170,7 +170,7 @@ describe("a terminal view", () => {
 
   it("takes the font from Settings, and a change applies to the open view at once", async () => {
     const io = backend();
-    const target = { socket: "asq", paneId: "%3" };
+    const target = { host: "tmux", socket: "asq", paneId: "%3" } as const;
     const view = render(<TerminalView label="manager" target={target} backend={io.b} theme={RLX_THEME} active />);
     const term = fake.created[fake.created.length - 1]!;
     // No family chosen: the theme's monospace, at the base size.

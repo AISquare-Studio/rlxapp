@@ -5,6 +5,7 @@
 import { useSyncExternalStore } from "react";
 import { useApp } from "../state/context.ts";
 import type { Screen } from "../state/model.ts";
+import type { TerminalHost } from "../terminal/types.ts";
 import type { IconName } from "../ui/Icon.tsx";
 import { LABEL_MAX, LABEL_RULE, isLive, type FleetAction, type FleetAgent, type FleetProject } from "./types.ts";
 
@@ -13,6 +14,12 @@ export const START_COMMAND = "rlx fleet spawn manager";
 
 /** Terminal views kept open at once (scripts/mac-terminal-check.sh measures the app with 10). */
 export const MAX_VIEWS = 10;
+
+/** Where an agent's terminal runs, said small by its name (rlx 0.11.0's fleet `host`). */
+export const HOST_TITLE: Record<TerminalHost, string> = {
+  tmux: "Runs in tmux",
+  rlxd: "Runs in rlxd",
+};
 
 const ROLE_ICON: Record<string, IconName> = {
   manager: "compass",
@@ -91,9 +98,12 @@ export function screenAgent(screen: Screen, projects: FleetProject[]): { project
   return agent ? { project, agent } : null;
 }
 
-/** A view per pane: a restarted agent's new pane is a new view. */
+/** A view per pane or PTY: a restarted agent's new pane (or PTY) is a new view. */
 export function viewKey(project: string, agent: FleetAgent): string | null {
-  return agent.target ? `${project}/${agent.label}/${agent.target.socket}/${agent.target.paneId}` : null;
+  const target = agent.target;
+  if (!target) return null;
+  const where = target.host === "rlxd" ? `rlxd/${target.ptyId}` : `tmux/${target.socket}/${target.paneId}`;
+  return `${project}/${agent.label}/${where}`;
 }
 
 /** Why a new label won't do, or null (rlx's rule, and "manager" is the manager's). */

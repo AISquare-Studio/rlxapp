@@ -9,7 +9,7 @@ import { MoreMenu } from "../ui/MoreMenu.tsx";
 import { useAgentActions } from "./agentActions.tsx";
 import { findProject, useFleet } from "./context.ts";
 import { RoleIcon, StateChip } from "./look.tsx";
-import { useFleetCrumb, when } from "./model.ts";
+import { HOST_TITLE, useFleetCrumb, when } from "./model.ts";
 import { isLive, type FleetAgent, type FleetProject } from "./types.ts";
 
 /** A screen for an agent or project the fleet doesn't list (any more). */
@@ -62,6 +62,9 @@ function AgentHeader({ project, agent }: { project: FleetProject; agent: FleetAg
         <StateChip state={agent.state} />
         {agent.role ? <span>{agent.role}</span> : null}
         {agent.accountSlot !== null ? <span title="Account slot">#{agent.accountSlot}</span> : null}
+        <span className="agent-facts__mono" title={HOST_TITLE[agent.host]}>
+          {agent.host}
+        </span>
         {agent.taskId ? <span title="Task">{agent.taskId}</span> : null}
         {agent.branch ? <span className="agent-facts__mono" title="Branch">{agent.branch}</span> : null}
         {agent.model ? <span title="Model">{agent.model}</span> : null}
@@ -77,7 +80,7 @@ function AgentHeader({ project, agent }: { project: FleetProject; agent: FleetAg
             {agent.createdAt ? <Fact name="Started" value={when(agent.createdAt) ?? ""} /> : null}
             {agent.pausedAt ? <Fact name="Paused" value={when(agent.pausedAt) ?? ""} /> : null}
             {agent.endedAt ? <Fact name="Ended" value={`${when(agent.endedAt) ?? ""}${agent.exitStatus !== null ? ` (exit ${agent.exitStatus})` : ""}`} /> : null}
-            <Fact name="Shown on" value={agent.host} />
+            <Fact name="Runs in" value={agent.host === "rlxd" ? "rlxd (its PTY host)" : "tmux"} />
             <Fact name="Id" value={agent.id} mono />
           </dl>
         </details>

@@ -18,14 +18,14 @@ pub mod listing;
 #[cfg(all(test, unix))]
 mod tests;
 
-use crate::terminal::backend::{PaneInfo, PaneTarget, Status, TerminalBackend, TerminalError};
-use crate::terminal::fleet;
+use crate::terminal::backend::{PaneInfo, PtyId, Status, Target, TerminalBackend, TerminalError};
+use crate::terminal::fleet::{self, Ptys};
 use crate::terminal::tmux::control::{Notice, Watcher};
 use crate::terminal::{NO_RLX, Terminals, Tools};
 use actions::{Action, Board, BoardJson, HostSetting, Outcome};
 use listing::{FleetProject, ProjectEntry};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tauri::ipc::Channel;
@@ -55,8 +55,8 @@ pub struct ReadRequest {
     pub changed: bool,
     /// Of `projects`, only those whose panes printed something since their last read (tmux's
     /// `window_activity`, with ACTIVITY_GRACE for rlx to catch up), or that weren't read for
-    /// ACTIVE_MAX_AGE, or that have no session to tell by: a timed read of a quiet fleet asks
-    /// rlx nothing.
+    /// ACTIVE_MAX_AGE, or that have no session or a running rlxd agent (nothing tmux can tell
+    /// by): a timed read of a quiet tmux fleet asks rlx nothing.
     #[serde(default)]
     pub if_active: bool,
 }
@@ -144,8 +144,9 @@ type OnNotice = Arc<dyn Fn(Notice) + Send + Sync>;
 pub struct Shell {
     /// The fleet's projects as rlx last listed them, in its order.
     projects: Mutex<Vec<ProjectEntry>>,
-    /// Each project's panes, as its last read showed them: the panes a view may open.
-    targets: Mutex<HashMap<String, Vec<PaneTarget>>>,
+    /// Each project's panes and PTYs, as its last read showed them: together, the listed-target
+    /// gate (the only ones a view may open, type into, size or acknowledge).
+    targets: Mutex<HashMap<String, Vec<Target>>>,
     /// Where new agents start, as rlx last said (`spawn_host`, `config get fleet.host`).
     host: Mutex<Option<String>>,
     /// The fleet server was up at the last read.
@@ -158,6 +159,9 @@ pub struct Shell {
     sink: Mutex<Option<OnNotice>>,
     /// When each project was last listed (Unix seconds, as the read began).
     read_at: Mutex<HashMap<String, u64>>,
+    /// The projects whose last listing had a running rlxd agent. Its PTY prints nothing tmux
+    /// sees, so the activity gate can't tell such a project is quiet, and never skips it.
+    on_rlxd: Mutex<HashSet<String>>,
     /// ACTIVITY_GRACE, unless a test set another.
     grace: Mutex<Option<u64>>,
 }
@@ -226,11 +230,15 @@ impl Shell {
             let activity = tools.tmux.activity_on(socket).unwrap_or_default();
             let sessions = lock(&self.sessions);
             let read_at = lock(&self.read_at);
+            let on_rlxd = lock(&self.on_rlxd);
             let grace = lock(&self.grace).unwrap_or(ACTIVITY_GRACE);
             ids.retain(|id| {
                 let Some(&last) = read_at.get(id) else {
                     return true;
                 };
+                if on_rlxd.contains(id) {
+                    return true;
+                }
                 let newest = sessions
                     .iter()
                     .filter(|(_, project)| *project == id)
@@ -283,18 +291,39 @@ impl Shell {
             }
         };
         let reads = listings(rlx, env, &entries);
+        // rlxd is asked only when a listing has a running rlxd agent, and lets go after unless
+        // a view holds it (its lazy connection): a PTY it no longer has is no target.
+        let ptys = if reads.iter().flatten().any(listing::has_rlxd_agent) {
+            match tools.rlxd.list_panes() {
+                Ok(ptys) => Ptys::Listed(
+                    ptys.into_iter()
+                        .filter_map(|p| PtyId::parse(&p.pty_id).ok().map(|id| (id, p.cols, p.rows)))
+                        .collect(),
+                ),
+                // Not running, or too old: the rows keep their targets, and opening one says why.
+                Err(_) => Ptys::Unknown,
+            }
+        } else {
+            Ptys::Unknown
+        };
         {
             let mut read_at = lock(&self.read_at);
+            let mut on_rlxd = lock(&self.on_rlxd);
             for (entry, read) in entries.iter().zip(&reads) {
-                if read.is_some() {
+                if let Some(read) = read {
                     read_at.insert(entry.id.clone(), now);
+                    if listing::has_rlxd_agent(read) {
+                        on_rlxd.insert(entry.id.clone());
+                    } else {
+                        on_rlxd.remove(&entry.id);
+                    }
                 }
             }
         }
         let projects: Vec<FleetProject> = entries
             .iter()
             .zip(&reads)
-            .map(|(entry, read)| listing::project(entry, read.as_ref(), &panes))
+            .map(|(entry, read)| listing::project(entry, read.as_ref(), &panes, &ptys))
             .collect();
         if reads.iter().any(Option::is_none) && problem.is_none() {
             problem = Some("rlx didn't answer for every project.".to_owned());
@@ -339,8 +368,9 @@ impl Shell {
         })
     }
 
-    /// Keeps each project's panes (the ones a view may open) and starts the watcher when the
-    /// UI listens and there is none.
+    /// Keeps each project's panes and PTYs and sets the listed-target gate to every project's,
+    /// rlxd's included (on every read), and starts the watcher when the UI listens and there is
+    /// none.
     fn remember(&self, projects: &[FleetProject], all: bool, terminals: &Terminals) {
         {
             let mut targets = lock(&self.targets);

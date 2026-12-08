@@ -5,8 +5,8 @@
 //! keys reads the same. Projects are keyed on `project.id`, never on the codename: a codename
 //! can change (`fleet rename`) and two projects can have had the same one.
 
-use crate::terminal::backend::{PaneInfo, PaneTarget};
-use crate::terminal::fleet::{self, FleetListing};
+use crate::terminal::backend::{Host, PaneInfo, Target};
+use crate::terminal::fleet::{self, FleetListing, Ptys};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -89,8 +89,13 @@ pub struct Row {
     pub session: Option<RowSession>,
     #[serde(default)]
     pub tmux_session: Option<String>,
-    #[serde(default)]
+    /// A null (rlx 0.11.0 prints unused keys null) is false, as the terminal join reads it.
+    #[serde(default, deserialize_with = "null_is_false")]
     pub held: bool,
+}
+
+fn null_is_false<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(Option::<bool>::deserialize(d)?.unwrap_or(false))
 }
 
 #[derive(Debug, Deserialize)]
@@ -182,10 +187,11 @@ pub struct FleetAgent {
     pub paused_at: Option<String>,
     pub limit_resets_at: Option<String>,
     pub held: bool,
-    /// Which backend shows its terminal ("tmux" | "rlxd"), as the terminal join says.
-    pub host: String,
-    /// Its pane, when it has one to show.
-    pub target: Option<PaneTarget>,
+    /// Which backend shows its terminal (tmux | rlxd), as the terminal join says.
+    pub host: Host,
+    /// Its tmux pane or rlxd PTY, when it has one to show: what a view opens, and what the
+    /// listed-target gate lets it open.
+    pub target: Option<Target>,
     pub cols: Option<u16>,
     pub rows: Option<u16>,
 }
@@ -232,9 +238,25 @@ fn order(a: &FleetAgent, b: &FleetAgent) -> std::cmp::Ordering {
         .then_with(|| a.label.cmp(&b.label))
 }
 
-/// Builds one project for the UI from its entry, its `fleet ls` (None when rlx didn't answer)
-/// and the server's panes.
-pub fn project(entry: &ProjectEntry, read: Option<&Read>, panes: &[PaneInfo]) -> FleetProject {
+/// Whether a `fleet ls` lists a running rlxd agent (a PTY to ask rlxd about). An ended row
+/// (`--all` keeps them) has none, so a fleet whose rlxd agents all ended never asks rlxd.
+pub fn has_rlxd_agent(read: &Read) -> bool {
+    read.placed.agents.iter().any(|row| {
+        Host::of(row.host.as_deref()) == Host::Rlxd
+            && row.agent.pty_id.is_some()
+            && row.agent.ended_at.is_none()
+            && !row.held
+    })
+}
+
+/// Builds one project for the UI from its entry, its `fleet ls` (None when rlx didn't answer),
+/// the server's panes and what rlxd said of its PTYs.
+pub fn project(
+    entry: &ProjectEntry,
+    read: Option<&Read>,
+    panes: &[PaneInfo],
+    ptys: &Ptys,
+) -> FleetProject {
     let mut out = FleetProject {
         id: entry.id.clone(),
         name: entry.display_name(),
@@ -256,12 +278,12 @@ pub fn project(entry: &ProjectEntry, read: Option<&Read>, panes: &[PaneInfo]) ->
     out.codename = listing.codename.clone().or(out.codename);
     out.tmux_session = listing.tmux_session.clone();
     out.spawn_host = listing.spawn_host.clone();
-    // Where each agent's pane is, and its host: the terminal join's word (terminal/fleet.rs).
+    // Where each agent's pane or PTY is, and its host: the terminal join's word
+    // (terminal/fleet.rs), an rlxd agent's PTY kept only while rlxd still has it.
+    let mut joined = fleet::join(panes, std::slice::from_ref(&read.placed));
+    fleet::with_ptys(&mut joined, ptys);
     let placed: HashMap<String, fleet::Agent> =
-        fleet::join(panes, std::slice::from_ref(&read.placed))
-            .into_iter()
-            .map(|a| (a.id.clone(), a))
-            .collect();
+        joined.into_iter().map(|a| (a.id.clone(), a)).collect();
     for row in &listing.agents {
         if !shown(row, panes) {
             out.ended += 1;
@@ -293,7 +315,7 @@ pub fn project(entry: &ProjectEntry, read: Option<&Read>, panes: &[PaneInfo]) ->
             paused_at: row.agent.paused_at.clone(),
             limit_resets_at: session.and_then(|s| s.limit_resets_at.clone()),
             held: row.held,
-            host: place.map_or_else(|| "tmux".into(), |a| a.host.clone()),
+            host: place.map_or(Host::Tmux, |a| a.host),
             target: place.and_then(|a| a.target.clone()),
             cols: place.and_then(|a| a.cols),
             rows: place.and_then(|a| a.rows),
@@ -310,7 +332,7 @@ pub fn from_panes(panes: &[PaneInfo]) -> Vec<FleetProject> {
     for agent in fleet::join(panes, &[]) {
         let pane = panes
             .iter()
-            .find(|p| Some(&p.target) == agent.target.as_ref());
+            .find(|p| matches!(&agent.target, Some(Target::Tmux(t)) if *t == p.target));
         let session = pane.map(|p| p.session.clone()).unwrap_or_default();
         let id = format!("tmux:{session}");
         let at = match projects.iter().position(|p| p.id == id) {
@@ -365,7 +387,14 @@ pub fn from_panes(panes: &[PaneInfo]) -> Vec<FleetProject> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::terminal::backend::Socket;
+    use crate::terminal::backend::{PaneTarget, PtyId, PtyTarget, Socket};
+
+    fn pane_of(target: &Target) -> Option<&str> {
+        match target {
+            Target::Tmux(pane) => Some(pane.pane_id.as_str()),
+            Target::Rlxd(_) => None,
+        }
+    }
 
     pub(crate) fn pane(id: &str, session: &str, window: &str, dead: bool) -> PaneInfo {
         PaneInfo {
@@ -399,7 +428,7 @@ mod tests {
             pane("%4", "asq-amber-otter", "coder-login", false),
             pane("%7", "asq-amber-otter", "tester-ui", true),
         ];
-        let project = project(&entry(), Some(&read), &panes);
+        let project = project(&entry(), Some(&read), &panes, &Ptys::Unknown);
         assert_eq!(project.id, "prj_demo");
         assert_eq!(project.name, "demo-app");
         assert_eq!(project.codename.as_deref(), Some("amber-otter"));
@@ -412,7 +441,7 @@ mod tests {
                 (
                     a.label.as_str(),
                     a.state.as_str(),
-                    a.target.as_ref().map(|t| t.pane_id.as_str()),
+                    a.target.as_ref().and_then(pane_of),
                 )
             })
             .collect();
@@ -431,7 +460,7 @@ mod tests {
         assert_eq!(coder.account_slot, Some(2));
         assert_eq!(coder.task_id.as_deref(), Some("tsk_login"));
         assert_eq!(coder.model.as_deref(), Some("claude-opus-5-5"));
-        assert_eq!(coder.host, "tmux");
+        assert_eq!(coder.host, Host::Tmux);
         assert!(coder.worktree);
     }
 
@@ -440,10 +469,10 @@ mod tests {
         let json = br#"{"project": {"id": "prj_demo"}, "codename": "amber-otter",
             "spawn_host": "rlxd", "agents": [], "something_new": true}"#;
         let read = parse(json).unwrap();
-        let p = project(&entry(), Some(&read), &[]);
+        let p = project(&entry(), Some(&read), &[], &Ptys::Unknown);
         assert_eq!(p.spawn_host.as_deref(), Some("rlxd"));
         assert!(p.listed);
-        let unanswered = project(&entry(), None, &[]);
+        let unanswered = project(&entry(), None, &[], &Ptys::Unknown);
         assert!(!unanswered.listed);
         assert!(unanswered.agents.is_empty());
     }
@@ -476,5 +505,85 @@ mod tests {
         assert_eq!(e.display_name(), "demo-app");
         e.root = None;
         assert_eq!(e.display_name(), "prj_demo");
+    }
+
+    const PTY: &str = "0123456789abcdef0123456789abcdef";
+
+    /// rlx 0.11.0's mixed fleet: a tmux agent, a running rlxd agent and an ended one, with
+    /// every key of the pinned shape (the other host's null, `held` null).
+    fn mixed() -> Read {
+        let json = format!(
+            r#"{{"project": {{"id": "prj_demo"}}, "name": "demo-app", "codename": "demo",
+                "tmux_session": "asq-demo", "spawn_host": "rlxd", "agents": [
+                {{"agent": {{"id": "a1", "label": "manager", "role": "manager", "pane_id": "%3",
+                   "tmux_socket": "asq", "pty_id": null, "ended_at": null}},
+                  "state": "waiting", "host": "tmux", "tmux_session": "asq-demo", "held": null}},
+                {{"agent": {{"id": "a2", "label": "coder-pty", "role": "coder", "pane_id": null,
+                   "tmux_socket": null, "pty_id": "{PTY}", "ended_at": null}},
+                  "state": "working", "host": "rlxd", "tmux_session": null, "held": null}},
+                {{"agent": {{"id": "a3", "label": "coder-gone", "role": "coder", "pane_id": null,
+                   "tmux_socket": null, "pty_id": "fedcba9876543210fedcba9876543210",
+                   "ended_at": "2026-12-07T09:00:00Z"}},
+                  "state": "exited", "host": "rlxd", "tmux_session": null, "held": null}}
+            ]}}"#
+        );
+        parse(json.as_bytes()).expect("a null held, and null tmux keys, still parse")
+    }
+
+    #[test]
+    fn an_rlxd_agent_is_marked_and_targets_its_pty_while_rlxd_has_it() {
+        let read = mixed();
+        assert!(has_rlxd_agent(&read), "a running rlxd agent: rlxd is asked");
+        let panes = [pane("%3", "asq-demo", "manager", false)];
+        let pty = Target::Rlxd(PtyTarget {
+            pty_id: PtyId::parse(PTY).unwrap(),
+        });
+        let rows = |project: &FleetProject| -> Vec<(String, Host, Option<Target>, Option<u16>)> {
+            project
+                .agents
+                .iter()
+                .map(|a| (a.label.clone(), a.host, a.target.clone(), a.cols))
+                .collect()
+        };
+        let manager = Target::Tmux(PaneTarget {
+            socket: Socket::parse("asq").unwrap(),
+            pane_id: "%3".into(),
+        });
+        // rlxd couldn't be asked: the rlxd row keeps its target, so opening it says why.
+        let unknown = project(&entry(), Some(&read), &panes, &Ptys::Unknown);
+        assert_eq!(
+            rows(&unknown),
+            [
+                (
+                    "manager".into(),
+                    Host::Tmux,
+                    Some(manager.clone()),
+                    Some(120)
+                ),
+                ("coder-pty".into(), Host::Rlxd, Some(pty.clone()), None),
+            ]
+        );
+        assert_eq!(
+            unknown.ended, 1,
+            "the ended rlxd agent is counted, not shown"
+        );
+        // rlxd lists the PTY: it keeps its target and gets its size.
+        let listed = Ptys::Listed(vec![(PtyId::parse(PTY).unwrap(), 100, 30)]);
+        let with = project(&entry(), Some(&read), &panes, &listed);
+        assert_eq!(
+            rows(&with)[1],
+            ("coder-pty".into(), Host::Rlxd, Some(pty), Some(100))
+        );
+        // rlxd no longer has it: no target, so the gate won't open it.
+        let gone = project(&entry(), Some(&read), &panes, &Ptys::Listed(Vec::new()));
+        assert_eq!(rows(&gone)[1], ("coder-pty".into(), Host::Rlxd, None, None));
+    }
+
+    #[test]
+    fn a_fleet_whose_rlxd_agents_all_ended_never_asks_rlxd() {
+        let json = br#"{"project": {"id": "prj_demo"}, "name": "demo-app", "agents": [
+            {"agent": {"id": "a3", "label": "coder-gone", "pty_id": "fedcba9876543210fedcba9876543210",
+               "ended_at": "2026-12-07T09:00:00Z"}, "state": "exited", "host": "rlxd", "held": false}]}"#;
+        assert!(!has_rlxd_agent(&parse(json).unwrap()));
     }
 }

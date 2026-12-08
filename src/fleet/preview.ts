@@ -6,7 +6,7 @@
  * The browser checks pick its situation through `window.rlxPreviewFleet` (e2e/web/helpers.ts):
  * no fleet server, a `fleet.host` setting, or a spawn that rlx refuses with host_unavailable.
  */
-import { previewTerminalBackend } from "../terminal/backend.ts";
+import { PREVIEW_PTY, previewTerminalBackend } from "../terminal/backend.ts";
 import type { ActionOutcome, Board, FleetAgent, FleetBackend, FleetLine, FleetProject, HostSetting, WatchNotice } from "./types.ts";
 
 export interface PreviewFleetOptions {
@@ -47,7 +47,7 @@ function agent(id: string, label: string, role: string, state: string, slot: num
     limitResetsAt: null,
     held: false,
     host: "tmux",
-    target: pane ? { socket: "preview", paneId: pane } : null,
+    target: pane ? { host: "tmux", socket: "preview", paneId: pane } : null,
     cols: pane ? 100 : null,
     rows: pane ? 30 : null,
     ...extra,
@@ -82,6 +82,14 @@ function seed(): FleetProject[] {
       }),
       agent("agt_p3", "tester-login", "tester", "attention", 3, "%3", { detail: "asks: run the e2e suite?", createdAt: "2026-12-07T09:10:00Z" }),
       agent("agt_p4", "reviewer-pricing", "reviewer", "paused", 1, null, { pausedAt: "2026-12-07T09:40:00Z", createdAt: "2026-12-07T09:12:00Z" }),
+      // On rlxd (rlx 0.11.0's mixed fleet): its terminal is a PTY, opened by its id.
+      agent("agt_p7", "reviewer", "reviewer", "working", 2, null, {
+        host: "rlxd",
+        target: { host: "rlxd", ptyId: PREVIEW_PTY },
+        cols: 100,
+        rows: 30,
+        createdAt: "2026-12-07T09:14:00Z",
+      }),
     ]),
     project("prj_preview_api", "demo-api", "blue-heron", [
       agent("agt_p5", "manager", "manager", "limited", 2, "%4", { limitResetsAt: "2026-12-07T14:00:00Z", detail: "limit resets 14:00" }),

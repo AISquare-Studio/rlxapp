@@ -3,7 +3,7 @@
  * rlx's JSON CLI (src-tauri/src/rlx/). These mirror its types. Projects are keyed on
  * `project.id`, never on the codename.
  */
-import type { PaneTarget, TerminalBackend, TerminalStatus } from "../terminal/types.ts";
+import type { PaneTarget, TerminalBackend, TerminalHost, TerminalStatus } from "../terminal/types.ts";
 
 export type Unsubscribe = () => void;
 
@@ -29,9 +29,9 @@ export interface FleetAgent {
   pausedAt: string | null;
   limitResetsAt: string | null;
   held: boolean;
-  /** Which backend shows its terminal: "tmux" or "rlxd". */
-  host: string;
-  /** Its pane, when it has one to show. */
+  /** Which backend shows its terminal: tmux or rlxd (fleet ls's `host`; none means tmux). */
+  host: TerminalHost;
+  /** Its tmux pane or rlxd PTY, when it has one to show: the only kind a view may open. */
   target: PaneTarget | null;
   cols: number | null;
   rows: number | null;

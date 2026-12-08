@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openShell, type ShellOptions } from "./helpers.ts";
+import { noOverflow, openShell, toTree, tree, watchErrors, type ShellOptions } from "./helpers.ts";
 
 // The fleet shell in the browser preview (its made-up fleet, src/fleet/preview.ts): nothing
 // overflows the centre on any screen at 960 and 480 px (the app's minimum width), dark and
@@ -8,58 +8,6 @@ import { openShell, type ShellOptions } from "./helpers.ts";
 // it also writes the PR's shots to docs/gallery/.
 
 const gallery = !!process.env.GALLERY;
-
-function watchErrors(page: Page): string[] {
-  const errors: string[] = [];
-  page.on("console", (msg) => {
-    if (msg.type() === "error") errors.push(msg.text());
-  });
-  page.on("pageerror", (error) => errors.push(error.message));
-  return errors;
-}
-
-/**
- * Nothing sticks out: the page never scrolls sideways, the centre never scrolls sideways, and
- * no part of the centre shows past its right edge (what an ancestor clips doesn't show). A pane
- * wider than its view scrolls inside its own frame, by design. An open dialog stays in the window.
- */
-async function noOverflow(page: Page, width: number, where: string) {
-  const found = await page.evaluate(() => {
-    const out: string[] = [];
-    if (document.documentElement.scrollWidth > window.innerWidth) out.push(`page scrolls sideways: ${document.documentElement.scrollWidth}`);
-    const main = document.querySelector("main");
-    if (!main) return ["no main"];
-    if (main.scrollWidth > main.clientWidth + 1) out.push(`centre scrolls sideways: ${main.scrollWidth} > ${main.clientWidth}`);
-    const edge = main.getBoundingClientRect().right + 0.5;
-    for (const el of main.querySelectorAll<HTMLElement>("*")) {
-      if (el.closest(".term-view")) continue;
-      const rect = el.getBoundingClientRect();
-      if (!rect.width || !rect.height) continue;
-      let right = rect.right;
-      for (let up = el.parentElement; up && up !== main; up = up.parentElement) {
-        const style = getComputedStyle(up);
-        if (style.overflowX !== "visible") right = Math.min(right, up.getBoundingClientRect().right);
-      }
-      if (right > edge) out.push(`${el.tagName.toLowerCase()}.${el.className} ${Math.round(right)} > ${Math.round(edge)}`);
-    }
-    for (const dialog of document.querySelectorAll<HTMLElement>("[role=dialog]")) {
-      const rect = dialog.getBoundingClientRect();
-      if (rect.left < 0 || rect.right > window.innerWidth + 0.5) out.push(`dialog ${Math.round(rect.left)}–${Math.round(rect.right)} outside the window`);
-      if (dialog.scrollWidth > dialog.clientWidth + 1) out.push("dialog scrolls sideways");
-    }
-    return out;
-  });
-  expect(found, `${where} at ${width} px`).toEqual([]);
-}
-
-const tree = (page: Page) => page.getByRole("navigation", { name: "Navigation" });
-
-/** Back to where the fleet's tree is: the sidebar, or the Fleet screen in a narrow window. */
-async function toTree(page: Page, narrow: boolean) {
-  if (!narrow || (await tree(page).isVisible())) return;
-  await page.getByRole("list", { name: "Where you are" }).getByRole("button", { name: "Fleet" }).click();
-  await expect(tree(page)).toBeVisible();
-}
 
 for (const theme of ["dark", "light"] as const) {
   for (const [width, height] of [
@@ -81,7 +29,7 @@ for (const theme of ["dark", "light"] as const) {
 
       // The Fleet screen: an overview beside the sidebar, or the tree itself when narrow.
       await expect(page.getByRole("heading", { level: 1, name: "Fleet" }).or(tree(page).getByTestId("fleet-tree")).first()).toBeVisible();
-      await expect(tree(page).getByTestId("live-count")).toHaveText("4 live");
+      await expect(tree(page).getByTestId("live-count")).toHaveText("5 live");
       await expect(page.locator("[data-pane=left]")).toHaveCount(narrow ? 0 : 1);
       await noOverflow(page, width, "Fleet");
       await shot("61-fleet");

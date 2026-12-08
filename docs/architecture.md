@@ -455,15 +455,15 @@ The test build has the cargo feature `terminal-drive` (src-tauri/src/terminal/dr
 
 ## 20. Fleet shell
 
-rlx.app is the GUI of rlx's TUI: the window opens on the fleet, and everything in it comes from rlx's JSON CLI. The web side is src/fleet/; the core side is src-tauri/src/rlx/, and every rlx call goes through the one runner in src-tauri/src/terminal/fleet.rs.
+rlx.app is the GUI of rlx's TUI: the window opens on the fleet, and everything in it comes from rlx's JSON CLI. The web side is src/fleet/; the core side is src-tauri/src/rlx/, and every rlx call goes through the one runner in src-tauri/src/terminal/fleet.rs, which sets `RLX_HOME` from the one home resolver (src-tauri/src/terminal/home.rs).
 
 **Screens.**
-- *Sidebar* (FleetTree): "Fleet" with the live count, a refresh button and a + menu (Spawn agent…, Refresh now, Show every project / Only projects with agents). Below it, each project with its agents. A project row shows its live count, how many need you and how many are limited, and a ⋯ menu (Manager, Board, Settings). An agent row shows its role icon, label, state chip and account slot. Projects without agents fold into one line. The foot has the Dashboard and Settings, plus Runs only in the browser preview.
+- *Sidebar* (FleetTree): "Fleet" with the live count, a refresh button and a + menu (Spawn agent…, Refresh now, Show every project / Only projects with agents). Below it, each project with its agents. A project row shows its live count, how many need you and how many are limited, and a ⋯ menu (Manager, Board, Settings). An agent row shows its role icon, label, state chip and account slot, and an agent on rlxd carries an "rlxd" mark ("Runs in rlxd"; tmux, the default, is unmarked). Projects without agents fold into one line. The foot has the Dashboard and Settings, plus Runs only in the browser preview.
 - *Project*: tabs Manager · Board · Settings, with Spawn agent.
   - Manager: the team strip and the manager's line, with "Start the manager" when there is none.
   - Board: Doing, Review, Blocked, To do and Other; Done and "Recent updates" fold.
   - Settings: the project's facts and a link to where new agents start.
-- *Agent*: a header with the state chip, role, slot, task, branch and model, plus Details. Below it the agent's real terminal (§19), in one deck for the window. The deck keeps up to 10 views (least recently used closes first), and closes all of them while the window is hidden.
+- *Agent*: a header with the state chip, role, slot, where it runs (tmux or rlxd), task, branch and model, plus Details. Below it the agent's real terminal (§19), in one deck for the window. The deck keeps up to 10 views (least recently used closes first), and closes all of them while the window is hidden.
 - *Spawn* (dialog): Project, Role, Label (optional), Task (the board's open tasks), Account and First message.
 - *No fleet*: "No rlx fleet is running" with `rlx fleet spawn manager` and a copy button.
 - *Narrow windows* (under 720 px): one side at a time. The sidebar collapses into a "Fleet" crumb, and nothing overflows at 480 px (e2e/web/fleet.spec.ts checks every screen at 480 and 960, dark and light).
@@ -486,11 +486,13 @@ rlx.app is the GUI of rlx's TUI: the window opens on the fleet, and everything i
 
 A full read is `project list` plus one `fleet ls` per project. Any other read asks only some projects.
 
-**Activity gate.** A timed read is `ifActive`. Before asking rlx, the core checks tmux's `window_activity`, which moves whenever a pane prints. It skips a project whose panes printed nothing since its last read: no output means nothing changed that `fleet ls` would show. Two exceptions:
+**Activity gate.** A timed read is `ifActive`. Before asking rlx, the core checks tmux's `window_activity`, which moves whenever a pane prints. It skips a project whose panes printed nothing since its last read: no output means nothing changed that `fleet ls` would show. Three exceptions:
 - a project read over 5 min ago is read anyway;
 - a project whose windows changed is added back.
 
-A 10 s grace covers output racing the read. So a quiet fleet costs a `tmux list-panes` or two per timer tick, and no rlx call until a project's last read is 5 min old.
+- a project whose last read listed a running rlxd agent is always read: its PTY prints nothing tmux sees.
+
+A 10 s grace covers output racing the read. So a quiet tmux fleet costs a `tmux list-panes` or two per timer tick, and no rlx call until a project's last read is 5 min old.
 
 **The watcher.** One listen-only tmux control client on the fleet's server:
 
@@ -507,7 +509,7 @@ A 10 s grace covers output racing the read. So a quiet fleet costs a `tmux list-
 | What | argv | Read from the answer |
 |---|---|---|
 | Projects | `project list` | `id`, `codename`, `name`, `nickname`, `root`, `pinned`, `group`, `onboarded_at` |
-| Agents | `fleet ls --all --project=<id>` | `project.id`, `name`, `codename`, `tmux_session`, `spawn_host` (0.11.0); per row: `state`, `detail`, `held`, `tmux_session`, `socket_at`, `host`, `agent.{id, label, role, pane_id, tmux_socket, socket_path, account_slot, task_id, branch, cwd, worktree, persona, created_at, ended_at, exit_status, paused_at}`, `session.{model, effort, limit_resets_at, persona}` |
+| Agents | `fleet ls --all --project=<id>` | `project.id`, `name`, `codename`, `tmux_session`, `spawn_host` (0.11.0); per row: `state`, `detail`, `held`, `tmux_session`, `socket_at`, `host` (0.11.0; missing means tmux), `agent.{id, label, role, pane_id, pty_id (0.11.0), tmux_socket, socket_path, account_slot, task_id, branch, cwd, worktree, persona, created_at, ended_at, exit_status, paused_at}`, `session.{model, effort, limit_resets_at, persona}` |
 | Board | `board --project=<id>` | `tasks[].{id, number, title, status, role, claimed_by, updated_at, detail}`, `events[].{kind, ts, payload.text}` |
 | Stop | `fleet stop --project=<id> [--force] -- <label>` | the outcome |
 | Restart, and Resume of a paused agent | `fleet restart --project=<id> -- <label>` | the outcome |
@@ -522,6 +524,12 @@ An outcome is the command's JSON with exit 0, or rlx's error object (`error`, `r
 - `list-panes -a -F '#{session_name}\t#{window_activity}'` (the activity gate)
 - `list-sessions -F '#{session_id}\t#{session_name}'` (the watcher's session)
 - the watcher's `attach-session`
+
+**rlxd calls** (through `RlxdBackend`, role `tui`, over the lazy connection: connect, ask, let go unless a view holds it):
+- `pty.list`, once per read, and only when a listing has a running rlxd agent (an rlxd row with a `pty_id`, not ended, not held). A PTY rlxd no longer lists is no target; the sizes come from it. If rlxd doesn't answer, the rows keep their targets and opening one says why.
+- An open view's `pty.subscribe`, `pty.screen`, `pty.write` and `pty.resize` (§19).
+
+**Which terminals open.** Every fleet read sets the core's listed-target gate (`Terminals::set_listed`) from what it listed: every project's panes and PTYs, rlxd's included. An agent view may open, type into, size or acknowledge only those, so the webview can't open a pane or PTY the sidebar never showed. src-tauri/src/rlx/tests.rs checks it through this path, on a private tmux server and a private rlxd.
 
 **Actions, and what gates them.** The TUI's agent menu, through `rlx fleet …`:
 - Tell on an agent with a process.

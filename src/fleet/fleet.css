@@ -154,6 +154,13 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* An agent on rlxd: small, muted, by its name (tmux, the default, isn't marked). */
+.fleet-row__host {
+  flex: none;
+  font-family: var(--rlx-font-mono);
+  font-size: var(--rlx-text-sm);
+}
+
 /* The project's ⋯ shows on hover or focus; always where there is no hover. */
 .fleet-row__menu {
   flex: none;

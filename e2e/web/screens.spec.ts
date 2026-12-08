@@ -20,7 +20,7 @@ test("every screen is reachable by clicking from the fleet, where the app opens,
     await expect(page.locator("[role=separator][aria-orientation=vertical]")).toHaveCount(1);
   };
   await expect(page.getByRole("heading", { level: 1, name: "Fleet" })).toBeVisible();
-  await expect(nav.getByTestId("live-count")).toHaveText("4 live");
+  await expect(nav.getByTestId("live-count")).toHaveText("5 live");
   await twoPanes();
 
   // A project: Manager (its team and the manager's terminal), Board, Settings.

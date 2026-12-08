@@ -46,14 +46,3 @@
   background: var(--rlx-surface);
   font-size: var(--rlx-text-sm);
 }
-
-@media (max-width: 640px) {
-  .terms {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 30%) minmax(0, 1fr);
-  }
-
-  .terms__hint {
-    display: none;
-  }
-}

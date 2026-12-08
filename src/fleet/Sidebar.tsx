@@ -11,7 +11,7 @@ import { Icon } from "../ui/Icon.tsx";
 import { MoreMenu } from "../ui/MoreMenu.tsx";
 import { useFleet } from "./context.ts";
 import { RoleIcon, StateChip } from "./look.tsx";
-import { projectCounts, screenProject, stateLabel, useNarrow } from "./model.ts";
+import { HOST_TITLE, projectCounts, screenProject, stateLabel, useNarrow } from "./model.ts";
 import type { FleetProject } from "./types.ts";
 
 /** The fleet's status in a line, when there is something to say. */
@@ -138,12 +138,18 @@ function ProjectRow({ project, folded, onFold, onNavigate, screen }: { project: 
                   type="button"
                   className={`fleet-row fleet-row--agent${current ? " is-active" : ""}`}
                   aria-current={current ? "page" : undefined}
-                  aria-label={`${agent.label}: ${stateLabel(agent.state)}${agent.role ? `, ${agent.role}` : ""}${agent.accountSlot !== null ? `, account #${agent.accountSlot}` : ""}`}
+                  aria-label={`${agent.label}: ${stateLabel(agent.state)}${agent.role ? `, ${agent.role}` : ""}${agent.accountSlot !== null ? `, account #${agent.accountSlot}` : ""}${agent.host === "rlxd" ? ", on rlxd" : ""}`}
                   data-testid="fleet-agent"
                   onClick={() => onNavigate({ name: "agent", projectId: project.id, label: agent.label })}
                 >
                   <RoleIcon role={agent.role} />
                   <span className="fleet-row__name">{agent.label}</span>
+                  {/* tmux is the default host: only an rlxd agent is marked. */}
+                  {agent.host === "rlxd" ? (
+                    <span className="fleet-row__host muted" title={HOST_TITLE.rlxd}>
+                      rlxd
+                    </span>
+                  ) : null}
                   <StateChip state={agent.state} compact />
                   {agent.accountSlot !== null ? <span className="fleet-row__slot muted">#{agent.accountSlot}</span> : null}
                 </button>
