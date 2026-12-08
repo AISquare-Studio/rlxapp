@@ -322,7 +322,8 @@ impl Reply {
 
 /// The one runner every rlx call goes through: `rlx <args>` with the tool environment, stdin
 /// closed, within `limit`. None when it couldn't start, or ran over: a stuck call is let go of
-/// (and reaped when it ends), never killed.
+/// (and reaped when it ends), never killed, since an action past its limit (a spawn, a restart)
+/// may still be finishing what the person asked for.
 ///
 /// It sets `RLX_HOME` to the one home ([`home::of`]), so every rlx call reads the home rlxd is
 /// reached at, whatever the shell named.
@@ -331,6 +332,28 @@ pub fn run<S: AsRef<std::ffi::OsStr>>(
     env: &ToolEnv,
     args: &[S],
     limit: Duration,
+) -> Option<Reply> {
+    run_as(rlx, env, args, limit, false)
+}
+
+/// [`run`] for a read-only call (a listing): one that runs over its limit is killed, then
+/// reaped, so a stuck read never outlives the caller's wait. Nothing it was doing needs
+/// finishing.
+pub fn run_read<S: AsRef<std::ffi::OsStr>>(
+    rlx: &Path,
+    env: &ToolEnv,
+    args: &[S],
+    limit: Duration,
+) -> Option<Reply> {
+    run_as(rlx, env, args, limit, true)
+}
+
+fn run_as<S: AsRef<std::ffi::OsStr>>(
+    rlx: &Path,
+    env: &ToolEnv,
+    args: &[S],
+    limit: Duration,
+    kill_when_over: bool,
 ) -> Option<Reply> {
     let mut command = env.command(rlx);
     if let Some(home) = home::of(env) {
@@ -354,6 +377,9 @@ pub fn run<S: AsRef<std::ffi::OsStr>>(
             Ok(Some(status)) => break status,
             Err(_) => return None,
             Ok(None) if start.elapsed() > limit => {
+                if kill_when_over {
+                    let _ = child.kill();
+                }
                 std::thread::spawn(move || child.wait());
                 return None;
             }
@@ -650,6 +676,58 @@ mod tests {
         let named = shell.clone().with(home::HOME_VAR, "/from/the/shell".into());
         assert_eq!(calls(&named), want("/from/the/shell"));
         assert_eq!(home::of(&named), Some("/from/the/shell".into()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A read past its limit is killed and reaped; an action past its limit is let go of, to
+    /// finish what it was doing.
+    #[cfg(unix)]
+    #[test]
+    fn a_read_past_its_limit_is_killed_and_an_action_is_let_finish() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("rlxapp-slow-rlx-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rlx = dir.join("rlx");
+        let (pid, done) = (dir.join("pid"), dir.join("done"));
+        // A read records its pid and sleeps in that same process (exec); an action sleeps a
+        // second, then marks that it finished.
+        std::fs::write(
+            &rlx,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = finish ]; then sleep 1; touch '{}'; exit 0; fi\n\
+                 echo $$ > '{}'\nexec sleep 30\n",
+                done.display(),
+                pid.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&rlx, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let env = ToolEnv::from_pairs([("PATH", "/usr/bin:/bin")]);
+        let until = |what: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !what() && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            what()
+        };
+
+        assert!(run_read(&rlx, &env, &["read"], Duration::from_millis(300)).is_none());
+        let pid = std::fs::read_to_string(&pid).unwrap().trim().to_owned();
+        // Gone, not a zombie: `kill -0` fails once it is killed and reaped.
+        let gone = || {
+            !std::process::Command::new("kill")
+                .args(["-0", &pid])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        assert!(until(&gone), "the read past its limit is killed and reaped");
+
+        assert!(run(&rlx, &env, &["finish"], Duration::from_millis(100)).is_none());
+        assert!(
+            until(&|| done.exists()),
+            "the action past its limit was let finish"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

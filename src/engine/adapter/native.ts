@@ -17,6 +17,10 @@ export interface NativeAppInfo {
   arch: string;
   /** Launched under the startup probe, to measure the budgets. */
   measuring: boolean;
+  /** This executable's path (Settings › Agents: `<exe> mcp` is the agents' dashboard tools); null when the OS can't say. */
+  exe: string | null;
+  /** `exe` goes when the app quits, so no command should name it (src-tauri/src/lib.rs temporary_exe). */
+  exeTemporary: boolean;
 }
 
 export function nativeAppInfo(): Promise<NativeAppInfo> {
@@ -128,7 +132,15 @@ export function nativeDashboardsApply(op: DashboardOp): Promise<ApplyResult> {
   return invoke<ApplyResult>("dashboards_apply", { op });
 }
 
-/** Every change to the store, whoever made it (the app, or later an agent's tool): the new view. */
+/**
+ * Whether this webview shows: the core looks for the agents' writes to the store (one stat every
+ * 2 s) only while it does, and reads at once when it shows again.
+ */
+export function nativeDashboardsWatch(visible: boolean): Promise<void> {
+  return invoke<void>("dashboards_watch", { visible });
+}
+
+/** Every change to the store, whoever made it (the app, or an agent's tool): the new view. */
 export function nativeOnDashboardsChanged(listener: (view: DashboardsView) => void): Promise<() => void> {
   return listen<DashboardsView>(DASHBOARDS_CHANGED, (event) => listener(event.payload));
 }

@@ -6,11 +6,13 @@ import { nativeDashboards } from "./native.ts";
 const adapter = vi.hoisted(() => ({
   listen: vi.fn<(listener: (view: unknown) => void) => Promise<() => void>>(),
   apply: vi.fn<(op: unknown) => Promise<unknown>>(),
+  watch: vi.fn<(visible: boolean) => Promise<void>>(() => Promise.resolve()),
 }));
 
 vi.mock("../../engine/adapter/native.ts", () => ({
   nativeDashboardsRead: () => Promise.resolve(null),
   nativeDashboardsApply: (op: unknown) => adapter.apply(op),
+  nativeDashboardsWatch: (visible: boolean) => adapter.watch(visible),
   nativeOnDashboardsChanged: (listener: (view: unknown) => void) => adapter.listen(listener),
 }));
 
@@ -46,6 +48,28 @@ describe("the app's dashboards backend", () => {
     const off = nativeDashboards().subscribe(() => {});
     await vi.waitFor(() => expect(logged).toHaveBeenCalledWith("dashboards: no change events", expect.any(TypeError)));
     off();
+  });
+
+  it("tells the core whether the page shows while anyone listens, so it looks for agents' writes only then", () => {
+    adapter.listen.mockResolvedValue(() => {});
+    adapter.watch.mockClear();
+    let hidden = false;
+    vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
+    const backend = nativeDashboards();
+    const offA = backend.subscribe(() => {});
+    const offB = backend.subscribe(() => {});
+    expect(adapter.watch.mock.calls).toEqual([[true]]);
+    hidden = true;
+    document.dispatchEvent(new Event("visibilitychange"));
+    hidden = false;
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(adapter.watch.mock.calls).toEqual([[true], [false], [true]]);
+    offA();
+    expect(adapter.watch).toHaveBeenCalledTimes(3);
+    offB();
+    expect(adapter.watch.mock.calls.at(-1)).toEqual([false]);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(adapter.watch).toHaveBeenCalledTimes(4);
   });
 
   it("turns the core's refusal, a string, into an Error with its sentence", async () => {

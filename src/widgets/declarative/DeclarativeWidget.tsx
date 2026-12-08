@@ -5,6 +5,7 @@
  * plain strings and numbers first. Links are buttons that ask the core to open them.
  */
 import { Component, useMemo, type ReactNode } from "react";
+import type { PushedState } from "../../core/dashboards/types.ts";
 import { linkHost, validateSpec, type WidgetSpec } from "../../core/widgetSpec.ts";
 import { useNow, useWidgetData } from "../../engine/hooks.ts";
 import { useApp } from "../../state/context.ts";
@@ -282,8 +283,35 @@ export function DeclarativeBody({ spec, data, onOpenLink }: { spec: WidgetSpec; 
 
 const EVERY_LABEL = (min: number) => (min % 60 === 0 ? `every ${min / 60} h` : `every ${min} min`);
 
-/** A declarative widget on Home: its status line, its ⋯ menu, and its layout. */
-export function DeclarativeWidget({ widget }: { widget: WidgetInstance }) {
+/**
+ * A pushed widget on Home: the data its agent pushed last, or its empty state until the first
+ * push. Who it is from shows; when it was updated is behind the reveal (hover or focus). It has no
+ * refresh of its own, so no Refresh now.
+ */
+function PushedWidget({ spec, pushed, open }: { spec: WidgetSpec; pushed: { state?: PushedState; by: string }; open: OpenLink }) {
+  const now = useNow(30_000);
+  const at = pushed.state ? Date.parse(pushed.state.pushedAt) : Number.NaN;
+  return (
+    <div className="decl-widget" data-testid="declarative-widget" data-source="pushed">
+      <div className="widget__meta-row">
+        <p className="widget__meta reveal-host" data-testid="decl-meta" tabIndex={0}>
+          <span>From {pushed.by}</span>
+          <span className="reveal widget__meta-more" data-testid="decl-updated">
+            {Number.isFinite(at) ? `updated ${ago(now, at)}` : "nothing pushed yet"}
+          </span>
+        </p>
+        {spec.link ? <MoreMenu label={`More actions for ${spec.title}`} items={[{ label: `Open ${linkHost(spec.link)}`, onSelect: () => open(spec.link ?? "") }]} /> : null}
+      </div>
+      <DeclarativeBody spec={spec} data={pushed.state?.data ?? null} onOpenLink={open} />
+    </div>
+  );
+}
+
+/**
+ * A declarative widget on Home: its status line, its ⋯ menu, and its layout. `pushed` is the
+ * store's word on a pushed widget: its data and who made it.
+ */
+export function DeclarativeWidget({ widget, pushed }: { widget: WidgetInstance; pushed?: { state?: PushedState; by: string } }) {
   const { state, core, demo, toast } = useApp();
   const checked = useMemo(() => validateSpec(widget.spec), [widget.spec]);
   // The core's gate on load and every refresh: the validator, then a read-only tool.
@@ -319,6 +347,7 @@ export function DeclarativeWidget({ widget }: { widget: WidgetInstance }) {
       else toast(demo ? `Would open ${linkHost(url)} in your browser (the preview opens no links).` : `Opening ${linkHost(url)} in your browser.`, "info");
     });
   };
+  if (spec.source.kind === "pushed") return <PushedWidget spec={spec} pushed={pushed ?? { by: "an agent" }} open={open} />;
   const first = data === null && status === "refreshing";
   return (
     <div className="decl-widget" data-testid="declarative-widget">
@@ -337,7 +366,8 @@ export function DeclarativeWidget({ widget }: { widget: WidgetInstance }) {
           )}
           <span className="reveal widget__meta-more">
             {lastRefresh === "same" ? `${ago(now, fetchedAt ?? now)} · ` : lastRefresh === "new" ? "no Claude usage · " : ""}
-            {EVERY_LABEL(spec.refresh.everyMin)} · {spec.mode}
+            {spec.refresh ? `${EVERY_LABEL(spec.refresh.everyMin)} · ` : ""}
+            {spec.mode}
           </span>
         </p>
         <MoreMenu

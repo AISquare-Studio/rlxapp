@@ -60,7 +60,7 @@ test("every screen is reachable by clicking from the fleet, where the app opens,
   await nav.getByRole("button", { name: "Settings" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
   await twoPanes();
-  await expect(page.locator(".settings__section h2")).toHaveText(["Appearance", "Developer", "About"]);
+  await expect(page.locator(".settings__section h2")).toHaveText(["Appearance", "Developer", "Agents", "About"]);
   await expect(page.getByRole("switch", { name: /Developer mode/ })).toHaveCount(0);
   expect(errors).toEqual([]);
 });

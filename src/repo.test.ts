@@ -36,6 +36,8 @@ describe("source rules", () => {
         .filter((line) => /rlxapp/.test(line))
         .filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line))
         .filter((line) => !/github\.com\/AISquare-Studio\/rlxapp/.test(line))
+        // The executable's own path: the agents' register command must name the real file.
+        .filter((line) => !/\/Contents\/MacOS\/rlxapp"/.test(line))
         .map((line) => `${path}: ${line.trim()}`),
     );
     expect(offenders).toEqual([]);

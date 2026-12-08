@@ -413,3 +413,26 @@ describe("FakeCore widget data jobs", () => {
     expect(core.snapshot()).toBe(before);
   });
 });
+
+describe("pushed widgets", () => {
+  const pushed = (mode: "silent" | "loud") => {
+    const { refresh: _refresh, ...rest } = structuredClone(OPEN_PRS_SPEC);
+    return { ...rest, mode, title: `Builds (${mode})`, source: { kind: "pushed" as const } };
+  };
+
+  it("pass the core's gate with no connector to check, and a loud one notifies once per new push", async () => {
+    const dashboards = new MemoryDashboards({ seed: { migrated: true } });
+    const { core } = make({ dashboards, settings: { widgets: [] } });
+    await dashboardsOf(core);
+    const maker = "agent:prj_a.coder-1" as const;
+    const loud = dashboards.applyAs({ op: "add_widget", widget: { kind: "declarative", spec: pushed("loud") } }, maker).id as string;
+    const quiet = dashboards.applyAs({ op: "add_widget", widget: { kind: "declarative", spec: pushed("silent") } }, maker).id as string;
+    await vi.waitFor(() => expect(core.snapshot().dashboards?.widgets).toHaveLength(2));
+    expect(core.snapshot().widgetProblems).toEqual({});
+    dashboards.applyAs({ op: "push_data", id: loud, data: { items: [] } }, maker);
+    dashboards.applyAs({ op: "push_data", id: quiet, data: { items: [] } }, maker);
+    await vi.waitFor(() => expect(core.snapshot().notices.map((n) => n.title)).toEqual(["Builds (loud)"]));
+    // Its link opens only while its pushed data shows it.
+    expect(await core.openLink(loud, "https://github.com/o/r/pull/1")).toBe(false);
+  });
+});

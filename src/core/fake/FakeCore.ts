@@ -14,7 +14,7 @@ import type { Engine, RunEvent, RunId, Seq, Unsubscribe } from "../../engine/typ
 import type { Notice, Settings, WidgetInstance } from "../../state/model.ts";
 import { asInstance } from "../dashboards/select.ts";
 import { MemoryDashboards } from "./dashboards.ts";
-import type { ApplyResult, BuiltinWidget, DashboardBackend, DashboardOp, DashboardsView, LegacyWidget } from "../dashboards/types.ts";
+import type { ApplyResult, BuiltinWidget, DashboardBackend, DashboardOp, DashboardsView, DeclarativeWidget, LegacyWidget } from "../dashboards/types.ts";
 import type { DeviceStore } from "../device.ts";
 import { MemoryHostStore, type HostStore } from "../host.ts";
 import { newRunId, nextId } from "../ids.ts";
@@ -111,6 +111,8 @@ export class FakeCore implements Core {
   private readonly chime: () => void;
   /** Each declarative widget's spec as last gated, so a view that didn't change it doesn't gate it again. */
   private readonly gated = new Map<string, string>();
+  /** Each pushed widget's last push seen, so a loud one notifies once per new push (not for the push it had at start). */
+  private readonly pushes = new Map<string, string | null>();
   private migrating = false;
 
   constructor(options: FakeCoreOptions) {
@@ -169,11 +171,22 @@ export class FakeCore implements Core {
     for (const widget of view.widgets) {
       if (widget.kind !== "declarative") continue;
       const key = JSON.stringify(widget.spec);
+      this.notePush(widget);
       if (this.gated.get(widget.id) === key) continue;
       this.gated.set(widget.id, key);
       void this.checkWidget(asInstance(widget));
     }
     this.reconcile(view);
+  }
+
+  /** A loud pushed widget notifies when its agent pushes new data, as a loud refresh that finds new data does. */
+  private notePush(widget: DeclarativeWidget): void {
+    if (widget.spec.source?.kind !== "pushed") return;
+    const at = widget.state?.pushedAt ?? null;
+    const seen = this.pushes.get(widget.id);
+    this.pushes.set(widget.id, at);
+    if (seen === undefined || at === null || at === seen) return;
+    if (widget.spec.mode === "loud") this.notify(widget.id, widget.spec.title, "New data on the Dashboard.");
   }
 
   async applyDashboards(op: DashboardOp): Promise<ApplyResult> {
@@ -379,14 +392,16 @@ export class FakeCore implements Core {
 
   /**
    * The core's gate for a spec: the strict validator, then its source, which must use one of that
-   * connector's read tools. A spec that shows an agent's output is refused: rlx.app has no agents
-   * of its own now (deprecated/README.md).
+   * connector's read tools. A pushed spec reads nothing: its data is what its agent pushed (the
+   * store keeps it). A spec that shows an agent's output is refused: rlx.app has no agents of its
+   * own now (deprecated/README.md).
    */
   private async checkSpec(raw: unknown): Promise<WidgetSpec> {
     const result = validateSpec(raw);
     if (!result.ok) throw new WidgetSpecError(result.errors);
     const spec = result.spec;
     const source = spec.source;
+    if (source.kind === "pushed") return spec;
     if (source.kind !== "connector") throw new WidgetSpecError([{ path: "source", message: "must read a connector: widgets that show an agent's output aren't available" }]);
     const connectors = await this.engine.connectors();
     const tool = connectors.find((c) => c.id === source.connector)?.tools.find((t) => t.name === source.tool);
@@ -408,6 +423,8 @@ export class FakeCore implements Core {
   async previewWidget(raw: WidgetSpec): Promise<unknown> {
     const spec = await this.checkSpec(raw);
     const job = specJob(spec);
+    // A pushed widget's data comes from its agent: nothing to run.
+    if (!job) return null;
     const id = newRunId();
     await this.engine.run({ id, kind: job.kind, prompt: job.prompt, mount: job.mount, call: job.call, needsConnectors: jobConnectors(job), persist: false, account: job.account });
     const finished = await this.untilFinished(id);
@@ -429,8 +446,10 @@ export class FakeCore implements Core {
     if (!link || widget?.kind !== "declarative") return false;
     const checked = validateSpec(widget.spec);
     if (!checked.ok) return false;
-    // A click can't be verified, so only a link the widget is showing now opens (§5.2).
-    if (!linksIn(checked.spec, this.state.widgetData[widgetId]?.data).includes(link)) return false;
+    // A click can't be verified, so only a link the widget is showing now opens (§5.2): a pushed
+    // widget shows what its agent pushed (in the store), any other its last refresh.
+    const data = checked.spec.source.kind === "pushed" ? widget.state?.data : this.state.widgetData[widgetId]?.data;
+    if (!linksIn(checked.spec, data).includes(link)) return false;
     // The engine hands it to the system browser; main never opens a window itself.
     await this.engine.openLink(link);
     return true;

@@ -71,11 +71,11 @@ describe("App", () => {
     expect(screen.queryByRole("switch", { name: /Developer mode/ })).toBeNull();
   });
 
-  it("keeps only Appearance (with the terminal font), Developer (where new agents start, the engine home) and About in Settings", async () => {
+  it("keeps only Appearance (with the terminal font), Developer (where new agents start, the engine home), Agents (the dashboard tools) and About in Settings", async () => {
     await renderApp();
     fireEvent.click(within(await screen.findByRole("navigation", { name: "Navigation" })).getByRole("button", { name: "Settings" }));
     const headings = [...document.querySelectorAll(".settings__section h2")].map((h) => h.textContent);
-    expect(headings).toEqual(["Appearance", "Developer", "About"]);
+    expect(headings).toEqual(["Appearance", "Developer", "Agents", "About"]);
     expect(screen.getByLabelText(/Engine home/)).toBeTruthy();
     expect(screen.getByLabelText("Terminal font family")).toBeTruthy();
     expect(screen.getByLabelText("Terminal font size")).toBeTruthy();

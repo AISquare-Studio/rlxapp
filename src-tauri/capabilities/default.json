@@ -25,6 +25,7 @@
     "allow-fleet-host",
     "allow-fleet-set-host",
     "allow-dashboards-read",
-    "allow-dashboards-apply"
+    "allow-dashboards-apply",
+    "allow-dashboards-watch"
   ]
 }

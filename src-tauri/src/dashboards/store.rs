@@ -11,6 +11,11 @@
 //!   timers' state and the migration are the person's alone ([`AGENT_OPS`]).
 //! - **A file it can't read** is never written over: it is renamed to `dashboards.json.bad-<ms>`,
 //!   the store starts empty, and the view's `notice` says so once.
+//! - **Many processes.** The app and any number of agents' tool servers (`rlx mcp`) write the
+//!   same file. Every write takes an advisory lock on `dashboards.json.lock` beside it, reads the
+//!   file again under the lock, applies the op to what it read and writes it back, so no change
+//!   is ever lost. The file counts its writes (`rev`), whoever made them. [`Dashboards::sync`]
+//!   notices another process's write (the app's watcher calls it) and announces it.
 
 use super::catalog;
 use super::spec::{self, SpecError, error_line, is_control, js_trim};
@@ -22,9 +27,15 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 pub const STORE_VERSION: u32 = 1;
 pub const FILE_NAME: &str = "dashboards.json";
+/// The advisory lock every writer takes, beside the file. Never removed: removing a lock file
+/// another process has open would let two writers in at once.
+pub const LOCK_NAME: &str = "dashboards.json.lock";
+/// How long a write waits for other processes' writes to finish.
+const LOCK_WAIT: Duration = Duration::from_secs(10);
 pub const MAX_DASHBOARDS: usize = 50;
 pub const MAX_WIDGETS: usize = 200;
 pub const MAX_PENDING: usize = 100;
@@ -36,9 +47,14 @@ pub const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_NAME: usize = 60;
 /// An agent's label, in characters.
 pub const MAX_LABEL: usize = 64;
+/// The data an agent pushes to a widget, as `JSON.stringify` writes it.
+pub const MAX_DATA_BYTES: usize = 64 * 1024;
+/// How deep pushed data may nest (an array or object in another counts one more). The file
+/// holds it four levels down, and serde_json reads at most 128 levels: this keeps far clear.
+pub const MAX_DATA_DEPTH: usize = 32;
 
 /// The ops an agent may send. Everything else is the person's, in the app.
-pub const AGENT_OPS: [&str; 10] = [
+pub const AGENT_OPS: [&str; 11] = [
     "create_dashboard",
     "rename_dashboard",
     "clone_dashboard",
@@ -49,6 +65,7 @@ pub const AGENT_OPS: [&str; 10] = [
     "move_widget",
     "resize_widget",
     "request_delete",
+    "push_data",
 ];
 
 pub const AGENT_REFUSED: &str = "Only the person using the app can do that.";
@@ -62,6 +79,19 @@ const NO_DASHBOARD: &str = "That dashboard isn't there any more.";
 const NO_WIDGET: &str = "That widget isn't there any more.";
 const NO_REQUEST: &str = "That request isn't there any more.";
 const NOT_ON_IT: &str = "That widget isn't on this dashboard.";
+pub const BUSY: &str =
+    "Another rlx process is still saving your dashboards. Try again in a moment.";
+/// Another process left a file this rlx can't read (a newer rlx's, or one edited by hand).
+pub const CHANGED_UNREADABLE: &str = "Your dashboards file was changed in a way this rlx can't read, so it won't write over it. Restart rlx to set it aside.";
+pub const NOT_PUSHED: &str = "Only a widget whose source is pushed takes pushed data.";
+pub const NOT_CREATOR: &str = "Only the agent that made this widget can push its data.";
+pub const DATA_TOO_LARGE: &str = "That data is over 64 KB, so it wasn't saved.";
+pub const DATA_TOO_DEEP: &str = "That data nests deeper than 32 levels (arrays and objects inside each other), so it wasn't saved.";
+/// The file this process last read or wrote is gone (another program moved or deleted it).
+pub const VANISHED: &str = "Your dashboards file was moved or deleted outside rlx. rlx still shows what it had, and your next change saves it again.";
+/// The last check before a write: what would be written must read back.
+pub const WOULD_NOT_READ_BACK: &str =
+    "That change would leave a dashboards file rlx can't read back, so it wasn't made.";
 
 // ---- the file's shape ------------------------------------------------------------------------
 
@@ -162,7 +192,19 @@ pub enum Body {
     },
     Declarative {
         spec: Value,
+        /// A pushed widget's data: `{ "data": …, "pushedAt": "…Z" }`, from its creator's
+        /// `push_data`. Absent until the first push.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<Value>,
     },
+}
+
+/// Is this spec's source `pushed` (its data comes from its creator's `push_data`)?
+pub fn is_pushed(spec: &Value) -> bool {
+    spec.get("source")
+        .and_then(|source| source.get("kind"))
+        .and_then(Value::as_str)
+        == Some("pushed")
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -195,6 +237,10 @@ pub struct Pending {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StoreFile {
     pub version: u32,
+    /// Counts the file's writes, whoever made them (the app, or an agent's tool server): each
+    /// write has its own. A file without one (written before it was kept) reads as 0.
+    #[serde(default)]
+    pub rev: u64,
     #[serde(default)]
     pub migrated: bool,
     #[serde(default)]
@@ -209,6 +255,7 @@ impl Default for StoreFile {
     fn default() -> Self {
         Self {
             version: STORE_VERSION,
+            rev: 0,
             migrated: false,
             dashboards: vec![],
             widgets: vec![],
@@ -217,11 +264,13 @@ impl Default for StoreFile {
     }
 }
 
-/// What the UI reads: the file, this launch's write count, the stored widgets that fail
-/// today's checks (never run; their tiles say why) and the one-time notice.
+/// What the UI reads: the file, its rev, the stored widgets that fail today's checks (never run;
+/// their tiles say why) and the one-time notice.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct View {
     pub version: u32,
+    /// Higher for every change this process sees, its own or another's: the file's write count,
+    /// plus one, plus the notices acknowledged this launch (an ack writes nothing).
     pub rev: u64,
     pub migrated: bool,
     pub dashboards: Vec<Dashboard>,
@@ -348,6 +397,12 @@ pub enum Op {
         action: PendingAction,
         target: String,
     },
+    /// A pushed widget's new data, from the agent that made it.
+    PushData {
+        id: String,
+        #[serde(default)]
+        data: Value,
+    },
     /// The app's Delete (`confirm`) or Keep: the only way a requested delete happens.
     ResolvePending {
         id: String,
@@ -378,6 +433,7 @@ impl Op {
             Self::MoveWidget { .. } => "move_widget",
             Self::ResizeWidget { .. } => "resize_widget",
             Self::RequestDelete { .. } => "request_delete",
+            Self::PushData { .. } => "push_data",
             Self::ResolvePending { .. } => "resolve_pending",
             Self::Migrate { .. } => "migrate",
             Self::AckNotice => "ack_notice",
@@ -529,7 +585,7 @@ fn problem(widget: &Widget) -> Option<String> {
             Err(errors) => errors,
             Ok(_) => catalog::check_state(widget_type, state.as_ref()),
         },
-        Body::Declarative { spec } => spec::validate_spec(spec).err().unwrap_or_default(),
+        Body::Declarative { spec, .. } => spec::validate_spec(spec).err().unwrap_or_default(),
     };
     (!errors.is_empty()).then(|| error_line(&errors))
 }
@@ -553,18 +609,44 @@ type Clock = Box<dyn Fn() -> u64 + Send + Sync>;
 type OnChange = Box<dyn Fn(&View) + Send + Sync>;
 
 struct Inner {
+    /// The file as last read or written, made consistent ([`tidy`]).
     file: StoreFile,
-    rev: u64,
+    /// Notices acknowledged this launch: an ack changes the view but writes nothing.
+    acks: u64,
     problems: BTreeMap<String, String>,
     notice: Option<String>,
     /// Set when the file couldn't be opened, or couldn't be set aside: nothing is written then,
     /// and every change is refused with this sentence.
     read_only: Option<&'static str>,
+    /// The file's size, time and identity when it was last read or written: the watcher's cheap
+    /// test for another process's write ([`Dashboards::sync`]).
+    seen: Option<Signature>,
+    /// The file went away after this process saw it ([`VANISHED`]): what it had is kept, not
+    /// taken as empty, until a file is read or written again.
+    kept: bool,
+    /// The file was last found unreadable ([`CHANGED_UNREADABLE`]). If it then goes away, that is
+    /// the app setting it aside and starting fresh: what this process had from before is stale.
+    found_unreadable: bool,
 }
 
-/// The store. One per app; the UI's commands and (later) the agents' tools share it.
+/// What opening the store does with a file this rlx can't read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OnUnreadable {
+    /// The app, holding the lock: set it aside, start fresh, and say so.
+    SetAside,
+    /// The app, while another process holds the lock: leave it (setting it aside unlocked could
+    /// rename a writer's fresh file) and say so ([`CHANGED_UNREADABLE`]).
+    Say,
+    /// The agents' tool server: leave it, say nothing (the notice is the app's).
+    Leave,
+}
+
+/// The store. One per process; in the app, the UI's commands and the watcher share it, and each
+/// agent's tool server has its own on the same file.
 pub struct Dashboards {
     path: PathBuf,
+    /// How long a write waits for the lock ([`LOCK_WAIT`]).
+    lock_wait: Duration,
     now: Clock,
     on_change: Option<OnChange>,
     inner: Mutex<Inner>,
@@ -580,28 +662,154 @@ enum Outcome {
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// A file's size, modification time and (on Unix) inode: each write renames a new file over
+/// the old one, so a write by any process changes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Signature {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    inode: u64,
+}
+
+fn signature(path: &Path) -> Option<Signature> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some(Signature {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+        #[cfg(unix)]
+        inode: std::os::unix::fs::MetadataExt::ino(&meta),
+    })
+}
+
+/// The advisory lock on [`LOCK_NAME`], held until dropped (closing the file releases it).
+struct FileLock(#[allow(dead_code)] std::fs::File);
+
+/// Takes the lock beside `path`: exclusive for a write, shared for a read. Waits up to `wait`
+/// for other processes' writes to finish (each holds it for one write: milliseconds).
+fn lock_beside(path: &Path, exclusive: bool, wait: Duration) -> Result<FileLock, String> {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_file_name(LOCK_NAME))
+        .map_err(|e| format!("rlx couldn't save your dashboards: {e}"))?;
+    let start = Instant::now();
+    let mut pause = Duration::from_millis(1);
+    loop {
+        let tried = if exclusive {
+            file.try_lock()
+        } else {
+            file.try_lock_shared()
+        };
+        match tried {
+            Ok(()) => return Ok(FileLock(file)),
+            Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < wait => {
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(Duration::from_millis(4));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => return Err(BUSY.into()),
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(format!("rlx couldn't save your dashboards: {e}"));
+            }
+        }
+    }
+}
+
+/// The file as it is on disk now: None when there is none, an error when it can't be read or
+/// isn't a store this rlx reads.
+fn read_file(path: &Path) -> Result<Option<StoreFile>, &'static str> {
+    match std::fs::read(path) {
+        Ok(bytes) => parse(&bytes).map(Some).ok_or(CHANGED_UNREADABLE),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(UNREADABLE),
+    }
+}
+
+/// How deep `value` nests: 0 for a number, string, bool or null; one more for each array or
+/// object around it.
+pub fn depth(value: &Value) -> usize {
+    match value {
+        Value::Array(items) => 1 + items.iter().map(depth).max().unwrap_or(0),
+        Value::Object(map) => 1 + map.values().map(depth).max().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// The file as a write writes it. Whatever an op let through, it is refused when it wouldn't
+/// read back (serde_json reads at most 128 levels deep, for one): the next process to open it
+/// would set it aside, and the person would see nothing.
+pub(super) fn encode(file: &StoreFile) -> Result<Vec<u8>, String> {
+    let bytes = serde_json::to_vec_pretty(file)
+        .map_err(|e| format!("rlx couldn't save your dashboards: {e}"))?;
+    if parse(&bytes).is_none() {
+        return Err(WOULD_NOT_READ_BACK.into());
+    }
+    Ok(bytes)
+}
+
+fn parse(bytes: &[u8]) -> Option<StoreFile> {
+    serde_json::from_slice::<StoreFile>(bytes)
+        .ok()
+        .filter(|f| f.version == STORE_VERSION)
+}
+
 impl Dashboards {
-    /// Opens (or starts) the store in `dir`. `now` gives milliseconds since the epoch;
-    /// `on_change` hears every change, whoever made it, after it is written.
+    /// Opens (or starts) the store in `dir`, as the app: a file this rlx can't read is set
+    /// aside, with a notice. `now` gives milliseconds since the epoch; `on_change` hears every
+    /// change, whoever made it, after it is written.
     pub fn open(dir: PathBuf, now: Clock, on_change: Option<OnChange>) -> Self {
+        Self::open_as(dir, now, on_change, true)
+    }
+
+    /// Opens the store as the agents' tool server: a file this rlx can't read is never set
+    /// aside or written over (setting it aside, and saying so, is the app's), so every read and
+    /// write is refused until it reads again.
+    pub fn open_for_tools(dir: PathBuf, now: Clock) -> Self {
+        Self::open_as(dir, now, None, false)
+    }
+
+    fn open_as(dir: PathBuf, now: Clock, on_change: Option<OnChange>, set_aside: bool) -> Self {
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join(FILE_NAME);
-        remove_temps(&dir);
-        let (file, notice, read_only) = load(&path, now());
-        let mut inner = Inner {
-            file,
-            rev: 1,
-            problems: BTreeMap::new(),
-            notice,
-            read_only,
+        // Tried once, never waited for: the app's window waits on this. Under the lock no other
+        // process is writing, so a temp file is a crashed write's; while another holds it, the
+        // temp files and an unreadable file are left for the next open.
+        let lock = lock_beside(&path, true, Duration::ZERO);
+        let busy = matches!(&lock, Err(why) if why == BUSY);
+        if lock.is_ok() {
+            remove_temps(&dir);
+        }
+        let on_unreadable = match (set_aside, busy) {
+            (false, _) => OnUnreadable::Leave,
+            (true, true) => OnUnreadable::Say,
+            (true, false) => OnUnreadable::SetAside,
         };
-        tidy(&mut inner.file);
-        inner.problems = problems(&inner.file);
+        let (mut file, notice, read_only) = load(&path, now(), on_unreadable);
+        // Left unreadable (only ever with an empty start, so a normal open reads the file once).
+        let found_unreadable = on_unreadable != OnUnreadable::SetAside
+            && file == StoreFile::default()
+            && matches!(read_file(&path), Err(CHANGED_UNREADABLE));
+        let seen = signature(&path);
+        drop(lock);
+        tidy(&mut file);
+        let problems = problems(&file);
         Self {
             path,
+            lock_wait: LOCK_WAIT,
             now,
             on_change,
-            inner: Mutex::new(inner),
+            inner: Mutex::new(Inner {
+                file,
+                acks: 0,
+                problems,
+                notice,
+                read_only,
+                seen,
+                kept: false,
+                found_unreadable,
+            }),
         }
     }
 
@@ -610,12 +818,103 @@ impl Dashboards {
         &self.path
     }
 
+    /// This store, waiting `wait` for the lock instead (the tests' busy case).
+    #[cfg(test)]
+    pub fn with_lock_wait(mut self, wait: Duration) -> Self {
+        self.lock_wait = wait;
+        self
+    }
+
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     pub fn view(&self) -> View {
         view_of(&self.lock())
+    }
+
+    /// Reads the file again if another process wrote it since this one last read or wrote it
+    /// (its size, time or inode changed: one stat), and announces the change. True when there
+    /// was one. A file this rlx can't read now is left for the next write to refuse.
+    pub fn sync(&self) -> bool {
+        let now = signature(&self.path);
+        if self.lock().seen == now {
+            return false;
+        }
+        self.reload()
+    }
+
+    /// Reads the file again under the shared lock and announces a change. True when there was
+    /// one.
+    pub fn reload(&self) -> bool {
+        self.read_fresh().unwrap_or(false)
+    }
+
+    /// [`Self::reload`], saying why when the file can't be read now (the lock held too long, or
+    /// a file this rlx can't read). The agents' tools read so before they answer, and refuse
+    /// rather than answer from an old or empty copy.
+    pub fn read_fresh(&self) -> Result<bool, String> {
+        let view = {
+            let mut inner = self.lock();
+            if let Some(why) = inner.read_only {
+                return Err(why.into());
+            }
+            let _lock = lock_beside(&self.path, false, self.lock_wait)?;
+            if !self.reread(&mut inner)? {
+                return Ok(false);
+            }
+            view_of(&inner)
+        };
+        if let Some(on_change) = &self.on_change {
+            on_change(&view);
+        }
+        Ok(true)
+    }
+
+    /// Takes in the file as it is on disk (under the lock). True when it differs from what this
+    /// process had. Its rev never goes back: a file whose count is lower (edited by hand, or
+    /// written by an rlx before the count) gets a higher one.
+    fn reread(&self, inner: &mut Inner) -> Result<bool, &'static str> {
+        let had_file = inner.seen.is_some() || inner.kept;
+        inner.seen = signature(&self.path);
+        let read = read_file(&self.path);
+        if matches!(read, Err(CHANGED_UNREADABLE)) {
+            inner.found_unreadable = true;
+        }
+        let Some(mut file) = read? else {
+            // Gone since this process saw it: never taken as an empty store. What it had stays
+            // (said once), and the next write saves it again. Gone after it was found unreadable,
+            // it is the app's set-aside: the fresh store is taken in, never the stale copy.
+            let set_aside = std::mem::take(&mut inner.found_unreadable);
+            if had_file && !set_aside && inner.file != StoreFile::default() {
+                if inner.kept {
+                    return Ok(false);
+                }
+                inner.kept = true;
+                inner.notice = Some(VANISHED.into());
+                return Ok(true);
+            }
+            return self.take_in(inner, StoreFile::default());
+        };
+        inner.kept = false;
+        inner.found_unreadable = false;
+        // It reads again: the notice that it couldn't goes.
+        let unsaid = inner.notice.as_deref() == Some(CHANGED_UNREADABLE) && {
+            inner.notice = None;
+            true
+        };
+        tidy(&mut file);
+        Ok(self.take_in(inner, file)? || unsaid)
+    }
+
+    fn take_in(&self, inner: &mut Inner, mut file: StoreFile) -> Result<bool, &'static str> {
+        if file == inner.file {
+            return Ok(false);
+        }
+        file.rev = file.rev.max(inner.file.rev + 1);
+        inner.problems = problems(&file);
+        inner.file = file;
+        Ok(true)
     }
 
     /// Applies one op as `actor`: checked, written atomically, then announced. A refusal is one
@@ -629,63 +928,116 @@ impl Dashboards {
         if actor.is_agent() && !AGENT_OPS.contains(&op.name()) {
             return Err(AGENT_REFUSED.into());
         }
-        let (view, id) = {
-            let mut inner = self.lock();
-            if matches!(op, Op::AckNotice) {
+        if matches!(op, Op::AckNotice) {
+            let view = {
+                let mut inner = self.lock();
                 if inner.notice.take().is_none() {
                     return Ok(Applied {
                         view: view_of(&inner),
                         id: None,
                     });
                 }
-                inner.rev += 1;
-                (view_of(&inner), None)
-            } else {
-                if let Some(why) = inner.read_only {
-                    return Err(why.into());
-                }
-                let mut file = inner.file.clone();
-                let now = timestamp((self.now)());
-                match run(&mut file, op, actor, &now)? {
-                    Outcome::Same(id) => {
-                        return Ok(Applied {
-                            view: view_of(&inner),
-                            id,
-                        });
-                    }
-                    Outcome::Write(id) => {
-                        caps(&inner.file, &file)?;
-                        let bytes = serde_json::to_vec_pretty(&file)
-                            .map_err(|e| format!("rlx couldn't save your dashboards: {e}"))?;
-                        // Over 2 MB only refuses a change that makes the file larger: one already
-                        // over (edited by hand) can still shrink.
-                        if bytes.len() > MAX_FILE_BYTES
-                            && serde_json::to_vec_pretty(&inner.file).map_or(0, |b| b.len())
-                                < bytes.len()
-                        {
-                            return Err("That change would make the dashboards file larger than 2 MB, so it wasn't made.".into());
-                        }
-                        write_atomically(&self.path, &bytes)
-                            .map_err(|e| format!("rlx couldn't save your dashboards: {e}"))?;
-                        inner.problems = problems(&file);
-                        inner.file = file;
-                        inner.rev += 1;
-                        (view_of(&inner), id)
-                    }
-                }
+                inner.acks += 1;
+                view_of(&inner)
+            };
+            if let Some(on_change) = &self.on_change {
+                on_change(&view);
             }
+            return Ok(Applied { view, id: None });
+        }
+        self.apply_with(actor, |_| Ok(vec![op]))
+    }
+
+    /// Applies the ops `build` makes from the file as it is now (read again under the lock, so
+    /// an edit built on the current value, such as an agent's partial config, loses nothing),
+    /// all or none, in one write. The id is the first one an op made.
+    pub fn apply_with(
+        &self,
+        actor: &Actor,
+        build: impl FnOnce(&StoreFile) -> Result<Vec<Op>, String>,
+    ) -> Result<Applied, String> {
+        if let Actor::Agent(label) = actor {
+            Actor::agent(label)?;
+        }
+        let mut announce = None;
+        let result = {
+            let mut inner = self.lock();
+            self.write_locked(&mut inner, actor, build, &mut announce)
         };
-        if let Some(on_change) = &self.on_change {
+        if let (Some(view), Some(on_change)) = (announce, &self.on_change) {
             on_change(&view);
         }
-        Ok(Applied { view, id })
+        result
+    }
+
+    fn write_locked(
+        &self,
+        inner: &mut Inner,
+        actor: &Actor,
+        build: impl FnOnce(&StoreFile) -> Result<Vec<Op>, String>,
+        announce: &mut Option<View>,
+    ) -> Result<Applied, String> {
+        if let Some(why) = inner.read_only {
+            return Err(why.into());
+        }
+        let _lock = lock_beside(&self.path, true, self.lock_wait)?;
+        // Another process's write since this one last looked is taken in (and announced, even
+        // if the op is then refused), so the op applies to the file as it is.
+        if self.reread(inner)? {
+            *announce = Some(view_of(inner));
+        }
+        let ops = build(&inner.file)?;
+        if actor.is_agent() && ops.iter().any(|op| !AGENT_OPS.contains(&op.name())) {
+            return Err(AGENT_REFUSED.into());
+        }
+        let mut file = inner.file.clone();
+        let now = timestamp((self.now)());
+        let mut made = None;
+        let mut wrote = false;
+        for op in ops {
+            let (write, id) = match run(&mut file, op, actor, &now)? {
+                Outcome::Write(id) => (true, id),
+                Outcome::Same(id) => (false, id),
+            };
+            wrote |= write;
+            made = made.or(id);
+        }
+        if !wrote {
+            return Ok(Applied {
+                view: view_of(inner),
+                id: made,
+            });
+        }
+        caps(&inner.file, &file)?;
+        file.rev = inner.file.rev + 1;
+        let bytes = encode(&file)?;
+        // Over 2 MB only refuses a change that makes the file larger: one already over (edited
+        // by hand) can still shrink.
+        if bytes.len() > MAX_FILE_BYTES
+            && serde_json::to_vec_pretty(&inner.file).map_or(0, |b| b.len()) < bytes.len()
+        {
+            return Err(
+                "That change would make the dashboards file larger than 2 MB, so it wasn't made."
+                    .into(),
+            );
+        }
+        write_atomically(&self.path, &bytes)
+            .map_err(|e| format!("rlx couldn't save your dashboards: {e}"))?;
+        // Still under the lock: no other write can come between the rename and this stat.
+        inner.seen = signature(&self.path);
+        inner.kept = false;
+        inner.problems = problems(&file);
+        inner.file = file;
+        let view = view_of(inner);
+        *announce = Some(view.clone());
+        Ok(Applied { view, id: made })
     }
 }
 
 fn view_of(inner: &Inner) -> View {
     View {
         version: inner.file.version,
-        rev: inner.rev,
+        rev: inner.file.rev + 1 + inner.acks,
         migrated: inner.file.migrated,
         dashboards: inner.file.dashboards.clone(),
         widgets: inner.file.widgets.clone(),
@@ -777,9 +1129,16 @@ fn caps(before: &StoreFile, file: &StoreFile) -> Result<(), String> {
 
 /// Reads the file. One that isn't a store this rlx reads (bad JSON, the wrong shape, a newer
 /// version) is set aside (never written over) and the store starts empty, with a notice; if it
-/// can't be set aside, the store won't write at all. One that can't be opened (permissions,
+/// can't be set aside, the store won't write at all. While another process holds the lock, the
+/// app leaves it as it is and says so ([`OnUnreadable::Say`]); the tool server leaves it and says
+/// nothing. Either way the store starts empty, and each read and write finds it again and refuses
+/// until it reads. One that can't be opened (permissions,
 /// another program holding it) is left exactly as it is: the store starts empty and won't write.
-fn load(path: &Path, now_ms: u64) -> (StoreFile, Option<String>, Option<&'static str>) {
+fn load(
+    path: &Path,
+    now_ms: u64,
+    on_unreadable: OnUnreadable,
+) -> (StoreFile, Option<String>, Option<&'static str>) {
     let text = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -793,11 +1152,13 @@ fn load(path: &Path, now_ms: u64) -> (StoreFile, Option<String>, Option<&'static
             );
         }
     };
-    let parsed = serde_json::from_slice::<StoreFile>(&text)
-        .ok()
-        .filter(|f| f.version == STORE_VERSION);
-    if let Some(file) = parsed {
+    if let Some(file) = parse(&text) {
         return (file, None, None);
+    }
+    match on_unreadable {
+        OnUnreadable::SetAside => {}
+        OnUnreadable::Say => return (StoreFile::default(), Some(CHANGED_UNREADABLE.into()), None),
+        OnUnreadable::Leave => return (StoreFile::default(), None, None),
     }
     let mut aside = path.with_file_name(format!("{FILE_NAME}.bad-{now_ms}"));
     let mut n = 1;
@@ -1014,9 +1375,12 @@ fn run(file: &mut StoreFile, op: Op, actor: &Actor, now: &str) -> Result<Outcome
                 }
                 for placement in &mut dashboard.placements {
                     let index = widget_index(file, &placement.widget_id)?;
+                    // A copy starts fresh: a built-in's state, a pushed widget's data.
                     let mut body = file.widgets[index].body.clone();
-                    if let Body::Builtin { state, .. } = &mut body {
-                        *state = None;
+                    match &mut body {
+                        Body::Builtin { state, .. } | Body::Declarative { state, .. } => {
+                            *state = None;
+                        }
                     }
                     let copy = Widget {
                         id: new_widget_id(file),
@@ -1058,7 +1422,7 @@ fn run(file: &mut StoreFile, op: Op, actor: &Actor, now: &str) -> Result<Outcome
                 },
                 NewWidget::Declarative { spec } => {
                     check_spec(&spec)?;
-                    Body::Declarative { spec }
+                    Body::Declarative { spec, state: None }
                 }
             };
             let id = new_widget_id(file);
@@ -1089,12 +1453,19 @@ fn run(file: &mut StoreFile, op: Op, actor: &Actor, now: &str) -> Result<Outcome
                         *state = carry_state(widget_type, state.take(), current);
                     }
                 }
-                Body::Declarative { spec: current } => {
+                Body::Declarative {
+                    spec: current,
+                    state,
+                } => {
                     if config.is_some() {
                         return Err("A declarative widget changes by its spec.".into());
                     }
                     if let Some(spec) = spec {
                         check_spec(&spec)?;
+                        // Pushed data stays while the widget is still a pushed one.
+                        if !is_pushed(&spec) {
+                            *state = None;
+                        }
                         *current = spec;
                     }
                 }
@@ -1201,6 +1572,27 @@ fn run(file: &mut StoreFile, op: Op, actor: &Actor, now: &str) -> Result<Outcome
             });
             Ok(Outcome::Write(Some(id)))
         }
+        Op::PushData { id, data } => {
+            let index = widget_index(file, &id)?;
+            let widget = &mut file.widgets[index];
+            let Body::Declarative { spec, state } = &mut widget.body else {
+                return Err(NOT_PUSHED.into());
+            };
+            if !is_pushed(spec) {
+                return Err(NOT_PUSHED.into());
+            }
+            if widget.created_by != *actor {
+                return Err(NOT_CREATOR.into());
+            }
+            if spec::json_len(&data) > MAX_DATA_BYTES {
+                return Err(DATA_TOO_LARGE.into());
+            }
+            if depth(&data) > MAX_DATA_DEPTH {
+                return Err(DATA_TOO_DEEP.into());
+            }
+            *state = Some(serde_json::json!({ "data": data, "pushedAt": now }));
+            Ok(Outcome::Write(None))
+        }
         Op::ResolvePending { id, confirm } => {
             let index = file
                 .pending
@@ -1244,7 +1636,7 @@ fn run(file: &mut StoreFile, op: Op, actor: &Actor, now: &str) -> Result<Outcome
                         state: None,
                     },
                     ("declarative", Some(spec)) if check_spec(&spec).is_ok() => {
-                        Body::Declarative { spec }
+                        Body::Declarative { spec, state: None }
                     }
                     // "Ask an agent", an unknown kind, or a spec that fails: left in the old entry.
                     _ => continue,

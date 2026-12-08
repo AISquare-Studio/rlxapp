@@ -38,9 +38,11 @@ export type SpecInput = { [key: string]: SpecValue };
  * Where the data comes from:
  * - `connector`: one pinned read call (the tool and its fixed input), run by the core as a data
  *   job with no model turn (architecture §8.2's WatchJob, ask H);
- * - `agent`: the output of that agent's latest run.
+ * - `agent`: the output of that agent's latest run;
+ * - `pushed`: the latest data the agent that made the widget pushed to it (the agents' tools'
+ *   `widget_push_data`), kept with the widget in the store. It has no refresh of its own.
  */
-export type SpecSource = { kind: "connector"; connector: ConnectorId; tool: string; input: SpecInput } | { kind: "agent"; agentId: string };
+export type SpecSource = { kind: "connector"; connector: ConnectorId; tool: string; input: SpecInput } | { kind: "agent"; agentId: string } | { kind: "pushed" };
 
 export type SpecLayout =
   | { kind: "list"; items: FieldPath; title: FieldPath; subtitle?: FieldPath; link?: FieldPath }
@@ -58,7 +60,8 @@ export interface WidgetSpec {
   title: string;
   icon?: WidgetIcon;
   source: SpecSource;
-  refresh: { everyMin: number };
+  /** Required unless the source is `pushed` (then optional, and ignored). */
+  refresh?: { everyMin: number };
   /** Loud: a refresh that finds new data fires a notification. Silent: it never does. */
   mode: "silent" | "loud";
   /** Which Claude account its refreshes use; Auto when absent. */
@@ -254,9 +257,13 @@ function checkEnum<T extends string>(value: unknown, at: string, errors: Errors,
  */
 export const SPEC_KEYS = {
   "spec": [["specVersion", "id", "title", "source", "refresh", "mode", "layout", "empty"], ["icon", "account", "link"]],
+  // A pushed widget's data comes from its creator's pushes: it has no refresh of its own (one
+  // given is checked, and ignored) and no account to refresh with.
+  "spec.pushed": [["specVersion", "id", "title", "source", "mode", "layout", "empty"], ["icon", "link", "refresh"]],
   "refresh": [["everyMin"], []],
   "source.connector": [["kind", "connector", "tool", "input"], []],
   "source.agent": [["kind", "agentId"], []],
+  "source.pushed": [["kind"], []],
   "labelled": [["label", "field"], []],
   "layout.list": [["kind", "items", "title"], ["subtitle", "link"]],
   "layout.table": [["kind", "rows", "columns"], ["link"]],
@@ -346,8 +353,10 @@ function checkSource(value: unknown, errors: Errors): void {
   } else if (value.kind === "agent") {
     if (!checkKeys(value, at, errors, "source.agent")) return;
     if (typeof value.agentId !== "string" || !ID.test(value.agentId)) errors.push({ path: `${at}.agentId`, message: "must be an agent id" });
+  } else if (value.kind === "pushed") {
+    checkKeys(value, at, errors, "source.pushed");
   } else {
-    errors.push({ path: `${at}.kind`, message: "must be connector or agent" });
+    errors.push({ path: `${at}.kind`, message: "must be connector, agent or pushed" });
   }
 }
 
@@ -477,7 +486,8 @@ export function validateSpec(raw: unknown): SpecResult {
   const spec = taken.value;
   const errors: Errors = [];
   try {
-    if (!checkKeys(spec, "", errors, "spec")) return { ok: false, errors };
+    const pushed = isPlainObject(spec) && isPlainObject(spec.source) && spec.source.kind === "pushed";
+    if (!checkKeys(spec, "", errors, pushed ? "spec.pushed" : "spec")) return { ok: false, errors };
     if (spec.specVersion !== WIDGET_SPEC_VERSION) errors.push({ path: "specVersion", message: `must be ${WIDGET_SPEC_VERSION}` });
     if (typeof spec.id !== "string" || !ID.test(spec.id) || spec.id === "host") errors.push({ path: "id", message: "must be 1-64 letters, digits, - or _" });
     checkText(spec.title, "title", errors, MAX_TITLE);

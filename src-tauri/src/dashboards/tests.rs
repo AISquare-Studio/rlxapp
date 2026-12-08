@@ -36,11 +36,13 @@ impl TempDir {
         self.0.join(FILE_NAME)
     }
 
+    /// The dir's files, but the lock every writer takes (it stays, by design).
     fn names(&self) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(&self.0)
             .expect("dir")
             .flatten()
             .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name != LOCK_NAME)
             .collect();
         names.sort();
         names
@@ -439,14 +441,11 @@ fn the_store_round_trips_through_its_file() {
     drop(store);
 
     let after = open(&dir).view();
-    assert_eq!(after.rev, 1, "rev counts this launch's writes");
     assert_eq!(
-        View {
-            rev: before.rev,
-            ..after
-        },
-        before
+        after.rev, before.rev,
+        "rev counts the file's writes, kept in it"
     );
+    assert_eq!(after, before);
     assert_eq!(before.dashboards[0].placements.len(), 3);
     assert_eq!(before.pending[0].requested_by, agent());
 }
@@ -479,9 +478,17 @@ fn the_file_has_the_documented_shape() {
     };
     assert_eq!(
         keys(&file),
-        ["dashboards", "migrated", "pending", "version", "widgets"]
+        [
+            "dashboards",
+            "migrated",
+            "pending",
+            "rev",
+            "version",
+            "widgets"
+        ]
     );
     assert_eq!(file["version"], 1);
+    assert_eq!(file["rev"], 5, "each of the five writes counted");
     assert_eq!(
         keys(&file["dashboards"][0]),
         ["created_at", "id", "name", "placements", "updated_at"]
@@ -1167,7 +1174,7 @@ fn specs_pass_the_validator_on_add_and_on_update() {
         "A declarative widget changes by its spec."
     );
     assert!(
-        matches!(&store.view().widgets[0].body, Body::Declarative { spec } if spec["title"] == "Reviews")
+        matches!(&store.view().widgets[0].body, Body::Declarative { spec, .. } if spec["title"] == "Reviews")
     );
 }
 
@@ -1990,4 +1997,631 @@ fn two_writers_at_once_lose_nothing_and_every_change_has_its_own_rev() {
     revs.sort_unstable();
     revs.dedup();
     assert_eq!(revs.len(), 81, "each with its own rev");
+}
+
+// ---- pushed data -----------------------------------------------------------------------------
+
+/// The example spec, with a pushed source (and no refresh: a pushed widget has none).
+fn pushed_spec() -> Value {
+    let mut spec = example_spec();
+    spec["source"] = json!({ "kind": "pushed" });
+    spec.as_object_mut().expect("spec").remove("refresh");
+    spec
+}
+
+fn add_pushed(store: &Dashboards, actor: &Actor) -> String {
+    apply(
+        store,
+        json!({ "op": "add_widget", "widget": { "kind": "declarative", "spec": pushed_spec() } }),
+        actor,
+    )
+    .expect("added")
+    .id
+    .expect("an id")
+}
+
+fn push(store: &Dashboards, id: &str, data: Value, actor: &Actor) -> Result<Applied, String> {
+    apply(
+        store,
+        json!({ "op": "push_data", "id": id, "data": data }),
+        actor,
+    )
+}
+
+fn widget_state(store: &Dashboards, id: &str) -> Option<Value> {
+    store
+        .view()
+        .widgets
+        .into_iter()
+        .find(|w| w.id == id)
+        .and_then(|w| match w.body {
+            Body::Declarative { state, .. } | Body::Builtin { state, .. } => state,
+        })
+}
+
+#[test]
+fn the_agent_that_made_a_pushed_widget_pushes_its_data_and_the_file_keeps_it_with_the_widget() {
+    let dir = TempDir::new("push");
+    let store = open(&dir);
+    let id = add_pushed(&store, &agent());
+    assert_eq!(widget_state(&store, &id), None, "nothing pushed yet");
+    let data = json!({ "items": [{ "title": "One", "url": "https://example.com/1" }] });
+    push(&store, &id, data.clone(), &agent()).expect("pushed");
+    assert_eq!(
+        widget_state(&store, &id),
+        Some(json!({ "data": data, "pushedAt": "2025-12-08T09:30:00.123Z" }))
+    );
+    let file: Value = serde_json::from_slice(&read(&dir.file())).expect("json");
+    assert_eq!(file["widgets"][0]["state"]["data"], data, "in the store");
+    assert!(
+        file["widgets"][0]["spec"].get("data").is_none(),
+        "not in the spec"
+    );
+    assert!(store.view().problems.is_empty(), "a pushed spec is valid");
+}
+
+/// `[[…[0]…]]`: `levels` arrays deep.
+fn nested(levels: usize) -> Value {
+    (0..levels).fold(json!(0), |inside, _| Value::Array(vec![inside]))
+}
+
+#[test]
+fn pushed_data_nests_at_most_32_levels_so_the_file_always_reads_back() {
+    let dir = TempDir::new("push-depth");
+    let store = open(&dir);
+    let main = create(&store, "Main");
+    let id = add_pushed(&store, &agent());
+    assert_eq!(depth(&nested(MAX_DATA_DEPTH)), MAX_DATA_DEPTH);
+    assert_eq!(depth(&json!({ "a": [1, { "b": [] }] })), 4);
+    push(&store, &id, nested(MAX_DATA_DEPTH), &agent()).expect("32 levels fit");
+    let bytes = read(&dir.file());
+    // 124 levels: a request the tool server reads (serde_json's 128, less the envelope), which
+    // four levels down in the file would make it unreadable.
+    for levels in [MAX_DATA_DEPTH + 1, 124] {
+        assert_eq!(
+            push(&store, &id, nested(levels), &agent()).expect_err("too deep"),
+            DATA_TOO_DEEP
+        );
+    }
+    assert_eq!(read(&dir.file()), bytes, "a refused push writes nothing");
+    // The file reads back, in this process and the next: nothing is set aside.
+    drop(store);
+    let again = open(&dir);
+    assert_eq!(again.view().notice, None);
+    assert_eq!(again.view().dashboards[0].id, main);
+    assert_eq!(dir.names(), [FILE_NAME]);
+    // The browser preview's store has the same limit and words.
+    let types = include_str!("../../../src/core/dashboards/types.ts");
+    assert!(types.contains(&format!("dataDepth: {MAX_DATA_DEPTH},")));
+    let fake = include_str!("../../../src/core/fake/dashboards.ts");
+    assert!(fake.contains(&format!("refuse(\"{DATA_TOO_DEEP}\")")));
+}
+
+#[test]
+fn no_write_leaves_a_file_the_store_cant_read_back() {
+    let mut file = StoreFile::default();
+    encode(&file).expect("an empty store");
+    // A state nested past what serde_json reads (an op that let one through): refused.
+    file.widgets.push(Widget {
+        id: "w_deep0000000".into(),
+        body: Body::Declarative {
+            spec: pushed_spec(),
+            state: Some(json!({ "data": nested(130), "pushedAt": "2026-12-08T10:00:00.000Z" })),
+        },
+        created_at: "2026-12-08T10:00:00.000Z".into(),
+        created_by: agent(),
+    });
+    assert_eq!(
+        encode(&file).expect_err("can't read back"),
+        WOULD_NOT_READ_BACK
+    );
+}
+
+#[test]
+fn the_tool_server_never_sets_an_unreadable_file_aside_and_refuses_until_it_reads() {
+    let dir = TempDir::new("tools-unreadable");
+    std::fs::write(dir.file(), b"{ not a store").expect("a file this rlx can't read");
+    let tools = Dashboards::open_for_tools(dir.0.clone(), Box::new(|| NOW));
+    assert_eq!(read(&dir.file()), b"{ not a store", "left exactly as it is");
+    assert_eq!(dir.names(), [FILE_NAME], "nothing set aside");
+    assert_eq!(tools.view().notice, None, "the notice is the app's");
+    assert_eq!(tools.read_fresh().expect_err("a read"), CHANGED_UNREADABLE);
+    assert_eq!(
+        apply(
+            &tools,
+            json!({ "op": "create_dashboard", "name": "Ops" }),
+            &agent()
+        )
+        .expect_err("a write"),
+        CHANGED_UNREADABLE
+    );
+    assert_eq!(read(&dir.file()), b"{ not a store");
+    // The app sets it aside and says so; the tools then read the fresh store.
+    let app = open(&dir);
+    assert!(app.view().notice.is_some());
+    create(&app, "Main");
+    assert_eq!(tools.read_fresh(), Ok(true));
+    assert_eq!(tools.view().dashboards.len(), 1);
+}
+
+#[test]
+fn only_the_creator_pushes_only_to_a_pushed_widget_and_at_most_64_kb() {
+    let dir = TempDir::new("push-rules");
+    let store = open(&dir);
+    let id = add_pushed(&store, &agent());
+    let other = Actor::agent("prj_x.someone-else").expect("label");
+    assert_eq!(
+        push(&store, &id, json!({}), &other).expect_err("another agent"),
+        NOT_CREATOR
+    );
+    assert_eq!(
+        push(&store, &id, json!({}), &user()).expect_err("the person"),
+        NOT_CREATOR
+    );
+    let connector = made(
+        &store,
+        json!({ "op": "add_widget", "widget": { "kind": "declarative", "spec": example_spec() } }),
+    );
+    assert_eq!(
+        push(&store, &connector, json!({}), &user()).expect_err("a connector widget"),
+        NOT_PUSHED
+    );
+    let main = create(&store, "Main");
+    let timer = add_builtin(&store, &main, "timer");
+    assert_eq!(
+        push(&store, &timer, json!({}), &user()).expect_err("a built-in"),
+        NOT_PUSHED
+    );
+    // 64 KiB exactly, as JSON.stringify measures it ("x…" is the length plus two quotes).
+    let fits = Value::String("x".repeat(MAX_DATA_BYTES - 2));
+    assert_eq!(json_len(&fits), MAX_DATA_BYTES);
+    push(&store, &id, fits, &agent()).expect("64 KiB fits");
+    let bytes = read(&dir.file());
+    let over = Value::String("x".repeat(MAX_DATA_BYTES - 1));
+    assert_eq!(
+        push(&store, &id, over, &agent()).expect_err("one byte over"),
+        DATA_TOO_LARGE
+    );
+    assert_eq!(read(&dir.file()), bytes, "a refused push writes nothing");
+}
+
+#[test]
+fn a_pushed_widget_keeps_its_data_through_a_spec_edit_and_a_copy_starts_without() {
+    let dir = TempDir::new("push-keep");
+    let store = open(&dir);
+    let id = add_pushed(&store, &agent());
+    push(&store, &id, json!({ "items": [] }), &agent()).expect("pushed");
+    let mut retitled = pushed_spec();
+    retitled["title"] = json!("Renamed");
+    apply(
+        &store,
+        json!({ "op": "update_widget", "id": id, "spec": retitled }),
+        &agent(),
+    )
+    .expect("updated");
+    assert!(widget_state(&store, &id).is_some(), "still pushed: kept");
+
+    let main = create(&store, "Main");
+    ok(
+        &store,
+        json!({ "op": "place_widget", "dashboard_id": main, "widget_id": id }),
+    );
+    let copy = made(
+        &store,
+        json!({ "op": "clone_dashboard", "id": main, "name": "Copy", "duplicate_widgets": true }),
+    );
+    let view = store.view();
+    let copied = &view
+        .dashboards
+        .iter()
+        .find(|d| d.id == copy)
+        .expect("copy")
+        .placements[0];
+    assert_eq!(
+        widget_state(&store, &copied.widget_id),
+        None,
+        "a copy starts fresh"
+    );
+    assert_eq!(
+        view.widgets
+            .iter()
+            .find(|w| w.id == copied.widget_id)
+            .expect("w")
+            .created_by,
+        user(),
+        "and is the copier's"
+    );
+
+    apply(
+        &store,
+        json!({ "op": "update_widget", "id": id, "spec": example_spec() }),
+        &agent(),
+    )
+    .expect("no longer pushed");
+    assert_eq!(widget_state(&store, &id), None, "its pushed data goes");
+}
+
+// ---- many processes --------------------------------------------------------------------------
+
+/// Another process's store on the same dir: its own lock handle, its own memory.
+fn other(dir: &TempDir) -> Dashboards {
+    open(dir)
+}
+
+#[test]
+fn a_write_reads_the_file_again_first_so_another_stores_write_is_never_lost() {
+    let dir = TempDir::new("two-stores");
+    let (app, _clock, heard) = open_watched(&dir);
+    let tools = other(&dir);
+    let main = create(&app, "Main");
+    let before = heard.load(Ordering::Relaxed);
+    // The tools' store opened before "Main" was made: its write must still keep it.
+    apply(
+        &tools,
+        json!({ "op": "create_dashboard", "name": "Agent's" }),
+        &agent(),
+    )
+    .expect("the agent's");
+    // The app's next write starts from the file as the agent left it, and announces that first.
+    ok(
+        &app,
+        json!({ "op": "rename_dashboard", "id": main, "name": "Home" }),
+    );
+    let names: Vec<String> = app
+        .view()
+        .dashboards
+        .iter()
+        .map(|d| d.name.clone())
+        .collect();
+    assert_eq!(names, ["Home", "Agent's"]);
+    let file: StoreFile = serde_json::from_slice(&read(&dir.file())).expect("parses");
+    assert_eq!(file.dashboards.len(), 2);
+    assert_eq!(file.rev, 3, "three writes, three revs");
+    // One announcement: the app's own write's view, which has the agent's in it.
+    assert_eq!(heard.load(Ordering::Relaxed), before + 1);
+}
+
+#[test]
+fn three_stores_writing_at_once_make_every_change_with_its_own_rev() {
+    let dir = TempDir::new("three-stores");
+    let stores: Vec<Arc<Dashboards>> = (0..3).map(|_| Arc::new(open(&dir))).collect();
+    let main = create(&stores[0], "Main");
+    let writers: Vec<_> = stores
+        .iter()
+        .cloned()
+        .map(|store| {
+            let main = main.clone();
+            std::thread::spawn(move || {
+                (0..40)
+                    .map(|_| {
+                        apply(
+                            &store,
+                            json!({ "op": "add_widget", "dashboard_id": main, "widget": { "kind": "builtin", "type": "clock" } }),
+                            &agent(),
+                        )
+                        .expect("added")
+                        .view
+                        .rev
+                    })
+                    .collect::<Vec<u64>>()
+            })
+        })
+        .collect();
+    let mut revs: Vec<u64> = writers
+        .into_iter()
+        .flat_map(|w| w.join().expect("writer"))
+        .collect();
+    let file: StoreFile = serde_json::from_slice(&read(&dir.file())).expect("the file parses");
+    assert_eq!(file.widgets.len(), 120);
+    assert_eq!(file.dashboards[0].placements.len(), 120);
+    assert_eq!(file.rev, 121);
+    revs.sort_unstable();
+    revs.dedup();
+    assert_eq!(revs.len(), 120, "each write its own rev");
+    for store in &stores {
+        store.sync();
+        assert_eq!(store.view().widgets.len(), 120, "every store sees them all");
+    }
+}
+
+#[test]
+fn sync_takes_in_another_stores_write_once_and_says_so() {
+    let dir = TempDir::new("sync");
+    let (app, _clock, heard) = open_watched(&dir);
+    let tools = other(&dir);
+    assert!(!app.sync(), "nothing new");
+    let rev = app.view().rev;
+    apply(
+        &tools,
+        json!({ "op": "create_dashboard", "name": "From an agent" }),
+        &agent(),
+    )
+    .expect("written");
+    assert!(app.sync(), "the agent's write");
+    assert_eq!(app.view().dashboards[0].name, "From an agent");
+    assert!(app.view().rev > rev);
+    assert_eq!(heard.load(Ordering::Relaxed), 1, "announced once");
+    assert!(!app.sync(), "and not again");
+    assert_eq!(heard.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn a_file_that_vanishes_under_the_app_is_never_taken_as_empty() {
+    let dir = TempDir::new("vanished");
+    let app = open(&dir);
+    let main = create(&app, "Main");
+    // Another program moves it aside (or deletes it).
+    std::fs::rename(dir.file(), dir.0.join(format!("{FILE_NAME}.bad-1"))).expect("moved");
+    assert!(app.sync(), "the app says so");
+    let view = app.view();
+    assert_eq!(view.dashboards.len(), 1, "what it had stays");
+    assert_eq!(view.dashboards[0].id, main);
+    assert_eq!(view.notice.as_deref(), Some(VANISHED));
+    assert!(!app.sync(), "once");
+    // The next change saves it again, with what it had.
+    create(&app, "Ops");
+    let names: Vec<String> = open(&dir)
+        .view()
+        .dashboards
+        .iter()
+        .map(|d| d.name.clone())
+        .collect();
+    assert_eq!(names, ["Main", "Ops"]);
+    // A store that never had a file takes none as empty, quietly.
+    let fresh = TempDir::new("vanished-fresh");
+    let store = open(&fresh);
+    assert!(!store.sync());
+    assert_eq!(store.view().notice, None);
+}
+
+#[test]
+fn after_the_file_turned_unreadable_its_vanishing_is_the_apps_set_aside_not_a_loss() {
+    let dir = TempDir::new("stale-copy");
+    let app = open(&dir);
+    create(&app, "Old");
+    let tools = Dashboards::open_for_tools(dir.0.clone(), Box::new(|| NOW));
+    assert_eq!(tools.view().dashboards.len(), 1);
+    drop(app);
+    // A newer rlx writes a file this one can't read: the tool server refuses.
+    std::fs::write(dir.file(), b"{ a newer rlx's file").expect("unreadable");
+    assert_eq!(tools.read_fresh().expect_err("refused"), CHANGED_UNREADABLE);
+    // The app opens, sets it aside and starts fresh, and the person makes "New".
+    let app = open(&dir);
+    assert!(app.view().notice.is_some());
+    create(&app, "New");
+    // The tool server takes in the fresh store, never its stale copy, and never writes it back.
+    assert_eq!(tools.read_fresh(), Ok(true));
+    let names = |store: &Dashboards| -> Vec<String> {
+        store
+            .view()
+            .dashboards
+            .iter()
+            .map(|d| d.name.clone())
+            .collect()
+    };
+    assert_eq!(names(&tools), ["New"]);
+    apply(
+        &tools,
+        json!({ "op": "create_dashboard", "name": "Ops" }),
+        &agent(),
+    )
+    .expect("a write");
+    assert_eq!(names(&open(&dir)), ["New", "Ops"]);
+
+    // The same if the file is gone (set aside) before the tool server next looks.
+    let dir = TempDir::new("stale-copy-gone");
+    let app = open(&dir);
+    create(&app, "Old");
+    let tools = Dashboards::open_for_tools(dir.0.clone(), Box::new(|| NOW));
+    std::fs::write(dir.file(), b"{ a newer rlx's file").expect("unreadable");
+    assert!(tools.read_fresh().is_err());
+    std::fs::rename(dir.file(), dir.0.join(format!("{FILE_NAME}.bad-1"))).expect("set aside");
+    assert_eq!(tools.read_fresh(), Ok(true));
+    assert!(names(&tools).is_empty(), "the fresh store, not 'Old'");
+    assert_eq!(tools.view().notice, None);
+    drop(app);
+}
+
+#[test]
+fn a_file_whose_count_went_back_never_takes_the_view_rev_back() {
+    let dir = TempDir::new("rev-floor");
+    let store = open(&dir);
+    create(&store, "Main");
+    create(&store, "Two");
+    let rev = store.view().rev;
+    // An older rlx (or a hand edit) writes the file without the count.
+    let mut file: Value = serde_json::from_slice(&read(&dir.file())).expect("json");
+    file.as_object_mut().expect("file").remove("rev");
+    file["dashboards"][1]["name"] = json!("Edited");
+    std::fs::write(dir.file(), serde_json::to_vec(&file).expect("bytes")).expect("write");
+    assert!(store.reload());
+    assert!(store.view().rev > rev, "the view's rev still rises");
+    assert_eq!(store.view().dashboards[1].name, "Edited");
+    let next = ok(&store, json!({ "op": "create_dashboard", "name": "Three" }));
+    assert!(next.view.rev > rev + 1);
+}
+
+#[test]
+fn a_write_waits_for_another_processs_lock_and_says_so_calmly_when_it_is_held_too_long() {
+    let dir = TempDir::new("lock");
+    let store = open(&dir).with_lock_wait(std::time::Duration::from_millis(200));
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(dir.0.join(LOCK_NAME))
+        .expect("the lock file is beside the store");
+    lock.lock().expect("held by another process");
+    assert_eq!(
+        refused(
+            &store,
+            json!({ "op": "create_dashboard", "name": "Main" }),
+            &user()
+        ),
+        BUSY
+    );
+    assert!(!dir.file().exists(), "nothing was written");
+    lock.unlock().expect("released");
+    create(&store, "Main");
+}
+
+#[test]
+fn opening_never_waits_for_another_processs_lock_and_leaves_what_it_guards_alone() {
+    let dir = TempDir::new("open-lock");
+    create(&open(&dir), "Main");
+    let lock = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(dir.0.join(LOCK_NAME))
+        .expect("lock file");
+    lock.lock().expect("another process is writing");
+    let temp = dir.0.join(format!("{FILE_NAME}.tmp-999-0"));
+    std::fs::write(&temp, b"{ half").expect("its temp file");
+    // The app's window waits on open: it tries the lock once and goes on.
+    let started = std::time::Instant::now();
+    drop(open(&dir));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(1),
+        "open waited {:?}",
+        started.elapsed()
+    );
+    assert!(temp.exists(), "not a crashed write's: left alone");
+    // Nor is a file it can't read set aside while another process holds the lock (that could
+    // rename a writer's fresh file): it is left, and the app says so; the tool server doesn't.
+    let good = read(&dir.file());
+    std::fs::write(dir.file(), b"{ mid-edit").expect("unreadable for now");
+    let app = open(&dir);
+    assert_eq!(read(&dir.file()), b"{ mid-edit", "left for the next open");
+    assert_eq!(app.view().notice.as_deref(), Some(CHANGED_UNREADABLE));
+    assert!(app.view().dashboards.is_empty());
+    let tools = Dashboards::open_for_tools(dir.0.clone(), Box::new(|| NOW));
+    assert_eq!(tools.view().notice, None, "the notice is the app's");
+    // A later look can't swallow it, once the lock is free too, while the file stays unreadable.
+    lock.unlock().expect("done");
+    std::fs::write(dir.file(), b"{ mid-edit, still").expect("unreadable still");
+    assert!(!app.sync());
+    assert!(!app.reload());
+    assert_eq!(app.view().notice.as_deref(), Some(CHANGED_UNREADABLE));
+    // Once it reads again, the app takes it in and the notice goes.
+    std::fs::write(dir.file(), &good).expect("restored");
+    assert!(app.sync());
+    assert_eq!(app.view().notice, None);
+    assert_eq!(app.view().dashboards.len(), 1);
+    drop((app, tools));
+    drop(open(&dir));
+    assert!(!temp.exists(), "now it is, and it goes");
+}
+
+// ---- the app's watcher -----------------------------------------------------------------------
+
+#[test]
+fn the_watcher_looks_only_while_shown_and_an_agents_write_reaches_the_app_within_a_look() {
+    let every = std::time::Duration::from_millis(100);
+    let dir = TempDir::new("watch");
+    let heard = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let h = heard.clone();
+    let app = Arc::new(Dashboards::open(
+        dir.0.clone(),
+        Box::new(|| NOW),
+        Some(Box::new(move |view: &View| {
+            let names = view.dashboards.iter().map(|d| d.name.clone()).collect();
+            *h.lock().expect("heard") = names;
+        })),
+    ));
+    let watched = app.clone();
+    let watcher = super::Watcher::start(every, move || {
+        watched.sync();
+    });
+    let tools = other(&dir);
+    let write = |name: &str| {
+        apply(
+            &tools,
+            json!({ "op": "create_dashboard", "name": name }),
+            &agent(),
+        )
+        .expect("the agent's write")
+    };
+
+    // Hidden: no look at all, however long.
+    write("While hidden");
+    std::thread::sleep(every * 4);
+    assert_eq!(watcher.looks(), 0, "nothing is read while hidden");
+    assert!(heard.lock().expect("heard").is_empty());
+
+    // Shown: the write already there, and a new one, arrive within a look.
+    watcher.set_shown(true);
+    let start = std::time::Instant::now();
+    while heard.lock().expect("heard").is_empty() {
+        assert!(start.elapsed() < every * 10, "too slow");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    write("While shown");
+    let start = std::time::Instant::now();
+    while heard.lock().expect("heard").len() < 2 {
+        assert!(
+            start.elapsed() < every * 3,
+            "arrives within the look's interval"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    // Hidden again: the looks stop.
+    watcher.set_shown(false);
+    std::thread::sleep(every * 2);
+    let looks = watcher.looks();
+    std::thread::sleep(every * 4);
+    assert_eq!(watcher.looks(), looks, "no look after hiding");
+    assert!(looks >= 2, "it did look while shown ({looks})");
+}
+
+// ---- the store's dir -------------------------------------------------------------------------
+
+// Not on Windows: see Cargo.toml's dev-dependencies (a mock app can't start in a Windows test
+// binary). The rule there is the same `dirs::data_dir()` joined with the identifier.
+#[cfg(not(windows))]
+#[test]
+fn the_tool_server_resolves_the_app_data_dir_exactly_as_tauri_does_for_the_app() {
+    use tauri::Manager;
+    // The app's own compiled context (its identifier as this build has it, whatever config made
+    // it), on Tauri's mock runtime.
+    let app = tauri::test::mock_builder()
+        .build(crate::context())
+        .expect("a mock app");
+    assert_eq!(super::identifier(), app.config().identifier);
+    let tauris = app.path().app_data_dir().expect("tauri's");
+    assert_eq!(tauris, super::data_dir().expect("the server's"));
+    assert!(tauris.ends_with(super::identifier()));
+    // Shown with --nocapture: a build with another config (`tauri build --config`, which passes
+    // TAURI_CONFIG) names its own dir here.
+    println!("the app's data dir: {}", tauris.display());
+    // The app's config overrides no app dir (Tauri would then go elsewhere).
+    let config: Value = serde_json::from_str(include_str!("../../tauri.conf.json")).expect("json");
+    assert!(config["app"].get("appDirectoriesOverride").is_none());
+}
+
+#[test]
+fn a_test_build_takes_the_store_dir_the_variable_names_and_nothing_else() {
+    // The rule both the app and the tool server read (dir_override): this is a test build.
+    assert_eq!(
+        super::dir_named(Some("/tmp/rlxapp-check/store".into())),
+        Some(PathBuf::from("/tmp/rlxapp-check/store"))
+    );
+    assert_eq!(
+        super::dir_named(Some("".into())),
+        None,
+        "empty names nothing"
+    );
+    assert_eq!(super::dir_named(None), None);
+    assert_eq!(super::DIR_VAR, "RLXAPP_DASHBOARDS_DIR");
+}
+
+#[test]
+fn sandboxed_says_what_the_macos_bundle_config_says() {
+    let mac: Value =
+        serde_json::from_str(include_str!("../../tauri.macos.conf.json")).expect("json");
+    let entitled = mac["bundle"]["macOS"].get("entitlements").is_some();
+    assert_eq!(
+        super::SANDBOXED,
+        entitled,
+        "an entitlements file (the App Sandbox) moves the app's data into its container: set SANDBOXED"
+    );
 }

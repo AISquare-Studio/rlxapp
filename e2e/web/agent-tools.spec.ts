@@ -1,0 +1,90 @@
+import { expect, test } from "@playwright/test";
+import { EXAMPLE_SPECS } from "../../src/core/widgetExamples.ts";
+import { noOverflow, openDashboard, openShell, toTree, watchErrors } from "./helpers.ts";
+
+// What fleet agents' dashboard tools look like in the app: a widget an agent pushes its data to
+// (who made it, and when the data came, revealed), and Settings › Agents with the one command
+// that registers the tools. Nothing overflows at 960 and 480 px, dark and light. With GALLERY=1
+// it also writes the PR's shots to docs/gallery/.
+
+const gallery = !!process.env.GALLERY;
+const iso = (ms: number) => new Date(ms).toISOString();
+
+/** Main with a clock and a pushed widget a fleet agent (the preview fleet's amber-otter coder-1) made and pushed to two minutes ago. */
+function seed() {
+  const now = Date.now();
+  const at = iso(now - 3 * 24 * 60 * 60_000);
+  const deploys = EXAMPLE_SPECS.find((s) => s.id === "recent-deploys");
+  if (!deploys) throw new Error("the deploys example");
+  const { refresh: _refresh, ...rest } = deploys;
+  const spec = { ...rest, title: "Deploys", source: { kind: "pushed" } };
+  const data = {
+    deployments: [
+      { service: "api", status: "live", when: "2 min ago", url: "https://example.com/deploys/1" },
+      { service: "web", status: "live", when: "1 h ago", url: "https://example.com/deploys/2" },
+      { service: "worker", status: "rolled back", when: "yesterday", url: "https://example.com/deploys/3" },
+    ],
+  };
+  return {
+    version: 1,
+    migrated: true,
+    widgets: [
+      { id: "w_clock2345ab", kind: "builtin", type: "clock", config: { hour12: false }, created_at: at, created_by: "user" },
+      { id: "w_deplo2345ab", kind: "declarative", spec, state: { data, pushedAt: iso(now - 2 * 60_000) }, created_at: at, created_by: "agent:prj_preview_app.coder-1" },
+    ],
+    dashboards: [
+      {
+        id: "d_main234567a",
+        name: "Main",
+        created_at: at,
+        updated_at: at,
+        placements: [
+          { widget_id: "w_clock2345ab", order: 0, size: "s" },
+          { widget_id: "w_deplo2345ab", order: 1, size: "m" },
+        ],
+      },
+    ],
+    pending: [],
+  };
+}
+
+for (const theme of ["dark", "light"] as const) {
+  for (const width of [960, 480] as const) {
+    test(`a pushed widget and Settings › Agents in ${theme} at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 640 });
+      const errors = watchErrors(page);
+      await openShell(page, { theme, dashboards: seed() });
+      const label = theme === "dark" ? "rlx" : "rlx-light";
+      const shot = async (name: string) => {
+        if (!gallery) return;
+        await page.waitForTimeout(400);
+        await page.screenshot({ path: `docs/gallery/${label}-${name}-${width}.png` });
+      };
+      await page.getByRole("banner").waitFor();
+      await toTree(page, width < 720);
+      await openDashboard(page);
+
+      const tile = page.getByRole("region", { name: "Deploys" });
+      await expect(tile.getByTestId("declarative-widget")).toHaveAttribute("data-source", "pushed");
+      await expect(tile.getByTestId("decl-meta")).toContainText("From coder-1 (amber-otter)");
+      await expect(tile.getByRole("table")).toContainText("rolled back");
+      // When the data came is secondary: revealed on hover or focus.
+      const updated = tile.getByTestId("decl-updated");
+      await expect(updated).toHaveText("updated 2 min ago");
+      await tile.getByTestId("decl-meta").hover();
+      await expect(updated).toBeVisible();
+      await noOverflow(page, width, "a pushed widget");
+      await shot("86-pushed-widget");
+
+      await toTree(page, width < 720);
+      await page.getByRole("navigation", { name: "Navigation" }).getByRole("button", { name: "Settings" }).click();
+      const agents = page.getByRole("region", { name: "Agents" });
+      await agents.scrollIntoViewIfNeeded();
+      await expect(agents.getByTestId("mcp-command")).toHaveText(/^claude mcp add --scope user rlx-dashboards -- '.+' mcp$/);
+      await expect(agents.getByRole("button", { name: "Copy the command" })).toBeVisible();
+      await noOverflow(page, width, "Settings › Agents");
+      await shot("87-settings-agents");
+      expect(errors).toEqual([]);
+    });
+  }
+}

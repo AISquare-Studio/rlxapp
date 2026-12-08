@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { catalogEntry } from "../core/dashboards/catalog.ts";
-import { actorName, asInstance, copyName, pendingFor, pendingSubject, widgetTitle } from "../core/dashboards/select.ts";
+import { asInstance, copyName, pendingFor, pendingSubject, widgetTitle } from "../core/dashboards/select.ts";
 import type { ApplyResult, DashboardOp, DashboardsView, Pending, StoredWidget } from "../core/dashboards/types.ts";
 import { useFleetCrumb } from "../fleet/model.ts";
 import { useApp } from "../state/context.ts";
@@ -13,6 +13,7 @@ import { DeclarativeWidget } from "../widgets/declarative/DeclarativeWidget.tsx"
 import { AlarmWidget, ClockWidget, PomodoroWidget, StopwatchWidget, TimerWidget } from "../widgets/TimeWidgets.tsx";
 import { WidgetCard } from "../widgets/WidgetCard.tsx";
 import { CloneDialog, ConfirmDialog, NameDialog } from "./dashboardDialogs.tsx";
+import { useActorName } from "./useActorName.ts";
 
 /**
  * A dashboard ("home" in code): its widgets in a grid, from the dashboards store. Add widget opens
@@ -137,7 +138,8 @@ export function Home() {
 
 /** A tile's content: a built-in by its type, or a declarative widget drawn from its spec. */
 function TileBody({ widget, problem }: { widget: StoredWidget; problem?: string }) {
-  if (widget.kind === "declarative") return <DeclarativeWidget widget={asInstance(widget)} />;
+  const nameOf = useActorName();
+  if (widget.kind === "declarative") return <DeclarativeWidget widget={asInstance(widget)} pushed={{ state: widget.state, by: nameOf(widget.created_by) }} />;
   if (problem || !catalogEntry(widget.type)) return <p className="muted empty-quiet">This widget's settings don't pass rlx's checks, so it isn't shown.</p>;
   switch (widget.type) {
     case "clock":
@@ -203,6 +205,7 @@ export function StoreNotice({ view, onAck }: { view: DashboardsView; onAck: () =
 /** Agents' requests waiting on you: "<agent> asks to delete <name>", with Delete and Keep. Only Delete here deletes. */
 export function PendingList({ view, requests }: { view: DashboardsView; requests: Pending[] }) {
   const { core, toast } = useApp();
+  const nameOf = useActorName();
   const resolve = (request: Pending, confirm: boolean) =>
     void core.applyDashboards({ op: "resolve_pending", id: request.id, confirm }).catch((error: unknown) => toast(error instanceof Error ? error.message : String(error), "warning"));
   return (
@@ -210,7 +213,7 @@ export function PendingList({ view, requests }: { view: DashboardsView; requests
       {requests.map((request) => (
         <li key={request.id} className="dash-request reveal-host" tabIndex={-1}>
           <p className="dash-request__text">
-            <strong>{actorName(request.requested_by)}</strong> asks to delete <strong>{pendingSubject(view, request)}</strong>
+            <strong>{nameOf(request.requested_by)}</strong> asks to delete <strong>{pendingSubject(view, request)}</strong>
             <span className="reveal muted"> · {new Date(request.requested_at).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}</span>
           </p>
           <div className="button-row dash-request__actions">

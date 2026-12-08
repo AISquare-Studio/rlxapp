@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { actorName, newlyCreated, pendingUnplaced, unplaced, widgetTitle } from "../core/dashboards/select.ts";
+import { newlyCreated, pendingUnplaced, unplaced, widgetTitle } from "../core/dashboards/select.ts";
 import type { StoredWidget } from "../core/dashboards/types.ts";
 import { useFleetCrumb } from "../fleet/model.ts";
 import { useApp } from "../state/context.ts";
@@ -8,6 +8,7 @@ import { MoreMenu } from "../ui/MoreMenu.tsx";
 import { ago } from "../widgets/time.ts";
 import { ConfirmDialog } from "./dashboardDialogs.tsx";
 import { PendingList, StoreNotice } from "./Home.tsx";
+import { useActorName } from "./useActorName.ts";
 
 /**
  * Newly created: widgets an agent made in the last day that no dashboard shows yet, each with
@@ -54,6 +55,7 @@ export function NewlyCreated() {
 function WidgetRow({ widget }: { widget: StoredWidget }) {
   const { state, core, toast, now } = useApp();
   const [discarding, setDiscarding] = useState(false);
+  const nameOf = useActorName();
   const title = widgetTitle(widget);
   const dashboards = state.dashboards?.dashboards ?? [];
   const fail = (error: unknown) => toast(error instanceof Error ? error.message : String(error), "warning");
@@ -67,7 +69,7 @@ function WidgetRow({ widget }: { widget: StoredWidget }) {
       <div className="dash-row__text">
         <strong className="dash-row__title">{title}</strong>
         <span className="muted reveal dash-row__meta">
-          {widget.kind === "builtin" ? "Built-in" : "Declarative"} · by {actorName(widget.created_by)} · {ago(now(), Date.parse(widget.created_at))}
+          {widget.kind === "builtin" ? "Built-in" : "Declarative"} · by {nameOf(widget.created_by)} · {ago(now(), Date.parse(widget.created_at))}
         </span>
       </div>
       <div className="dash-row__actions">
