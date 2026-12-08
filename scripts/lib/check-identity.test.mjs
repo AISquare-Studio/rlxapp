@@ -268,9 +268,9 @@ const FORMS = {
   launchctl: (a) => a.join(" ") === 'print "pid/$app_pid"',
   osascript: (a) => a.slice(0, 3).join(" ") === '-l JavaScript "$JXA"',
   // The action is code the shell runs: only a function the script defines (read like any
-  // other), or none.
-  trap: (a, state) =>
-    a.length >= 2 && (["-", "''", '""'].includes(a[0]) || state.defined.has(a[0])) && a.slice(1).every((signal) => ["EXIT", "INT", "TERM", "HUP"].includes(signal)),
+  // other), or none. And only on EXIT: the lib owns HUP, INT and TERM (a run ends after the
+  // command they came in) and USR1 (a refusal ends the run).
+  trap: (a, state) => a.length >= 2 && (["-", "''", '""'].includes(a[0]) || state.defined.has(a[0])) && a.slice(1).every((signal) => signal === "EXIT"),
   source: (a) => a.length === 1 && LIBS.includes(a[0]),
   ".": (a) => a.length === 1 && LIBS.includes(a[0]),
   command: (a) => a.length === 2 && a[0] === "-v" && NAME.test(a[1]),
@@ -303,7 +303,29 @@ const FORMS = {
   },
 };
 
-/** Each command of a script's source outside what it may run, as `line: command`. */
+// What each form takes, and where to go instead, for a finding's message.
+const THROUGH_THE_LIB = "launch, find, drive or signal the app through the lib (open_check_app, start_check_app, check_app_pids, is_check_app, stop_check_app, end_check_app, check_app_do, system_events, run_test_tool, end_test_server)";
+const HINTS = {
+  kill: "kill takes only -0 here: end the app with stop_check_app or end_check_app, a test server with end_test_server",
+  pgrep: 'pgrep takes only -P "$app_pid" -x tmux: find the app with check_app_pids',
+  ps: "ps takes only -o/-p pairs, with -p",
+  launchctl: 'launchctl takes only print "pid/$app_pid"',
+  osascript: 'osascript takes only -l JavaScript "$JXA": tell System Events through system_events, hide or show the app with check_app_do',
+  trap: "trap takes only a function the script defines, on EXIT: the lib owns HUP, INT, TERM and USR1",
+  source: "source only the two libs",
+  ".": "source only the two libs",
+  command: "command takes only -v NAME",
+  xargs: "xargs runs no command here",
+  npm: "npm takes only run tauri build",
+  node: "node takes only -e '<literal>', with no child process, process.kill, eval, Function( or import(",
+  awk: "awk takes no system(, getline or pipe",
+  open_check_app: "open_check_app takes the bundle, then only -n, -F and --env NAME=value",
+  start_check_app: "start_check_app takes the binary and its log, then only -u NAME and NAME=value",
+  run_test_tool: 'run_test_tool runs tmux only on -L "$SERVER" or -S "$tmux_dir/…", and rlxd only with -u AISQUARE_HOME and RLX_HOME=',
+  system_events: "system_events names a process only as ($SE_PROCESS), and sends no keystroke, click or key code but 53",
+};
+
+/** Each command of a script's source outside what it may run, as `line: command (what to do instead)`. */
 function outsideTheLib(source) {
   const out = [];
   const state = readState();
@@ -319,13 +341,22 @@ function outsideTheLib(source) {
     if (args.length === 0 && ASSIGNMENT.test(word)) continue;
     const form = Object.hasOwn(FORMS, word) ? FORMS[word] : null;
     const known = form || BUILTINS.has(word) || TOOLS.has(word) || LIB_FUNCTIONS.has(word) || state.defined.has(word) || /^(\[\[|\(\()/.test(word);
-    if (!known || (form && !form(args, state))) out.push(`${n}: ${[word, ...args].join(" ").replace(/\s+/g, " ").slice(0, 160)}`);
+    const hint = !known ? `not on the allow-list: ${THROUGH_THE_LIB}, or add a tool that can't reach an app to TOOLS` : HINTS[word];
+    if (!known || (form && !form(args, state))) out.push(`${n}: ${[word, ...args].join(" ").replace(/\s+/g, " ").slice(0, 160)} (${hint})`);
   }
   return out;
 }
 
 describe("every scripts/mac-*.sh launches, finds, drives and signals the app only through the lib", () => {
   const read = (script) => readFileSync(join(scripts, script), "utf8");
+
+  it("says, for a finding, what its form takes or where to go instead", () => {
+    expect(Object.keys(FORMS).filter((word) => !HINTS[word])).toEqual([]);
+    expect(outsideTheLib("kill \"$app_pid\"\npkill -x rlxapp\n")).toEqual([
+      `1: kill "$app_pid" (${HINTS.kill})`,
+      `2: pkill -x rlxapp (not on the allow-list: ${THROUGH_THE_LIB}, or add a tool that can't reach an app to TOOLS)`,
+    ]);
+  });
 
   for (const script of macScripts) {
     it(`${script}: runs nothing else`, () => {
@@ -405,6 +436,9 @@ describe("every scripts/mac-*.sh launches, finds, drives and signals the app onl
     ["an open as the trap's action", "mac-fleet-idle.sh", "trap cleanup EXIT", 'trap "open -a rlx" EXIT'],
     ["an open after the cleanup in the trap", "mac-terminal-check.sh", "trap cleanup EXIT", "trap 'cleanup; open -a rlx' EXIT"],
     ["a function the script doesn't define as the trap's action", "mac-window-shot.sh", "trap cleanup EXIT", "trap end_all EXIT"],
+    // The lib owns HUP, INT and TERM: a script's trap would keep the run going after them.
+    ["the cleanup trapped on INT and TERM too", "mac-native-check.sh", "trap cleanup EXIT", "trap cleanup EXIT INT TERM"],
+    ["the cleanup trapped on HUP", "mac-dashboard-idle.sh", "trap cleanup EXIT", "trap cleanup EXIT\ntrap cleanup HUP"],
     ["process.kill in node", "mac-native-check.sh", ...add(FRONT, "  node -e 'process.kill(Number(process.argv[1]))' \"$APP_PID\"")],
     ["code built at run time in node", "mac-native-check.sh", ...add(FRONT, "  node -e 'new Function(process.argv[1])()' 'x'")],
     // Input to whichever app is frontmost.
@@ -810,6 +844,15 @@ describe("shell-code.mjs reads code as the shell splits it", () => {
     expect(found).toEqual([["is_app", '"$p"'], ["kill", '"$p"'], [":"], ["a=1"], ["b=1"], ["c"], ["d"]]);
     expect([...state.defined]).toEqual(["f", "g"]);
     expect(state.cases).toBe(0);
+  });
+
+  it("drops a bare < and its file, and reads { } as words of their own only", () => {
+    expect(commands('while read -r l; do :; done < "$f"; sort <"$f"')).toEqual([["read", "-r", "l"], [":"], ["sort"]]);
+    expect(commands('mkdir -p "$work"/{a,b} x{1..3}; { echo a; } >/dev/null; f(){ g;}')).toEqual([
+      ["mkdir", "-p", '"$work"/{a,b}', "x{1..3}"],
+      ["echo", "a"],
+      ["g"],
+    ]);
   });
 
   it("notes a backtick and a heredoc, not a here-string or one in quotes", () => {

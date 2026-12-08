@@ -202,7 +202,7 @@ const KEYWORDS = new Set(["if", "then", "else", "elif", "fi", "do", "done", "whi
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=/;
 // A redirection word: >file, 2>&1, &>file, <<<"$x", or a bare operator whose target is the next word.
 const REDIRECTION = /^(\d*(>>?|<<?<?|>&|<&|<>)|&>>?)/;
-const BARE_REDIRECTION = /^(\d*(>>?|<<<|>&|<&|<>)|&>>?)$/;
+const BARE_REDIRECTION = /^(\d*(>>?|<|<<<|>&|<&|<>)|&>>?)$/;
 
 /** The state a script's command lines share: the case items being read, the functions defined. */
 export function readState() {
@@ -248,7 +248,10 @@ export function commands(text, state = readState()) {
   const isOperator = (k) => {
     const c = blanked[k];
     if (c === "&") return blanked[k - 1] !== ">" && blanked[k - 1] !== "<" && blanked[k + 1] !== ">";
-    return ";|(){}\n".includes(c);
+    // { and } are the shell's only as words of their own (a group, a function's body), not
+    // inside a word, as in brace expansion: "$w"/{a,b}.
+    if (c === "{" || c === "}") return (k === 0 || /[\s;|&()]/.test(blanked[k - 1])) && (k + 1 >= blanked.length || /[\s;|&()<>]/.test(blanked[k + 1]));
+    return ";|()\n".includes(c);
   };
   const tokens = [];
   for (let i = 0; i < blanked.length; ) {
