@@ -168,6 +168,24 @@ describe("a terminal view", () => {
     expect(webgl.live).toBe(1);
   });
 
+  it("takes the font from Settings, and a change applies to the open view at once", async () => {
+    const io = backend();
+    const target = { socket: "asq", paneId: "%3" };
+    const view = render(<TerminalView label="manager" target={target} backend={io.b} theme={RLX_THEME} active />);
+    const term = fake.created[fake.created.length - 1]!;
+    // No family chosen: the theme's monospace, at the base size.
+    expect(term.options.fontSize).toBe(13);
+    expect(String(term.options.fontFamily)).not.toMatch(/^"/);
+    view.rerender(<TerminalView label="manager" target={target} backend={io.b} theme={RLX_THEME} active font={{ family: "Iosevka Term", size: 16 }} />);
+    expect(term.options.fontSize).toBe(16);
+    expect(String(term.options.fontFamily)).toMatch(/^"Iosevka Term", /);
+    expect(screen.getByTestId("terminal-view").dataset.font).toBe(term.options.fontFamily);
+    // A list is taken as written.
+    view.rerender(<TerminalView label="manager" target={target} backend={io.b} theme={RLX_THEME} active font={{ family: "Menlo, monospace", size: 12 }} />);
+    expect(String(term.options.fontFamily)).toMatch(/^Menlo, monospace, /);
+    expect(term.options.fontSize).toBe(12);
+  });
+
   it("closes its view (and only that) when it goes", async () => {
     const { view, closed } = await mount();
     view.unmount();

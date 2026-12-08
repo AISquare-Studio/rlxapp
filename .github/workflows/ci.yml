@@ -310,7 +310,7 @@ jobs:
             echo "### macOS window-only capture: not taken (exit $code; 3 = the runner refused screencapture -l)" >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      # Developer › Terminals in the real app, on a private tmux server with stand-in agents:
+      # The fleet shell's terminals in the real app, on a private tmux server with stand-in agents:
       # idle CPU and memory with 0, 1 and 10 views and keystroke latency (a debug build on a
       # runner VM, so a check of shape, not the PR's table), window-only captures in the dark and
       # light themes (skipped, and said so, if the runner refuses screencapture -l), and the

@@ -1,0 +1,183 @@
+/**
+ * The browser preview's fleet (`npm run dev`, the UI tests): made-up projects and agents whose
+ * states follow the actions, over the preview's terminals. The app never uses it: inside the
+ * app every fleet view comes from rlx (./backend.ts).
+ *
+ * The browser checks pick its situation through `window.rlxPreviewFleet` (e2e/web/helpers.ts):
+ * no fleet server, a `fleet.host` setting, or a spawn that rlx refuses with host_unavailable.
+ */
+import { previewTerminalBackend } from "../terminal/backend.ts";
+import type { ActionOutcome, Board, FleetAgent, FleetBackend, FleetLine, FleetProject, HostSetting, WatchNotice } from "./types.ts";
+
+export interface PreviewFleetOptions {
+  /** The fleet's tmux server runs (default true). */
+  server?: boolean;
+  /** `fleet.host` as rlx says it; unsupported (rlx 0.10.2.1) by default. */
+  host?: HostSetting;
+  /** rlx refuses spawns with host_unavailable and this hint. */
+  spawnHint?: string;
+  /** No projects at all. */
+  empty?: boolean;
+}
+
+/** The hint the preview's refused spawn shows (as rlx would word one). */
+export const PREVIEW_HOST_HINT = "rlxd isn't running. Start it with `rlx service start`, then spawn again.";
+
+const T0 = "2026-12-07T09:00:00Z";
+
+function agent(id: string, label: string, role: string, state: string, slot: number, pane: string | null, extra: Partial<FleetAgent> = {}): FleetAgent {
+  return {
+    id,
+    label,
+    role,
+    state,
+    detail: null,
+    accountSlot: slot,
+    taskId: null,
+    branch: null,
+    cwd: "/work/demo-app",
+    worktree: false,
+    persona: null,
+    model: "claude-opus-5-5",
+    effort: null,
+    createdAt: T0,
+    endedAt: null,
+    exitStatus: null,
+    pausedAt: null,
+    limitResetsAt: null,
+    held: false,
+    host: "tmux",
+    target: pane ? { socket: "preview", paneId: pane } : null,
+    cols: pane ? 100 : null,
+    rows: pane ? 30 : null,
+    ...extra,
+  };
+}
+
+function seed(): FleetProject[] {
+  const project = (id: string, name: string, codename: string, agents: FleetAgent[], extra: Partial<FleetProject> = {}): FleetProject => ({
+    id,
+    name,
+    codename,
+    root: `/work/${name}`,
+    group: null,
+    pinned: false,
+    captured: false,
+    tmuxSession: `asq-${codename}`,
+    spawnHost: null,
+    listed: true,
+    agents,
+    ended: 3,
+    ...extra,
+  });
+  return [
+    project("prj_preview_app", "demo-app", "amber-otter", [
+      agent("agt_p1", "manager", "manager", "waiting", 1, "%1"),
+      agent("agt_p2", "coder-login", "coder", "working", 2, "%2", {
+        taskId: "tsk_login",
+        branch: "fleet/amber-otter/login",
+        worktree: true,
+        cwd: "/work/demo-app/.worktrees/coder-login",
+        createdAt: "2026-12-07T09:05:00Z",
+      }),
+      agent("agt_p3", "tester-login", "tester", "attention", 3, "%3", { detail: "asks: run the e2e suite?", createdAt: "2026-12-07T09:10:00Z" }),
+      agent("agt_p4", "reviewer-pricing", "reviewer", "paused", 1, null, { pausedAt: "2026-12-07T09:40:00Z", createdAt: "2026-12-07T09:12:00Z" }),
+    ]),
+    project("prj_preview_api", "demo-api", "blue-heron", [
+      agent("agt_p5", "manager", "manager", "limited", 2, "%4", { limitResetsAt: "2026-12-07T14:00:00Z", detail: "limit resets 14:00" }),
+      agent("agt_p6", "coder-rate-limit", "coder", "exited", 4, null, { endedAt: "2026-12-07T09:50:00Z", exitStatus: 0, detail: "exit 0", createdAt: "2026-12-07T09:20:00Z" }),
+    ]),
+    project("prj_preview_site", "demo-site", "quiet-lynx", [], { ended: 12 }),
+  ];
+}
+
+const BOARD: Board = {
+  tasks: [
+    { id: "tsk_login", number: 12, title: "Fix the flaky login test", status: "doing", role: "coder", claimedBy: "coder-login", updatedAt: "2026-12-07T09:30:00Z", detail: "objective: the login e2e test passes ten runs in a row.\nwhy: it fails one run in five on CI." },
+    { id: "tsk_e2e", number: 13, title: "Run the e2e suite on the login fix", status: "todo", role: "tester", claimedBy: null, updatedAt: "2026-12-07T09:31:00Z", detail: null },
+    { id: "tsk_price", number: 11, title: "Review the pricing table", status: "review", role: "reviewer", claimedBy: "reviewer-pricing", updatedAt: "2026-12-07T09:20:00Z", detail: null },
+    { id: "tsk_docs", number: 9, title: "Write the setup guide", status: "blocked", role: "coder", claimedBy: null, updatedAt: "2026-12-07T08:00:00Z", detail: "Waits on the installer." },
+    { id: "tsk_old", number: 4, title: "Set up CI", status: "done", role: "coder", claimedBy: null, updatedAt: "2026-12-06T08:00:00Z", detail: null },
+  ],
+  events: [
+    { kind: "team.task_claimed", ts: "2026-12-07T09:05:00Z", text: "Fix the flaky login test" },
+    { kind: "team.note", ts: "2026-12-07T09:30:00Z", text: "The retry races the session cookie." },
+  ],
+};
+
+const ok = (data: unknown = {}): ActionOutcome => ({ ok: true, error: null, ref: null, hint: null, detail: null, data });
+const failed = (error: string, detail: string, hint: string | null = null, ref: string | null = null): ActionOutcome => ({ ok: false, error, ref, hint, detail, data: { error, detail, hint, ref } });
+
+/** The preview's fleet: made-up, in memory, following its own actions. */
+export function previewFleetBackend(options: PreviewFleetOptions = {}): FleetBackend {
+  const server = options.server ?? true;
+  let host: HostSetting = options.host ?? { state: "unsupported" };
+  let projects = options.empty ? [] : seed();
+  let next = 10;
+  const listeners = new Set<(notice: WatchNotice) => void>();
+  const hostRunning = () => server || (host.state === "set" && host.value === "rlxd");
+  const find = (project: string, label: string) => projects.find((p) => p.id === project)?.agents.find((a) => a.label === label);
+  const set = (project: string, label: string, patch: Partial<FleetAgent>) => {
+    projects = projects.map((p) => (p.id === project ? { ...p, agents: p.agents.map((a) => (a.label === label ? { ...a, ...patch } : a)) } : p));
+  };
+  const notify = () => queueMicrotask(() => listeners.forEach((l) => l({ kind: "windows" })));
+  return {
+    read(request) {
+      const asked = request.projects ? projects.filter((p) => request.projects!.includes(p.id)) : projects;
+      const lines: FleetLine[] = asked.map((project) => ({ kind: "project", project: structuredClone(project) }));
+      if (!request.projects) lines.push({ kind: "synced", projects: asked.length });
+      const any = projects.some((p) => p.agents.length > 0);
+      return Promise.resolve({ status: server || any ? { state: "ready" } : { state: "no-fleet" }, server, problem: null, lines });
+    },
+    watch(onNotice) {
+      listeners.add(onNotice);
+      return Promise.resolve();
+    },
+    unwatch() {
+      listeners.clear();
+      return Promise.resolve();
+    },
+    act(action) {
+      const starts = action.kind === "spawn" || action.kind === "restart" || action.kind === "resume";
+      if (starts && !hostRunning()) return Promise.resolve(failed("host_not_running", "Start the fleet from a terminal first (rlx fleet spawn …)"));
+      switch (action.kind) {
+        case "stop": {
+          const a = find(action.project, action.label);
+          if (!a) return Promise.resolve(failed("no_such_agent", `no live agent '${action.label}'`));
+          if (a.state === "exited" || a.state === "paused") {
+            projects = projects.map((p) => (p.id === action.project ? { ...p, agents: p.agents.filter((x) => x.label !== action.label), ended: p.ended + 1 } : p));
+          } else set(action.project, action.label, { state: "exited", target: null, endedAt: new Date().toISOString(), exitStatus: 0, detail: "exit 0" });
+          notify();
+          return Promise.resolve(ok({ killed: true }));
+        }
+        case "restart":
+        case "resume":
+          set(action.project, action.label, { state: "working", pausedAt: null, endedAt: null, exitStatus: null, detail: null });
+          notify();
+          return Promise.resolve(ok({ started: true }));
+        case "tell": {
+          const a = find(action.project, action.label);
+          return Promise.resolve(ok({ label: action.label, delivered: true, typed: a?.state === "waiting" ? "yes" : "no", how: a?.state === "waiting" ? "typed" : "board note" }));
+        }
+        case "spawn": {
+          if (options.spawnHint) return Promise.resolve(failed("host_unavailable", "no rlxd socket", options.spawnHint, "fleet.host"));
+          next += 1;
+          const label = action.label || `${action.role}-${next}`;
+          projects = projects.map((p) =>
+            p.id === action.project ? { ...p, agents: [...p.agents, agent(`agt_p${next}`, label, action.role, "working", Number(action.account) || 1, null, { createdAt: new Date().toISOString(), taskId: action.task ?? null })] } : p,
+          );
+          notify();
+          return Promise.resolve(ok({ agent: { label } }));
+        }
+      }
+    },
+    board: () => Promise.resolve(structuredClone(BOARD)),
+    host: () => Promise.resolve(host),
+    setHost(value) {
+      if (host.state === "unsupported") return Promise.resolve(host);
+      host = { state: "set", value };
+      return Promise.resolve(host);
+    },
+    terminals: previewTerminalBackend(),
+  };
+}

@@ -11,18 +11,22 @@ import type { AccountChoice } from "../engine/types.ts";
 import type { ThemeFamily } from "../theme/themes.ts";
 
 /**
- * Screens. rlx.app is a developer app (owner, 2026-12-05): Developer (runs, fleet, board, panes),
- * where it opens; the Dashboard ("home" in code); and Settings.
+ * Screens. rlx.app is a developer app (owner, 2026-12-05): the fleet shell, where it opens (a
+ * project's Manager, Board and Settings, or an agent and its terminal); the Dashboard ("home" in
+ * code); and Settings. Projects are keyed on rlx's project.id, agents on their label within it
+ * (a restarted agent keeps its label, not its id). Runs is the browser preview's only.
  */
+export type ProjectTab = "manager" | "board" | "settings";
+
 export type Screen =
   | { name: "home" }
   | { name: "settings"; section?: "appearance" | "developer" | "about" }
-  | { name: "runs"; runId?: string }
+  /** The fleet: the first project, or how to start a fleet. */
   | { name: "fleet" }
-  | { name: "board" }
-  | { name: "panes"; agentId?: string }
-  /** A fleet agent's real terminal (src/terminal/). */
-  | { name: "terminals" };
+  | { name: "project"; projectId: string; tab?: ProjectTab }
+  | { name: "agent"; projectId: string; label: string }
+  /** The preview's FakeEngine runs: not real yet, so never shown in the app. */
+  | { name: "runs"; runId?: string };
 
 export type ScreenName = Screen["name"];
 
@@ -68,9 +72,18 @@ export interface AppSettings {
 export interface DeviceSettings {
   /** The rlx home the local engine adapter uses; empty means the sandbox (~/.rlx-sandbox). */
   engineHome: string;
+  /** The terminals' font family; empty means the theme's monospace. */
+  terminalFont: string;
+  /** The terminals' font size in px, before a view fits it to the agent's pane. */
+  terminalFontSize: number;
 }
 
-export const DEVICE_SETTING_KEYS = ["engineHome"] as const satisfies readonly (keyof DeviceSettings)[];
+export const DEVICE_SETTING_KEYS = ["engineHome", "terminalFont", "terminalFontSize"] as const satisfies readonly (keyof DeviceSettings)[];
+
+/** The terminal font size's range and default. */
+export const TERMINAL_FONT_SIZES = { min: 9, max: 20, default: 13 } as const;
+/** A terminal font family's longest value (a family list). */
+export const TERMINAL_FONT_MAX = 200;
 
 /** Both, as one view for the screens; the core routes each key to its store. */
 export type Settings = AppSettings & DeviceSettings;
@@ -114,6 +127,8 @@ export const DEFAULT_SETTINGS: Settings = {
   accent: { kind: "theme" },
   density: "default",
   engineHome: "",
+  terminalFont: "",
+  terminalFontSize: TERMINAL_FONT_SIZES.default,
   widgets: DEFAULT_WIDGETS,
 };
 
@@ -126,12 +141,9 @@ export function screenTitle(screen: Screen): string {
     case "settings":
       return "Settings";
     case "fleet":
+    case "project":
       return "Fleet";
-    case "board":
-      return "Board";
-    case "panes":
-      return "Panes";
-    case "terminals":
-      return "Terminals";
+    case "agent":
+      return screen.label;
   }
 }

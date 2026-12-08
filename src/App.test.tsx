@@ -27,43 +27,54 @@ async function renderApp(settings?: Partial<Settings>) {
   return services.engine;
 }
 
+vi.mock("@xterm/xterm", async () => ({ Terminal: (await import("./test/fakeXterm.ts")).FakeTerminal }));
+vi.mock("@xterm/addon-webgl", async () => ({ WebglAddon: (await import("./test/fakeXterm.ts")).FakeAddon }));
+vi.mock("@xterm/addon-unicode11", async () => ({ Unicode11Addon: (await import("./test/fakeXterm.ts")).FakeAddon }));
+
 describe("App", () => {
-  it("opens on Developer, with no setup first: the navigation lists Developer, the Dashboard and Settings", async () => {
+  it("opens on the fleet, with no setup first: the sidebar lists projects and agents, and its foot the Dashboard and Settings", async () => {
     await renderApp({ ...DEFAULT_SETTINGS });
-    expect(await screen.findByRole("heading", { level: 1, name: "Runs" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { level: 1, name: "Fleet" })).toBeTruthy();
     const nav = screen.getByRole("navigation", { name: "Navigation" });
-    expect(within(nav).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(["Developer", "Dashboard", "Settings"]);
-    expect(within(nav).getByRole("button", { name: "Developer" }).getAttribute("aria-current")).toBe("page");
-    // No side column, no agents list, no Pending on you.
+    const projects = within(nav).getByRole("list", { name: "Projects" });
+    expect(await within(projects).findByRole("list", { name: "demo-app's agents" })).toBeTruthy();
+    expect(within(nav).getByRole("button", { name: "Dashboard" })).toBeTruthy();
+    expect(within(nav).getByRole("button", { name: "Settings" })).toBeTruthy();
+    // The preview's runs are the preview's only.
+    expect(within(nav).getByRole("button", { name: "Runs (preview)" })).toBeTruthy();
+    // No side column, no agents' chat list, no Pending on you.
     expect(screen.queryByRole("complementary")).toBeNull();
     expect(within(nav).queryByRole("list", { name: "Agent channels" })).toBeNull();
     expect(screen.queryByTestId("pending-link")).toBeNull();
   });
 
-  it("shows every screen: Developer (runs, fleet, board, panes) always, with no Developer-mode switch", async () => {
+  it("shows every screen: the fleet, a project's Manager, Board and Settings, an agent, the Dashboard and Settings", async () => {
     await renderApp();
     const nav = await screen.findByRole("navigation", { name: "Navigation" });
-    expect(await screen.findByRole("heading", { level: 1, name: "Runs" })).toBeTruthy();
-    for (const label of ["Fleet", "Board", "Panes"]) {
+    fireEvent.click(await within(nav).findByRole("button", { name: /^demo-app:/ }));
+    expect(await screen.findByRole("heading", { level: 1, name: "demo-app" })).toBeTruthy();
+    for (const label of ["Board", "Settings", "Manager"]) {
       fireEvent.click(screen.getByRole("tab", { name: label }));
-      expect(await screen.findByRole("heading", { level: 1, name: label })).toBeTruthy();
+      expect(screen.getByRole("tab", { name: label }).getAttribute("aria-selected")).toBe("true");
     }
-    expect(screen.getByRole("button", { name: /Open in terminal/ })).toBeTruthy();
+    fireEvent.click(within(nav).getByRole("button", { name: /^coder-login:/ }));
+    expect(await screen.findByRole("heading", { level: 1, name: "coder-login" })).toBeTruthy();
     fireEvent.click(within(nav).getByRole("button", { name: "Dashboard" }));
     expect(await screen.findByRole("heading", { level: 1, name: "Dashboard" })).toBeTruthy();
     fireEvent.click(within(nav).getByRole("button", { name: "Settings" }));
     expect(await screen.findByRole("heading", { level: 1, name: "Settings" })).toBeTruthy();
     expect(screen.queryByRole("switch", { name: /Developer mode/ })).toBeNull();
-    fireEvent.click(within(nav).getByRole("button", { name: "Developer" }));
-    expect(await screen.findByRole("heading", { level: 1, name: "Runs" })).toBeTruthy();
   });
 
-  it("keeps only Appearance, Developer (the engine home) and About in Settings", async () => {
+  it("keeps only Appearance (with the terminal font), Developer (where new agents start, the engine home) and About in Settings", async () => {
     await renderApp();
     fireEvent.click(within(await screen.findByRole("navigation", { name: "Navigation" })).getByRole("button", { name: "Settings" }));
     const headings = [...document.querySelectorAll(".settings__section h2")].map((h) => h.textContent);
     expect(headings).toEqual(["Appearance", "Developer", "About"]);
     expect(screen.getByLabelText(/Engine home/)).toBeTruthy();
+    expect(screen.getByLabelText("Terminal font family")).toBeTruthy();
+    expect(screen.getByLabelText("Terminal font size")).toBeTruthy();
+    expect(screen.getByRole("group", { name: "New agents start in" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Run setup again" })).toBeNull();
   });
 
@@ -80,8 +91,9 @@ describe("App", () => {
     expect(document.documentElement.style.getPropertyValue("--rlx-accent")).toBe("#6A3FC8");
   });
 
-  it("streams a run's raw log and cancels it", async () => {
+  it("streams a run's raw log and cancels it (the preview's Runs)", async () => {
     const engine = await renderApp();
+    fireEvent.click(within(await screen.findByRole("navigation", { name: "Navigation" })).getByRole("button", { name: "Runs (preview)" }));
     fireEvent.change(await screen.findByLabelText("New task"), { target: { value: "Draft the launch email" } });
     fireEvent.click(screen.getByRole("button", { name: /New task/ }));
     expect(await screen.findByRole("heading", { level: 1, name: "Draft the launch email" })).toBeTruthy();
@@ -96,7 +108,7 @@ describe("App", () => {
 
   it("draws the title bar's and the About box's mark from rlx-logo.svg's paths", async () => {
     await renderApp();
-    await screen.findByRole("heading", { level: 1, name: "Runs" });
+    await screen.findByRole("heading", { level: 1, name: "Fleet" });
     const header = [...document.querySelectorAll(".titlebar__mark path")].map((p) => p.getAttribute("d"));
     expect(header).toEqual([...RLX_MARK_PATHS]);
     fireEvent.click(screen.getByRole("button", { name: "About rlx" }));
@@ -107,10 +119,10 @@ describe("App", () => {
 });
 
 describe("budget measurement", () => {
-  it("opens on Developer and writes nothing to this device's storage when launched under the startup probe", async () => {
+  it("opens on the fleet and writes nothing to this device's storage when launched under the startup probe", async () => {
     const platform = { ...browserPlatform, appInfo: () => browserPlatform.appInfo().then((info) => ({ ...info, measuring: true })) };
     render(<App platform={platform} {...fakeServices({ stepMs: 50 })} />);
-    expect(await screen.findByRole("heading", { level: 1, name: "Runs" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { level: 1, name: "Fleet" })).toBeTruthy();
     expect(storageDump()).toBe("");
   });
 });
@@ -127,13 +139,14 @@ describe("2-way split (owner amendment 4)", () => {
   it("shows exactly the left pane and the centre, with one vertical divider, on every screen", async () => {
     render(<App platform={browserPlatform} {...fakeServices({ stepMs: 50 })} />);
     const nav = await screen.findByRole("navigation", { name: "Navigation" });
+    await within(nav).findByRole("button", { name: /^demo-app:/ });
     const visit: [string, () => void][] = [
       ["Dashboard", () => fireEvent.click(within(nav).getByRole("button", { name: "Dashboard" }))],
       ["Settings", () => fireEvent.click(within(nav).getByRole("button", { name: "Settings" }))],
-      ["Runs", () => fireEvent.click(within(nav).getByRole("button", { name: "Developer" }))],
-      ["Fleet", () => fireEvent.click(screen.getByRole("tab", { name: "Fleet" }))],
-      ["Board", () => fireEvent.click(screen.getByRole("tab", { name: "Board" }))],
-      ["Panes", () => fireEvent.click(screen.getByRole("tab", { name: "Panes" }))],
+      ["Runs", () => fireEvent.click(within(nav).getByRole("button", { name: "Runs (preview)" }))],
+      ["demo-app", () => fireEvent.click(within(nav).getByRole("button", { name: /^demo-app:/ }))],
+      ["demo-app", () => fireEvent.click(screen.getByRole("tab", { name: "Board" }))],
+      ["coder-login", () => fireEvent.click(within(nav).getByRole("button", { name: /^coder-login:/ }))],
     ];
     for (const [heading, go] of visit) {
       go();
@@ -161,7 +174,7 @@ describe("relaunch (core seam)", () => {
 
     const again = fakeServices({ host: first.host, device: first.device, stepMs: 50 });
     render(<App platform={browserPlatform} {...again} />);
-    expect(await screen.findByRole("heading", { level: 1, name: "Runs" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { level: 1, name: "Fleet" })).toBeTruthy();
     expect(document.documentElement.dataset.theme).toBe("catppuccin-latte");
     expect(again.core.snapshot().settings.engineHome).toBe("~/.rlx-sandbox-2");
   });
@@ -179,7 +192,7 @@ describe("this device's storage (core seam)", () => {
 
     expect(document.documentElement.dataset.theme).toBe("rlx-light");
     expect(Object.keys(localStorage)).toEqual(["rlx.device.v1"]);
-    expect(JSON.parse(localStorage.getItem("rlx.device.v1") ?? "{}")).toEqual({ engineHome: "~/.rlx-sandbox-2" });
+    expect(JSON.parse(localStorage.getItem("rlx.device.v1") ?? "{}")).toEqual({ engineHome: "~/.rlx-sandbox-2", terminalFont: "", terminalFontSize: 13 });
     expect(storageDump()).not.toMatch(/light|widgets|family|mode"/);
   });
 });

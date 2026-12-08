@@ -9,9 +9,15 @@ import { dataInput, keyAction } from "./keys.ts";
 import { failureText, type PaneTarget, type TerminalBackend, type TerminalInput } from "./types.ts";
 import { xtermTheme } from "./xtermTheme.ts";
 
-/** The view's own font size, before it is fitted to the box. */
+/** The view's own font size, before it is fitted to the box (Settings › Appearance changes it). */
 export const BASE_FONT = 13;
 const MIN_FONT = 7;
+
+/** The terminal's font: a family ("" for the theme's mono) and its size before fitting. */
+export interface TerminalFont {
+  family: string;
+  size: number;
+}
 
 /** What the screen around a view can ask of it. */
 export interface TerminalHandle {
@@ -20,9 +26,13 @@ export interface TerminalHandle {
   focus(): void;
 }
 
-function monoFont(): string {
-  const value = getComputedStyle(document.documentElement).getPropertyValue("--rlx-font-mono").trim();
-  return value || "ui-monospace, Menlo, monospace";
+function monoFont(family = ""): string {
+  const mono = getComputedStyle(document.documentElement).getPropertyValue("--rlx-font-mono").trim() || "ui-monospace, Menlo, monospace";
+  const chosen = family.trim();
+  if (!chosen) return mono;
+  // One family name is quoted (it may have spaces); a list is taken as written.
+  const named = chosen.includes(",") || /^["']/.test(chosen) ? chosen : JSON.stringify(chosen);
+  return `${named}, ${mono}`;
 }
 
 /** Queries a program sends its terminal. tmux has answered them already, so xterm.js must not. */
@@ -45,11 +55,14 @@ export function TerminalView({
   theme,
   active,
   handle,
+  font,
 }: {
   label: string;
   target: PaneTarget;
   backend: TerminalBackend;
   theme: Theme;
+  /** The font, applied live; the theme's mono at BASE_FONT when absent. */
+  font?: TerminalFont;
   /** Shown; a hidden view keeps its stream (and its scrollback). */
   active: boolean;
   handle?: Ref<TerminalHandle>;
@@ -64,6 +77,8 @@ export function TerminalView({
   const fitRef = useRef<() => void>(() => undefined);
   // A view is one pane on one backend: the screen keys it by agent, so these never change.
   const fixed = useRef({ backend, target, theme });
+  const base = useRef(font?.size ?? BASE_FONT);
+  const family = useRef(font?.family ?? "");
 
   useImperativeHandle(handle, () => ({
     fitAgentWindow() {
@@ -71,7 +86,7 @@ export function TerminalView({
       const box = frame.current;
       const screen = host.current?.querySelector<HTMLElement>(".xterm-screen");
       if (!t || !box || !screen || view.current === null || !t.cols) return;
-      const scale = BASE_FONT / (t.options.fontSize ?? BASE_FONT);
+      const scale = base.current / (t.options.fontSize ?? base.current);
       const cellW = (screen.clientWidth / t.cols) * scale;
       const cellH = (screen.clientHeight / t.rows) * scale;
       if (!cellW || !cellH) return;
@@ -91,8 +106,8 @@ export function TerminalView({
     const t = new Terminal({
       allowProposedApi: true,
       scrollback: 5000,
-      fontFamily: monoFont(),
-      fontSize: BASE_FONT,
+      fontFamily: monoFont(family.current),
+      fontSize: base.current,
       theme: xtermTheme(initialTheme),
       cursorBlink: false,
       cursorInactiveStyle: "outline",
@@ -100,6 +115,7 @@ export function TerminalView({
       rescaleOverlappingGlyphs: true,
     });
     term.current = t;
+    if (frame.current) frame.current.dataset.font = t.options.fontFamily;
     const unmirror = mirrorInlineStyles(element);
     t.loadAddon(new Unicode11Addon());
     t.unicode.activeVersion = "11";
@@ -224,9 +240,9 @@ export function TerminalView({
       const screen = host.current?.querySelector<HTMLElement>(".xterm-screen");
       if (!t || !box || !screen || !screen.clientWidth || !screen.clientHeight) return;
       for (let pass = 0; pass < 2; pass += 1) {
-        const size = t.options.fontSize ?? BASE_FONT;
+        const size = t.options.fontSize ?? base.current;
         const scale = Math.min(box.clientWidth / screen.clientWidth, box.clientHeight / screen.clientHeight);
-        const next = Math.max(MIN_FONT, Math.min(BASE_FONT, Math.floor(size * scale * 2) / 2));
+        const next = Math.max(Math.min(MIN_FONT, base.current), Math.min(base.current, Math.floor(size * scale * 2) / 2));
         if (next === size) break;
         t.options.fontSize = next;
       }
@@ -247,6 +263,21 @@ export function TerminalView({
   useEffect(() => {
     if (active) requestAnimationFrame(() => fitRef.current());
   }, [active]);
+
+  // A new font from Settings: start again from its size, then fit the box.
+  const fontFamily = font?.family ?? "";
+  const fontSize = font?.size ?? BASE_FONT;
+  useEffect(() => {
+    if (base.current === fontSize && family.current === fontFamily) return;
+    base.current = fontSize;
+    family.current = fontFamily;
+    const t = term.current;
+    if (!t) return;
+    t.options.fontFamily = monoFont(fontFamily);
+    t.options.fontSize = fontSize;
+    if (frame.current) frame.current.dataset.font = t.options.fontFamily;
+    requestAnimationFrame(() => fitRef.current());
+  }, [fontFamily, fontSize]);
 
   return (
     <div

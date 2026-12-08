@@ -166,6 +166,52 @@ impl TmuxBackend {
             .ok_or_else(|| TerminalError::NotFound(format!("view {view}")))
     }
 
+    /// The sessions on `socket` (`$` id, name), or why not.
+    pub fn sessions_on(&self, socket: &Socket) -> Result<Vec<(String, String)>, TerminalError> {
+        let command = Cmd::new("list-sessions")?.args(["-F", "#{session_id}\t#{session_name}"]);
+        let out = self.call(socket, &command)?;
+        Ok(out
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .filter(|(id, _)| id.starts_with('$'))
+            .map(|(id, name)| (id.to_owned(), name.to_owned()))
+            .collect())
+    }
+
+    /// When each session last showed output: its windows' newest `window_activity` (Unix
+    /// seconds), which tmux moves whenever a pane prints.
+    pub fn activity_on(&self, socket: &Socket) -> Result<HashMap<String, u64>, TerminalError> {
+        let command =
+            Cmd::new("list-panes")?.args(["-a", "-F", "#{session_name}\t#{window_activity}"]);
+        let out = self.call(socket, &command)?;
+        let mut newest: HashMap<String, u64> = HashMap::new();
+        for (session, at) in out.lines().filter_map(|line| line.split_once('\t')) {
+            if let Ok(at) = at.trim().parse::<u64>() {
+                let seen = newest.entry(session.to_owned()).or_insert(0);
+                *seen = (*seen).max(at);
+            }
+        }
+        Ok(newest)
+    }
+
+    /// A listen-only client on `socket`'s server ([`control::Watcher`]): attached to a fleet
+    /// session (`asq-…`) when there is one, else to any. With no server, there is none.
+    pub fn watch(
+        &self,
+        socket: &Socket,
+        on: Arc<dyn Fn(control::Notice) + Send + Sync>,
+    ) -> Result<control::Watcher, TerminalError> {
+        let tmux = self.tmux()?;
+        let sessions = self.sessions_on(socket)?;
+        let session = sessions
+            .iter()
+            .find(|(_, name)| name.starts_with("asq-"))
+            .or_else(|| sessions.first())
+            .map(|(id, _)| id.clone())
+            .ok_or(TerminalError::NoFleet)?;
+        control::Watcher::start(tmux, &self.env, socket, &session, on)
+    }
+
     /// The control clients running (tests).
     pub fn client_pids(&self) -> Vec<u32> {
         self.inner().clients.values().map(|c| c.pid()).collect()

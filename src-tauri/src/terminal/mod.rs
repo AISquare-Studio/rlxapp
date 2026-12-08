@@ -81,6 +81,14 @@ impl Ready {
     }
 }
 
+/// What the fleet shell reads with ([`Terminals::tools`]).
+pub(crate) struct Tools<'a> {
+    pub tmux: &'a TmuxBackend,
+    pub rlxd: &'a RlxdBackend,
+    pub rlx: Option<&'a std::path::Path>,
+    pub fleet: bool,
+}
+
 /// The app's terminal state. Resolved on first use (the login shell is asked then), so the
 /// app's start never waits for it.
 #[derive(Default)]
@@ -133,9 +141,9 @@ impl Terminals {
         Self::with(tmux, RlxdBackend::new(None), None, refused)
     }
 
-    /// Over the given backends and rlx (tests).
+    /// Over the given backends and rlx (tests, the fleet shell's in src/rlx too).
     #[cfg(test)]
-    fn with(
+    pub(crate) fn with(
         tmux: TmuxBackend,
         rlxd: RlxdBackend,
         rlx: Option<PathBuf>,
@@ -247,6 +255,25 @@ impl Terminals {
         }
         *self.listed() = agents.iter().filter_map(|a| a.target.clone()).collect();
         Ok(agents)
+    }
+
+    /// What the fleet shell (src/rlx) reads with: the tmux and rlxd backends, rlx, and whether
+    /// the server is rlx's fleet (else a private one, and rlx isn't asked).
+    pub(crate) fn tools(&self) -> Result<Tools<'_>, TerminalError> {
+        let ready = self.get();
+        ready.allowed()?;
+        Ok(Tools {
+            tmux: &ready.tmux,
+            rlxd: &ready.rlxd,
+            rlx: ready.rlx.as_deref(),
+            fleet: ready.fleet,
+        })
+    }
+
+    /// The panes and PTYs the fleet shell's reads showed, every project's, rlxd's included: the
+    /// only ones a view may open (the listed-target gate). Set on every read.
+    pub(crate) fn set_listed(&self, targets: impl IntoIterator<Item = Target>) {
+        *self.listed() = targets.into_iter().collect();
     }
 
     /// Opens a view of `target`, which must be a pane (or PTY) the last agent list showed. Its

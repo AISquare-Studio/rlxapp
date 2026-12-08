@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useApp } from "../state/context.ts";
 import { CenterNav } from "../ui/CenterNav.tsx";
+import { useFleetCrumb } from "../fleet/model.ts";
 import type { WidgetInstance, WidgetType } from "../state/model.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
@@ -56,9 +57,11 @@ export function Home() {
     toast("Widget added", "success");
   };
 
+  const crumbs = useFleetCrumb();
   return (
     <div className="home">
       <CenterNav
+        crumbs={crumbs}
         title="Dashboard"
         actions={
           <button type="button" className="button" onClick={() => setPicker(true)}>

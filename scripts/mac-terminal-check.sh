@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# macOS check of Developer › Terminals in the real app, on a PRIVATE tmux server: idle CPU and
+# macOS check of the fleet shell's terminals in the real app, on a PRIVATE tmux server: idle CPU and
 # memory with 0, 1 and 10 views open (the shown one focused, then not), keystroke latency,
 # window-only shots in the dark and light themes, and the server and its panes surviving the
 # app's quit.

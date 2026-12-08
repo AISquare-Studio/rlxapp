@@ -1,13 +1,16 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { SANDBOX_HOME, engineHome, homeProblem } from "../engine/adapter/home.ts";
+import { useFleet } from "../fleet/context.ts";
+import { useFleetCrumb } from "../fleet/model.ts";
 import { useApp } from "../state/context.ts";
-import type { Density, ThemeMode } from "../state/model.ts";
+import { TERMINAL_FONT_MAX, TERMINAL_FONT_SIZES, type Density, type ThemeMode } from "../state/model.ts";
 import { ACCENT_PRESETS, FAMILIES, fitAccent, resolveTheme, type ThemeFamily } from "../theme/themes.ts";
 import { CenterNav } from "../ui/CenterNav.tsx";
 import { useSessions } from "../sessions/useSessions.ts";
 
 /**
- * Settings: Appearance, Developer and About. The general-user sections (Send safety, Your agent,
+ * Settings: Appearance (with the terminals' font), Developer (where new agents start, rlx's
+ * fleet.host; the engine home) and About. The general-user sections (Send safety, Your agent,
  * Pending on you, Widgets, rlx service, This space, Devices, This device) are in
  * deprecated/src/screens/Settings.tsx.
  */
@@ -45,10 +48,12 @@ export function Settings({ osDark }: { osDark: boolean }) {
   const s = state.settings;
   const [customHex, setCustomHex] = useState(s.accent.kind === "custom" ? s.accent.hex : "#E040FB");
   const theme = resolveTheme(s.family, s.mode, osDark);
+  const crumbs = useFleetCrumb();
 
   return (
     <div className="settings">
       <CenterNav
+        crumbs={crumbs}
         title="Settings"
         sections={[
           { id: "appearance", label: "Appearance" },
@@ -138,10 +143,12 @@ export function Settings({ osDark }: { osDark: boolean }) {
             ))}
           </div>
         </fieldset>
+        <TerminalFontFields />
       </section>
 
       <section className="settings__section" id="developer" aria-labelledby="developer-title">
         <h2 id="developer-title">Developer</h2>
+        <FleetHostField />
         <EngineHomeField />
       </section>
 
@@ -154,6 +161,105 @@ export function Settings({ osDark }: { osDark: boolean }) {
         </div>
       </section>
     </div>
+  );
+}
+
+/** The terminals' font family and size, kept on this device and applied to open views at once. */
+function TerminalFontFields() {
+  const { state, updateSettings } = useApp();
+  const { terminalFont, terminalFontSize } = state.settings;
+  return (
+    <fieldset className="field-group">
+      <legend>Terminal font</legend>
+      <label className="field field--inline">
+        <span>Family</span>
+        <input
+          value={terminalFont}
+          maxLength={TERMINAL_FONT_MAX}
+          placeholder="The theme's monospace"
+          spellCheck={false}
+          autoCapitalize="off"
+          aria-label="Terminal font family"
+          onChange={(e) => updateSettings({ terminalFont: e.target.value })}
+        />
+      </label>
+      <label className="field field--inline">
+        <span>Size</span>
+        <input
+          type="range"
+          min={TERMINAL_FONT_SIZES.min}
+          max={TERMINAL_FONT_SIZES.max}
+          step={1}
+          value={terminalFontSize}
+          aria-label="Terminal font size"
+          aria-valuetext={`${terminalFontSize} px`}
+          onChange={(e) => updateSettings({ terminalFontSize: Number(e.target.value) })}
+        />
+        <span className="muted" data-testid="terminal-font-size">
+          {terminalFontSize} px
+        </span>
+      </label>
+      <p className="muted">A view shrinks the font when the agent's pane is bigger than the view; it never resizes the pane.</p>
+    </fieldset>
+  );
+}
+
+const HOSTS = [
+  { id: "tmux", label: "tmux" },
+  { id: "rlxd", label: "rlxd" },
+] as const;
+
+/**
+ * Where new agents start: rlx's `fleet.host`, read with `rlx config get` (or a listing's
+ * spawn_host) and written with `rlx config set`, never by editing config.toml. An rlx before
+ * 0.11.0 has no such key: tmux then, unchangeable.
+ */
+function FleetHostField() {
+  const { hostSetting, readHost, setHost, host } = useFleet();
+  const { toast } = useApp();
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    if (hostSetting === null) void readHost();
+  }, [hostSetting, readHost]);
+  const unsupported = hostSetting?.state === "unsupported";
+  const unknown = hostSetting?.state === "unknown" ? hostSetting.detail : null;
+  const value = hostSetting?.state === "set" ? hostSetting.value : host.value;
+  const disabled = saving || hostSetting?.state !== "set";
+  return (
+    <fieldset className="field-group" data-testid="fleet-host">
+      <legend>New agents start in</legend>
+      <div className="segmented">
+        {HOSTS.map((h) => (
+          <label key={h.id} className={`segmented__option${value === h.id ? " is-active" : ""}`}>
+            <input
+              type="radio"
+              name="fleet-host"
+              value={h.id}
+              checked={value === h.id}
+              disabled={disabled}
+              onChange={() => {
+                setSaving(true);
+                void setHost(h.id).then((next) => {
+                  setSaving(false);
+                  if (next?.state === "set") toast(`New agents start in ${next.value}`, "success");
+                  else if (next?.state === "unknown") toast(next.detail, "error");
+                });
+              }}
+            />
+            {h.label}
+          </label>
+        ))}
+      </div>
+      <p className="muted" data-testid="fleet-host-note">
+        {hostSetting === null
+          ? "Asking rlx…"
+          : unsupported
+            ? "tmux: choosing needs rlx 0.11.0."
+            : unknown
+              ? `rlx didn't say: ${unknown}`
+              : "rlx's fleet.host. Agents already running stay where they are."}
+      </p>
+    </fieldset>
   );
 }
 

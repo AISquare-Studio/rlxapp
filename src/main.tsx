@@ -1,41 +1,43 @@
-import { StrictMode } from "react";
+import { StrictMode, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import "./theme/tokens.css";
 import { App } from "./App.tsx";
+import { nativeServices } from "./compose/native.ts";
 import { DeviceStore, deviceStorage } from "./core/device.ts";
-import { FakeSsh } from "./core/fake/FakeSsh.ts";
-import { fakeHosts } from "./core/fake/hosts.ts";
-import { SessionController } from "./core/sessions.ts";
+import type { PreviewFleetOptions } from "./fleet/preview.ts";
 import { whenFirstPaint } from "./platform/firstPaint.ts";
 import { detectPlatform } from "./platform/index.ts";
 import type { Settings } from "./state/model.ts";
 
-// The composition root: the one place that chooses implementations. Until rlxd ships, each
-// host's engine is a FakeEngine (also the Developer engine and the preview's demo controls),
-// under a FakeCore whose host keeps its settings in the browser's storage under its own key, and
-// SSH runs on the fake transport (no network).
+// The composition root: the one place that chooses implementations. The app (native) shows
+// rlx's own fleet through the Rust core, and builds no fake: no fake engine, no made-up fleet,
+// no demo controls (src/compose/native.ts). The browser preview builds made-up hosts, each
+// with a fake engine and a made-up fleet, and SSH on the fake transport (src/compose/preview.ts),
+// loaded on demand so the app never runs it.
 const platform = detectPlatform();
 const storage = deviceStorage();
 // The device's settings, SSH profiles and recent sessions outlive any one host's core.
 const device = new DeviceStore(storage);
-// The browser checks seed the local fake host's settings through this (e2e/web/helpers.ts).
-const seed = (globalThis as { rlxFakeHost?: Partial<Settings> }).rlxFakeHost;
-const ssh = new FakeSsh();
-// The local host migrates rc's old settings key first; a migration that can't finish keeps that
-// launch's host in memory.
-const hosts = fakeHosts({ storage, device, ssh, seed });
-const sessions = new SessionController({ device, transport: ssh, open: hosts });
 
 const root = document.getElementById("root");
 if (!root) {
   throw new Error("#root element missing from index.html");
 }
+const mount = root;
 
-createRoot(root).render(
-  <StrictMode>
-    <App platform={platform} sessions={sessions} />
-  </StrictMode>,
-);
+function render(app: ReactNode) {
+  createRoot(mount).render(<StrictMode>{app}</StrictMode>);
+}
+
+if (platform.runtime === "native") {
+  render(<App platform={platform} {...nativeServices(storage, device)} />);
+} else {
+  // The browser checks seed the local fake host's settings and pick its fleet (e2e/web/helpers.ts).
+  const seeds = globalThis as { rlxFakeHost?: Partial<Settings>; rlxPreviewFleet?: PreviewFleetOptions };
+  void import("./compose/preview.ts").then(({ previewSessions }) => {
+    render(<App platform={platform} sessions={previewSessions(storage, device, seeds.rlxFakeHost, seeds.rlxPreviewFleet)} />);
+  });
+}
 
 // Startup measurement hook; a no-op unless the core was launched with
 // RLXAPP_STARTUP_PROBE set (see scripts/measure-budgets.sh).

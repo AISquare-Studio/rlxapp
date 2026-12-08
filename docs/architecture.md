@@ -8,10 +8,10 @@ Conventions: **(E*n*)**, **(R*n*)** and **(T*n*)** cite the [evidence log](#18-e
 
 Owner decision, 2026-12-05: rlx.app becomes a developer app. It no longer targets people who don't use a terminal; it is rlx's terminal app as a GUI.
 
-- **A GUI clone of rlx's TUI.** The window shows what `rlx ui` shows: the fleet (agents, their state and their account), the board, the panes, and the runs, in a two-pane window whose left pane becomes a TUI-style fleet sidebar. It opens on Developer; the sidebar lists Developer, the Dashboard and Settings.
+- **A GUI clone of rlx's TUI.** The window shows what `rlx ui` shows: the fleet (agents, their state and their account), the board, the panes, and the runs, in a two-pane window whose left pane is a TUI-style fleet sidebar. It opens on the fleet: the sidebar lists rlx's projects and their agents, then the Dashboard and Settings (§20).
 - **Real terminals.** An agent's pane is a real terminal, not a read-only capture: tmux by default now (the app attaches to rlx's own tmux panes, and never starts or kills tmux: §19), and rlxd's PTY host (§15) once it ships.
 - **Dashboards that agents build.** The Dashboard holds built-in widgets (clock, timer, pomodoro) and declarative widgets that agents make: an agent describes a widget as a spec, and rlx draws it with its own components, with no code and no frame (§5).
-- **The rlx theme, with the picker.** rlx's own theme is the default, in dark and light, with Catppuccin and Solarized beside it and the mode, accent and density picker (§10). Settings keeps Appearance, Developer (the engine home) and About.
+- **The rlx theme, with the picker.** rlx's own theme is the default, in dark and light, with Catppuccin and Solarized beside it and the mode, accent and density picker (§10). Settings keeps Appearance (with the terminal's font), Developer (the engine home, and where new agents start) and About.
 - **Sessions and rlxd stay.** A window shows one host's rlx, local or over SSH (§12), and the engine is rlxd (§15).
 
 **Kept, not deleted.** "Don't delete all: we will just use the bits we require, mark the rest as deprecated for now, and if in the future we feel the need we can start from there instead of scratch" (the owner). The general-user app (onboarding, the personal agent and its sign-off, agents and their channels, the send gate and approvals, Pending on you, pairing, accounts and routing, Claude Code's memory switch, Custom HTML widgets and their widgets webview, the Slack and Gmail widgets) is in [deprecated/](../deprecated/README.md) at the same paths, out of every build and check; its README says how to bring a piece back. The owner's stored settings keep their keys, so a theme chosen before the pivot is the theme after it, and the general-user app's stored data is written back untouched.
@@ -121,7 +121,7 @@ pub enum SignInStep { OpenUrl(Url), Waiting, SignedIn { account: String }, Error
 
 `FakeEngine` (scripted scenarios, recorded stream-json replay) implements the same types, so the UI shell and tests build on them now. `RunEvent` maps stream-json (E6): `system/init` → `Started`, `assistant` → `Text`/`ToolCall`, `rate_limit_event` → `RateLimited`, `result` → `Finished`; the tool-result event is unconfirmed.
 
-The TypeScript mirror (`src/engine/types.ts`) keeps these, plus `getRun`, `onRunsChanged` and `openLink`, and the `DeveloperEngine` reads (fleet, board, panes, open in terminal). Accounts and connector sign-in, the host's "Pending on you" list, the per-device gate and pairing, the routing and policy keys, the space and the service settings went with the general-user app.
+The TypeScript mirror (`src/engine/types.ts`) keeps these, plus `getRun`, `onRunsChanged` and `openLink`. The fleet, the board and the panes aren't the engine's: they come from rlx's JSON CLI through the fleet source (§20), and the native build's engine has no runs yet (Runs is hidden there). Accounts and connector sign-in, the host's "Pending on you" list, the per-device gate and pairing, the routing and policy keys, the space and the service settings went with the general-user app.
 
 ## 4. Connectors
 
@@ -312,7 +312,7 @@ All read-only: no sign-in or sign-out, no connector tool call, nothing sent.
 
 ## 19. Terminals
 
-Developer › Terminals shows a fleet agent's real terminal and drives it: its tmux pane or its rlxd PTY, with the current screen in its colours, its live output, and every key typed. The web side is src/terminal/ (xterm.js 6 with WebGL and Unicode 11 widths); the core side is src-tauri/src/terminal/.
+An agent's view (§20) shows the agent's real terminal and drives it: its tmux pane or its rlxd PTY, with the current screen in its colours, its live output, and every key typed. The web side is src/terminal/ (xterm.js 6 with WebGL and Unicode 11 widths); the core side is src-tauri/src/terminal/.
 
 **One interface, two hosts.** The UI talks to a `TerminalBackend`, with these operations:
 - list panes;
@@ -363,11 +363,11 @@ These are turned into one escape sequence that rebuilds the screen, the scroll r
      - a product source outside the allowlist names one;
      - a process is started anywhere but `ToolEnv` (env.rs);
      - tmux is spawned outside tmux/mod.rs and tmux/control.rs.
-   - With no server, the screen says "No rlx fleet is running" and does nothing else. Agent lifecycle is `rlx fleet …`'s, in a later task.
+   - With no server, the screen says "No rlx fleet is running" and does nothing else. Agent lifecycle is `rlx fleet …`'s (§20).
 2. *Quitting, crashing or force-quitting the app leaves every server and pane as it was.* The app's only presence on a server is its control clients. They are its child processes, reading its pipe: however the app ends, the pipe closes and tmux drops that client. `-E` keeps the client from touching the session's environment.
    - Tests on a private server check that the server, every pane and every pane's process survive a closed view, a clean exit and SIGKILL of a process holding views, and that no client is left.
    - scripts/mac-terminal-check.sh checks the same on the real app.
-3. *An agent's window is never sized for the app's view.* `ignore-size` clients don't count in window sizing. The view instead fits its font (7 to 13 px) to the pane's columns and rows.
+3. *An agent's window is never sized for the app's view.* `ignore-size` clients don't count in window sizing. The view instead fits its font (from 7 px up to the size set in Settings › Appearance, 13 by default) to the pane's columns and rows.
    - A pane too big for the box even at 7 px scrolls inside the box. It is never cut, and the page never overflows.
    - The only resize is the user's: the view's ⋯ menu → **Fit the agent's window to this view** sends `resize-window -x -y`. That sets the window's `window-size` to `manual`, as rlx's TUI does when it forwards its own size.
    - The size then holds until the next `resize-window`. rlx's TUI sends one when it forwards its own size, so it sizes the window again. A plain tmux client, such as `rlx fleet attach` or `tmux attach`, doesn't, because the window stays `manual`. `tmux -L asq set-window-option -u -t <window> window-size` hands sizing back to the window's clients.
@@ -416,9 +416,10 @@ These are turned into one escape sequence that rebuilds the screen, the scroll r
 **One home.** home.rs resolves rlx's home once, as rlx 0.10.2 does: `RLX_HOME`, then `AISQUARE_HOME` (the first set and not empty; a leading `~` is the user's home). An explicit value wins, unless it names `~/.aisquare` itself, by any spelling, which counts as the default. Otherwise it is `~/.rlx` if it exists, else `~/.aisquare` if it exists, else `~/.rlx`. The variables are the login shell's; the user's home directory is the one rlx inherits. `home::of` is the one call: rlxd is reached at its answer, and `fleet::run`, the one runner every rlx call goes through (the agent list's and the fleet shell's alike), sets `RLX_HOME` to it. So the app, rlx and rlxd never disagree on the home. The engine home's guard (engine_home.rs, which keeps the engine adapter off the owner's real home) refuses every place this resolver can find it: `~/.rlx`, `~/.aisquare`, a link into either, and the home `RLX_HOME` or `AISQUARE_HOME` names. Every branch is unit-tested on temp folders; no test reads `~/.rlx`.
 
 **Finding agents.**
-- Projects come from `rlx --json project list` (the ones with a fleet codename). Then `rlx --json fleet ls --all --project <codename>` runs for each, in parallel, capped at 15 s. Every rlx call carries `RLX_HOME=<the home>`, set in `fleet::run` (**One home**, above).
+- The fleet shell finds them (§20): projects from `rlx --json project list` (the ones with a fleet codename), then `rlx --json fleet ls --all --project=<project.id>` for each, in parallel, capped at 15 s. Every rlx call carries `RLX_HOME=<the home>`, set in `fleet::run` (**One home**, above).
 - A row whose `host` is `rlxd` is opened by its `agent.pty_id` (32 lowercase hex digits), while `pty.list` still has that PTY. Its `pane_id`, `socket_path`, `tmux_socket` and `tmux_session` are null, as a tmux row's `pty_id` is.
-- Only when rlx can't list its projects are they read from the fleet server's `asq-<codename>` session names.
+- Every fleet read sets the listed-target gate (`Terminals::set_listed`): the panes and PTYs it showed, every project's, rlxd's included. A view may open, and type into, size or acknowledge, only those.
+- The older `terminal_agents` command (by codename, falling back to the server's `asq-<codename>` session names) is still in the core and sets the same gate, but the UI no longer calls it.
 - Each agent's pane is opened on the socket rlx recorded for it: `socket_at`, then `agent.socket_path`, then `-L agent.tmux_socket`. The pane is `agent.pane_id`. The `-L asq` path is never computed.
 - Ended and held rows have no pane to open (`held` is read as a bool, a null as false, so one null never loses a project's listing). Panes no agent claims are listed by their window name.
 - `RLXAPP_TMUX_SOCKET=<name or path>` shows that server instead and doesn't ask rlx. It is for screenshots and checks on a private server. Set to anything that isn't a socket, it makes the screen say so and show nothing. It never falls back to the fleet.
@@ -451,3 +452,106 @@ These are turned into one escape sequence that rebuilds the screen, the scroll r
 With `--rlxd <binary>` (CI passes the rlxd it builds), it then runs the app again in fleet mode over a private rlxd on a temp home, a private `asq` server under a temp `TMUX_TMPDIR` and a stand-in rlx, and reports idle CPU and memory with one tmux view against one rlxd view, window-only shots of the rlxd view, the lazy connection (rlxd's `tui` count: 0 with the list shown and no view, 2 with the rlxd view), and that rlxd and its PTY outlive the app.
 
 The test build has the cargo feature `terminal-drive` (src-tauri/src/terminal/drive.rs). It lets the script drive the UI; releases never enable it.
+
+## 20. Fleet shell
+
+rlx.app is the GUI of rlx's TUI: the window opens on the fleet, and everything in it comes from rlx's JSON CLI. The web side is src/fleet/; the core side is src-tauri/src/rlx/, and every rlx call goes through the one runner in src-tauri/src/terminal/fleet.rs.
+
+**Screens.**
+- *Sidebar* (FleetTree): "Fleet" with the live count, a refresh button and a + menu (Spawn agent…, Refresh now, Show every project / Only projects with agents). Below it, each project with its agents. A project row shows its live count, how many need you and how many are limited, and a ⋯ menu (Manager, Board, Settings). An agent row shows its role icon, label, state chip and account slot. Projects without agents fold into one line. The foot has the Dashboard and Settings, plus Runs only in the browser preview.
+- *Project*: tabs Manager · Board · Settings, with Spawn agent.
+  - Manager: the team strip and the manager's line, with "Start the manager" when there is none.
+  - Board: Doing, Review, Blocked, To do and Other; Done and "Recent updates" fold.
+  - Settings: the project's facts and a link to where new agents start.
+- *Agent*: a header with the state chip, role, slot, task, branch and model, plus Details. Below it the agent's real terminal (§19), in one deck for the window. The deck keeps up to 10 views (least recently used closes first), and closes all of them while the window is hidden.
+- *Spawn* (dialog): Project, Role, Label (optional), Task (the board's open tasks), Account and First message.
+- *No fleet*: "No rlx fleet is running" with `rlx fleet spawn manager` and a copy button.
+- *Narrow windows* (under 720 px): one side at a time. The sidebar collapses into a "Fleet" crumb, and nothing overflows at 480 px (e2e/web/fleet.spec.ts checks every screen at 480 and 960, dark and light).
+
+**No demo data in the native app.** src/compose/native.ts builds the native services. It builds no fake: no FakeEngine, and no preview fleet. The browser preview (src/compose/preview.ts) and the tests use the fakes. src/compose/native.test.ts checks both. It counts constructions, and it walks the static import graph from native.ts and main.tsx and finds no fake. Runs isn't real yet, so the native app hides it.
+
+**One fleet source.** The UI reads the fleet through `FleetSource` (src/fleet/source.ts). A read answers in the lines that rlx 0.11.0's `rlx --json fleet ls --all --every-project [--follow]` will print:
+- a snapshot per project, keyed on `project.id` (never the codename);
+- `removed`;
+- `synced`.
+
+`applyLines` merges them. A follow source can later replace today's `PolledFleetSource` behind the same interface.
+
+**When it reads.** One `rlx --json fleet ls --all` costs about 0.34 s of CPU, so there is no short fixed poll. A read happens only for one of these:
+- *A notice from the watcher*: a window added, closed or renamed, or a session changed. A burst settles for 1.5 s, with at least 5 s between reads.
+- *Focus, or showing again*, when the last read is over 10 s old. It is a full read if the last full one is over 5 min old.
+- *The app's own actions*: that project, right after.
+- *A slow timer while the window shows*: every 30 s focused, every 60 s in the background, none while hidden. It asks only the projects with a live agent, and none at all when no agent is live.
+- *The user asking*: Refresh.
+
+A full read is `project list` plus one `fleet ls` per project. Any other read asks only some projects.
+
+**Activity gate.** A timed read is `ifActive`. Before asking rlx, the core checks tmux's `window_activity`, which moves whenever a pane prints. It skips a project whose panes printed nothing since its last read: no output means nothing changed that `fleet ls` would show. Two exceptions:
+- a project read over 5 min ago is read anyway;
+- a project whose windows changed is added back.
+
+A 10 s grace covers output racing the read. So a quiet fleet costs a `tmux list-panes` or two per timer tick, and no rlx call until a project's last read is 5 min old.
+
+**The watcher.** One listen-only tmux control client on the fleet's server:
+
+`tmux -u -N -S <socket> -C attach-session -E -t <session> -f ignore-size,no-output`
+
+- It attaches to an `asq-…` session when there is one.
+- `-N` means it never starts a server.
+- It sends no command after its attach, and it is sent no pane output.
+- It reports `%window-add`, `%window-close` and `%window-renamed` (and their `%unlinked-` forms), `%sessions-changed`, `%session-renamed` and `%exit`.
+- It runs only while the window shows. Hiding the window detaches it.
+
+**rlx calls** (all `--json`, every one with an explicit `--project=<id>` except `project list` and `config`):
+
+| What | argv | Read from the answer |
+|---|---|---|
+| Projects | `project list` | `id`, `codename`, `name`, `nickname`, `root`, `pinned`, `group`, `onboarded_at` |
+| Agents | `fleet ls --all --project=<id>` | `project.id`, `name`, `codename`, `tmux_session`, `spawn_host` (0.11.0); per row: `state`, `detail`, `held`, `tmux_session`, `socket_at`, `host`, `agent.{id, label, role, pane_id, tmux_socket, socket_path, account_slot, task_id, branch, cwd, worktree, persona, created_at, ended_at, exit_status, paused_at}`, `session.{model, effort, limit_resets_at, persona}` |
+| Board | `board --project=<id>` | `tasks[].{id, number, title, status, role, claimed_by, updated_at, detail}`, `events[].{kind, ts, payload.text}` |
+| Stop | `fleet stop --project=<id> [--force] -- <label>` | the outcome |
+| Restart, and Resume of a paused agent | `fleet restart --project=<id> -- <label>` | the outcome |
+| Tell | `fleet tell --project=<id> -- <label> <text>` | the outcome |
+| Spawn | `fleet spawn --project=<id> [--label=…] [--task=…] [--account=…] [--prompt=…] <role>` | the outcome; `agent.label` or `label` to open the new agent |
+| Where new agents start | `config get fleet.host`, `config set fleet.host tmux\|rlxd` | `fleet.host` |
+
+An outcome is the command's JSON with exit 0, or rlx's error object (`error`, `ref`, `hint`, `detail`, exit 1). A `hint` is shown as rlx wrote it.
+
+**tmux calls** (every one with `-N`, through the allowlist):
+- `list-panes -a -F '#{pane_id}\t#{pane_width}\t#{pane_height}\t#{pane_dead}\t#{session_name}\t#{window_name}\t#{pane_current_command}'`
+- `list-panes -a -F '#{session_name}\t#{window_activity}'` (the activity gate)
+- `list-sessions -F '#{session_id}\t#{session_name}'` (the watcher's session)
+- the watcher's `attach-session`
+
+**Actions, and what gates them.** The TUI's agent menu, through `rlx fleet …`:
+- Tell on an agent with a process.
+- Stop on a live, paused or exited agent.
+- Restart on every agent but a paused one.
+- Resume on a paused agent: rlx 0.10.2.1 resumes an agent with `fleet restart`.
+
+Stop and Restart confirm (Stop offers Force); Resume and Tell don't. There is no Pause. rlx 0.10.2.1 has no CLI verb for one agent's pause (the TUI pauses an agent in-process), and `fleet pause` is the project-wide fleet-paused signal, not an agent's.
+
+Spawn, Restart and Resume start a process, so both the UI and the core refuse them unless the host already runs: the fleet's tmux server exists, or `fleet.host` is rlxd. Otherwise the app would make rlx start the tmux server from inside the app. The refusal says "Start the fleet from a terminal first (rlx fleet spawn …)". After every action the app reads that project again.
+
+**Where new agents start** (Settings › Developer): "New agents start in: tmux / rlxd".
+- It is read from `fleet ls`'s `spawn_host`, else `config get fleet.host`, and written only by `config set`.
+- rlx before 0.11.0 answers `unknown_key`. The choice is then disabled with "needs rlx 0.11.0".
+
+**Settings › Appearance** has the terminal's font family and size (9 to 20 px, 13 by default). The size is a view's largest: a view still shrinks its font, down to 7 px, to fit the pane (§19). Both apply live to every open view.
+
+**Measured** (2026-12-07, Apple M4 Pro, macOS 27.2.1). scripts/mac-fleet-idle.sh runs the release test build on a private tmux server with ten stand-in agents. The app is on the Fleet screen with no terminal view open. Each state is sampled for 120 s. CPU is a % of one core, summed over the app, its WebKit processes, the watcher's tmux client and the tmux server. Memory is the phys_footprint of the app, WebKit and the client.
+
+| State | CPU % | Memory MB | Reads in 120 s | Watcher |
+|---|---|---|---|---|
+| Focused | 0.33 | 87.3 | 4 (every 30 s) | attached |
+| Background (shown, another app active) | 0.18 | 93.2 | 2 (every 60 s) | attached |
+| Hidden (⌘H) | 0.24 | 93.8 | 0 | detached |
+
+All three are within the targets: ≤1% visible and ≤0.3% hidden. Hidden shows no gain over background because what is left is WebKit's and the app's floor, not the fleet's. The run also caught a second read when the window showed again; that is fixed, and source.test.ts covers it with a slow fake rlx.
+
+With the real fleet, rlx's CPU comes on top of the app's, about 0.34 s per `fleet ls`:
+- *Quiet fleet* (no pane printed since its last read): no rlx call, except that each live project is read once every 5 min. That is about 0.11% of a core per live project while the window shows.
+- *Busy project* (a pane printed since its last read): one `fleet ls` per tick. That is about 1.1% of a core per busy project while focused and 0.6% in the background.
+- *Hidden*: nothing.
+
+Notices and actions add a read per real change. The follow stream (rlx 0.11.0 #91) removes this per-read cost.

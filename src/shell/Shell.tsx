@@ -2,30 +2,32 @@ import { useEffect, useState, type KeyboardEvent as ReactKeyboardEvent, type Poi
 import { APP_HOMEPAGE_URL } from "../brand/homepage.ts";
 import { protocolRangeLabel } from "../core/sessions.ts";
 import { RlxMark } from "../brand/RlxMark.tsx";
+import { useNarrow } from "../fleet/model.ts";
+import { FleetSidebar } from "../fleet/Sidebar.tsx";
 import { useApp } from "../state/context.ts";
-import { screenTitle, type Screen, type ScreenName } from "../state/model.ts";
-import { Icon, type IconName } from "../ui/Icon.tsx";
+import { screenTitle } from "../state/model.ts";
+import { Icon } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
 import { useModalOpen } from "../ui/overlays.ts";
 import { SessionControls } from "../sessions/NewSession.tsx";
 import { useChrome } from "./useChrome.ts";
 import { WindowButtons } from "./WindowChrome.tsx";
 
-const DEV_SCREENS = new Set<ScreenName>(["runs", "fleet", "board", "panes", "terminals"]);
-
 const MIN_SIDEBAR = 200;
-const MAX_SIDEBAR = 380;
+const MAX_SIDEBAR = 420;
 
 /**
- * The window is a 2-way split (owner amendment 4): the left pane (navigation) and the centre
- * (the selected item's screen, with its slim navigation line on top). Exactly one vertical
- * divider, between the two; no rail and no right-hand column. For now the left pane lists
- * Developer, the Dashboard and Settings; a TUI-style fleet sidebar replaces it later (the
- * developer pivot, 2026-12-05).
+ * The window is a 2-way split (owner amendment 4): the left pane, the fleet sidebar (projects
+ * and their agents, as rlx's TUI lists them, with the Dashboard and Settings at its foot), and
+ * the centre (the selected item's screen, with its slim navigation line on top). Exactly one
+ * vertical divider, between the two. Below 720 px the window shows one side at a time, as the
+ * TUI does below 70 columns: the sidebar folds away and the Fleet screen is the tree.
+ * `fill`: the centre is a column whose last child (a terminal) takes the height left.
  */
-export function Shell({ children }: { children: ReactNode }) {
+export function Shell({ children, fill = false }: { children: ReactNode; fill?: boolean }) {
   const { state, screen, dispatch } = useApp();
-  const [sidebar, setSidebar] = useState(256);
+  const [sidebar, setSidebar] = useState(272);
+  const narrow = useNarrow();
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -56,24 +58,28 @@ export function Shell({ children }: { children: ReactNode }) {
     <div className="shell">
       <TitleBar />
       <div className="shell__body" data-testid="shell-body">
-        <div className="sidebar-column" style={{ width: sidebar }} data-pane="left">
-          <nav className="sidebar" aria-label="Navigation">
-            <LeftPane />
-          </nav>
-        </div>
-        <div
-          className="resizer"
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize the left pane"
-          aria-valuemin={MIN_SIDEBAR}
-          aria-valuemax={MAX_SIDEBAR}
-          aria-valuenow={sidebar}
-          tabIndex={0}
-          onPointerDown={onResizeStart}
-          onKeyDown={onResizeKey}
-        />
-        <main className="main" id="main" aria-label={screenTitle(screen)} data-pane="centre">
+        {narrow ? null : (
+          <>
+            <div className="sidebar-column" style={{ width: sidebar }} data-pane="left">
+              <nav className="sidebar" aria-label="Navigation">
+                <FleetSidebar />
+              </nav>
+            </div>
+            <div
+              className="resizer"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize the left pane"
+              aria-valuemin={MIN_SIDEBAR}
+              aria-valuemax={MAX_SIDEBAR}
+              aria-valuenow={sidebar}
+              tabIndex={0}
+              onPointerDown={onResizeStart}
+              onKeyDown={onResizeKey}
+            />
+          </>
+        )}
+        <main className={`main${fill ? " main--fill" : ""}`} id="main" aria-label={screenTitle(screen)} data-pane="centre">
           {children}
         </main>
       </div>
@@ -116,35 +122,6 @@ function TitleBar() {
       </div>
       {chrome.kind === "custom" ? <WindowButtons /> : null}
     </header>
-  );
-}
-
-function SideLink({ active, onClick, children, label }: { active: boolean; onClick: () => void; children: ReactNode; label?: string }) {
-  return (
-    <li>
-      <button type="button" className={`side-link reveal-host${active ? " is-active" : ""}`} aria-current={active ? "page" : undefined} aria-label={label} onClick={onClick}>
-        {children}
-      </button>
-    </li>
-  );
-}
-
-/** The left pane, the same on every screen: where to go. */
-function LeftPane() {
-  const { screen, navigate } = useApp();
-  const items: { name: ScreenName; label: string; icon: IconName; screen: Screen; active: boolean }[] = [
-    { name: "runs", label: "Developer", icon: "terminal", screen: { name: "runs" }, active: DEV_SCREENS.has(screen.name) },
-    { name: "home", label: "Dashboard", icon: "home", screen: { name: "home" }, active: screen.name === "home" },
-    { name: "settings", label: "Settings", icon: "settings", screen: { name: "settings" }, active: screen.name === "settings" },
-  ];
-  return (
-    <ul className="side-list">
-      {items.map((item) => (
-        <SideLink key={item.name} active={item.active} onClick={() => navigate(item.screen)} label={item.label}>
-          <Icon name={item.icon} size={16} /> {item.label}
-        </SideLink>
-      ))}
-    </ul>
   );
 }
 

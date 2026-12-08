@@ -11,7 +11,7 @@ import type { Unsubscribe } from "../engine/types.ts";
 import { connectorId } from "./connectors.ts";
 import type { HostData, HostStore } from "./host.ts";
 import { DEFAULT_SSH_PORT, RECENT_LIMIT, type DeviceSessions, type RecentSession, type SshProfile } from "./sessions.ts";
-import { DEVICE_SETTING_KEYS, type DeviceSettings } from "../state/model.ts";
+import { DEVICE_SETTING_KEYS, TERMINAL_FONT_MAX, TERMINAL_FONT_SIZES, type DeviceSettings } from "../state/model.ts";
 
 export const DEVICE_STORAGE_KEY = "rlx.device.v1";
 
@@ -21,7 +21,7 @@ export const DEVICE_SESSIONS_KEY = "rlx.device.sessions.v1";
 /** Before the core seam, the app kept every setting here, agents included. Migrated once, then removed. */
 export const LEGACY_SETTINGS_KEY = "rlx.settings.v1";
 
-export const DEFAULT_DEVICE_SETTINGS: DeviceSettings = { engineHome: "" };
+export const DEFAULT_DEVICE_SETTINGS: DeviceSettings = { engineHome: "", terminalFont: "", terminalFontSize: TERMINAL_FONT_SIZES.default };
 
 /**
  * The device keys rc and the general-user app kept. Onboarding, notifications and Developer mode
@@ -41,11 +41,22 @@ export function deviceStorage(): DeviceStorage | null {
   }
 }
 
-/** Only the device keys, whatever else is in `value`. */
+/** Only the device keys, whatever else is in `value`, and only values of their shape. */
 export function pickDevice(value: Partial<Record<string, unknown>>): Partial<DeviceSettings> {
   const out: Partial<Record<string, unknown>> = {};
-  for (const key of DEVICE_SETTING_KEYS) if (key in value) out[key] = value[key];
+  for (const key of DEVICE_SETTING_KEYS) if (key in value && deviceValueOk(key, value[key])) out[key] = value[key];
   return out as Partial<DeviceSettings>;
+}
+
+function deviceValueOk(key: (typeof DEVICE_SETTING_KEYS)[number], value: unknown): boolean {
+  switch (key) {
+    case "engineHome":
+      return typeof value === "string";
+    case "terminalFont":
+      return typeof value === "string" && value.length <= TERMINAL_FONT_MAX;
+    case "terminalFontSize":
+      return Number.isInteger(value) && (value as number) >= TERMINAL_FONT_SIZES.min && (value as number) <= TERMINAL_FONT_SIZES.max;
+  }
 }
 
 const text = (value: unknown): string => (typeof value === "string" ? value : "");

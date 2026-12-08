@@ -32,7 +32,7 @@ rlx is a [Tauri 2](https://v2.tauri.app) app. The Rust core lives in `src-tauri/
 | `npm run smoke -- <binary>` | Launch a built binary and check that it paints and stays up for 5 s |
 | `npm run icons` | Regenerate the app icons and favicon from `src/assets/rlx-logo.svg` |
 | `npm run e2e:web` | Browser checks of the UI shell in the browser preview, in Chromium (Playwright, `e2e/web`; run `npx playwright install chromium` once) |
-| `npm run gallery` | Capture Developer, the Dashboard and Settings in the rlx and rlx light themes into `docs/gallery/` |
+| `npm run gallery` | Capture the fleet shell (at 960 and 480 px), the Dashboard and Settings in the rlx and rlx light themes into `docs/gallery/` |
 | `scripts/measure-budgets.sh` | macOS: installer size, cold start and idle memory (phys_footprint) against the budgets |
 | `node scripts/idle-memory.mjs <binary>` | Windows/Linux: idle memory (private working set / PSS), as CI runs it |
 | `npm run e2e:build` then `npm run e2e` | Native end-to-end tests on the test build: tauri-driver screen checks on Windows/Linux (see [e2e/README.md](e2e/README.md)) |
@@ -47,9 +47,9 @@ The UI talks to the core only through `src/platform/`. When the UI runs in a pla
 
 The UI runs on mock data through `FakeEngine` (`src/engine/fake/`), which implements the `Engine` interface from the architecture doc. The UI reaches agentic work only through that interface; `src/engine/adapter/native.ts` is the only module that calls into the Rust core.
 
-- `App` takes interfaces only: `Engine`, `DeveloperEngine`, optional `DemoControls` (the preview's mock switches) and `Core`. `src/main.tsx` is the composition root, the one place that builds the fakes.
+- `App` takes interfaces only: `Engine`, `FleetBackend` (rlx's fleet, board and actions), optional `DemoControls` (the preview's mock switches) and `Core`. `src/main.tsx` is the composition root: the app gets rlx's fleet and no fakes (`src/compose/native.ts`); the browser preview builds its fakes (`src/compose/preview.ts`).
 - `Core` (`src/core/types.ts`) owns the product state: the settings (the theme with the host, the engine home on this device: `src/core/settings.ts`) and the Dashboard, its widgets' data jobs, timers and notifications. `FakeCore` (`src/core/fake/`) keeps the host's part in the preview's storage, as rlxd's settings API will; only device-local settings (`src/core/device.ts`) go to this device's storage.
-- The window opens on Developer (runs, fleet, board, panes); the left pane lists Developer, the Dashboard and Settings.
+- The window opens on the fleet: rlx's TUI as a GUI. The left pane lists rlx's projects and their agents (with the Dashboard and Settings at its foot); a project shows Manager · Board · Settings, an agent its real terminal and its `rlx fleet …` actions. Below 720 px the window shows one side at a time.
 - Runs carry `jobId` and `agentId`; connectors have one id everywhere, the claude.ai server name (`src/core/connectors.ts`).
 
 - The app draws no tray icon: the one menu-bar / tray icon belongs to the rlx service (rlxd), whose menu has **Open rlx app**. Closing the window hides it (and the Dock icon on macOS) and keeps the app running for scheduled jobs; opening the app again, from the service tray, the Dock or a second launch, brings the same window back (single instance).

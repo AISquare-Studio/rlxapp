@@ -6,7 +6,7 @@ import { openDashboard } from "./helpers.ts";
 // (rlx.fake-host.v1), the device's in rlx.device.v1.
 
 async function expectTheme(page: Page, theme: string, density: string) {
-  await expect(page.getByRole("heading", { level: 1, name: "Runs" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Fleet" })).toBeVisible();
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
   await expect(page.locator("html")).toHaveAttribute("data-density", density);
 }
@@ -67,7 +67,7 @@ test("the developer pivot keeps the theme chosen before it: the old app's keys g
     localStorage.setItem("rlx.device.v1", JSON.stringify({ onboarded: true, devMode: false, engineHome: "~/.rlx-sandbox-2", notifications: true }));
   });
   await page.goto("/");
-  // The old Developer-mode switch was off: Developer shows anyway, and the app opens on it.
+  // The old Developer-mode switch was off: the developer app shows anyway, opening on the fleet.
   await expectTheme(page, "solarized-light", "spacious");
   await openDashboard(page);
   await expect(page.locator(".widget")).toHaveCount(1);
@@ -128,7 +128,7 @@ test("an upgrade from rc migrates rlx.settings.v1 once, with its theme, and noth
 
   const after = await stored(page);
   expect(after.legacy).toBeNull();
-  expect(after.device).toEqual({ onboarded: true, devMode: true, engineHome: "" });
+  expect(after.device).toEqual({ onboarded: true, devMode: true, engineHome: "", terminalFont: "", terminalFontSize: 13 });
   expect(after.host?.settings).toMatchObject({ agentName: "Kai", family: "catppuccin", mode: "light" });
   expect(after.host?.agents?.find((a) => a.id === "start-of-day")?.connectors).toEqual([
     "claude.ai Google Calendar",

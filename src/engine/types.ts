@@ -200,32 +200,3 @@ export interface Engine {
    */
   openLink(url: string): Promise<void>;
 }
-
-/** Developer mode's reads (architecture §9): rlx's fleet, board and panes, through the engine. */
-export type AgentState = "live" | "waiting" | "paused" | "exited" | "lost";
-
-export interface FleetAgent {
-  id: string;
-  label: string;
-  role: "manager" | "coder" | "tester" | "reviewer";
-  project: string;
-  state: AgentState;
-  account: string;
-  task?: string;
-}
-
-export interface BoardTask {
-  id: string;
-  title: string;
-  status: "todo" | "doing" | "review" | "blocked" | "done";
-  owner?: string;
-}
-
-export interface DeveloperEngine {
-  fleet(): Promise<FleetAgent[]>;
-  board(): Promise<BoardTask[]>;
-  /** A read-only pane's text; `onFrame` fires with each new screen. */
-  watchPane(agentId: string, onFrame: (text: string) => void): Unsubscribe;
-  /** Hands off to `rlx ui` in the user's terminal. */
-  openInTerminal(): Promise<void>;
-}

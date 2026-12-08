@@ -6,6 +6,7 @@
 pub mod chrome;
 pub mod engine_home;
 mod probe;
+pub mod rlx;
 pub mod session;
 pub mod terminal;
 
@@ -92,6 +93,7 @@ pub fn run() {
         }))
         .manage(Probe::from_env())
         .manage(terminal::Terminals::default())
+        .manage(rlx::Shell::default())
         // The main window, with this OS's chrome (src/chrome.rs).
         .setup(|app| {
             chrome::build_main(app)?;
@@ -114,10 +116,17 @@ pub fn run() {
             terminal::terminal_write,
             terminal::terminal_resize,
             terminal::terminal_ack,
-            terminal::terminal_close
+            terminal::terminal_close,
+            rlx::fleet_read,
+            rlx::fleet_watch,
+            rlx::fleet_unwatch,
+            rlx::fleet_act,
+            rlx::fleet_board,
+            rlx::fleet_host,
+            rlx::fleet_set_host
         ]);
 
-    // Test builds of Developer › Terminals: a scripted run (src/terminal/drive.rs).
+    // Test builds of the fleet shell's terminals: a scripted run (src/terminal/drive.rs).
     #[cfg(feature = "terminal-drive")]
     let builder = builder.on_page_load(terminal::drive::page_loaded);
 
@@ -201,7 +210,15 @@ mod tests {
                 "allow-terminal-write",
                 "allow-terminal-resize",
                 "allow-terminal-ack",
-                "allow-terminal-close"
+                "allow-terminal-close",
+                // The fleet shell (src/fleet/): rlx's fleet, board, actions and fleet.host.
+                "allow-fleet-read",
+                "allow-fleet-watch",
+                "allow-fleet-unwatch",
+                "allow-fleet-act",
+                "allow-fleet-board",
+                "allow-fleet-host",
+                "allow-fleet-set-host"
             ])
         );
     }

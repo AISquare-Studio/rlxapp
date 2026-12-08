@@ -10,7 +10,7 @@ function watchErrors(page: Page): string[] {
   return errors;
 }
 
-test("every screen is reachable by clicking from Developer, where the app opens, with no console errors", async ({ page }) => {
+test("every screen is reachable by clicking from the fleet, where the app opens, with no console errors", async ({ page }) => {
   const errors = watchErrors(page);
   await openShell(page);
   const nav = page.getByRole("navigation", { name: "Navigation" });
@@ -19,23 +19,36 @@ test("every screen is reachable by clicking from Developer, where the app opens,
     await expect(page.locator("[data-testid=shell-body] > [data-pane]")).toHaveCount(2);
     await expect(page.locator("[role=separator][aria-orientation=vertical]")).toHaveCount(1);
   };
-  await expect(page.getByRole("heading", { level: 1, name: "Runs" })).toBeVisible();
-  await expect(nav.getByRole("button")).toHaveText(["Developer", "Dashboard", "Settings"]);
+  await expect(page.getByRole("heading", { level: 1, name: "Fleet" })).toBeVisible();
+  await expect(nav.getByTestId("live-count")).toHaveText("4 live");
   await twoPanes();
+
+  // A project: Manager (its team and the manager's terminal), Board, Settings.
+  await nav.getByRole("button", { name: /^demo-app:/ }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "demo-app" })).toBeVisible();
+  await expect(page.getByTestId("terminal-view").filter({ visible: true })).toBeVisible();
+  await twoPanes();
+  await page.getByRole("tab", { name: "Board" }).click();
+  await expect(page.getByRole("region", { name: "Doing" })).toContainText("Fix the flaky login test");
+  await page.getByRole("tab", { name: "Settings" }).click();
+  await expect(page.getByText("prj_preview_app")).toBeVisible();
+  await twoPanes();
+
+  // An agent: its facts and its terminal.
+  await nav.getByRole("button", { name: /^coder-login:/ }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "coder-login" })).toBeVisible();
+  await expect(page.getByTestId("agent-facts")).toContainText("Working");
+  await expect(page.getByTestId("terminal-view").filter({ visible: true })).toBeVisible();
+  await twoPanes();
+
+  // Runs are the preview's only.
+  await nav.getByRole("button", { name: "Runs (preview)" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Runs" })).toBeVisible();
   for (const state of ["Queued", "Running", "Needs you", "Done", "Failed"]) {
     await expect(page.getByRole("region", { name: state })).toBeVisible({ timeout: 10_000 });
   }
   await page.getByRole("region", { name: "Running" }).getByRole("button").first().click();
   await expect(page.getByTestId("task-log")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Cancel" })).toBeVisible();
-  for (const name of ["Fleet", "Board", "Panes"]) {
-    await page.getByRole("tab", { name }).click();
-    await expect(page.getByRole("heading", { level: 1, name })).toBeVisible();
-    await twoPanes();
-  }
-  await expect(page.getByTestId("pane-output")).toContainText("Build the pricing table");
-  await page.getByRole("button", { name: /Open in terminal/ }).click();
-  await expect(page.getByText(/Opening rlx in your terminal/)).toBeVisible();
 
   await nav.getByRole("button", { name: "Dashboard" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();

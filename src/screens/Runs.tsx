@@ -4,7 +4,8 @@ import { newRunId, useRunEvents, useRuns } from "../engine/hooks.ts";
 import { STATE_LABEL, taskRuns } from "../engine/runs.ts";
 import type { RunState } from "../engine/types.ts";
 import { useApp } from "../state/context.ts";
-import { DevNav } from "./Developer.tsx";
+import { CenterNav } from "../ui/CenterNav.tsx";
+import { useFleetCrumb } from "../fleet/model.ts";
 import { Icon } from "../ui/Icon.tsx";
 
 export function StateChip({ state }: { state: RunState }) {
@@ -13,7 +14,10 @@ export function StateChip({ state }: { state: RunState }) {
 
 const ORDER: RunState[] = ["needs-you", "running", "queued", "failed", "done"];
 
-/** Developer mode: every run with its raw log, including agents' scheduled runs. */
+/**
+ * The preview engine's runs with their raw logs: the browser preview's only (rlx's runs aren't real
+ * in the app yet, so the native build never shows this screen).
+ */
 export function Runs() {
   const { screen } = useApp();
   const runId = screen.name === "runs" ? screen.runId : undefined;
@@ -21,6 +25,7 @@ export function Runs() {
 }
 
 function RunOverview() {
+  const crumbs = useFleetCrumb();
   const { engine, navigate, toast } = useApp();
   const runs = taskRuns(useRuns());
   const [prompt, setPrompt] = useState("");
@@ -41,7 +46,7 @@ function RunOverview() {
   };
   return (
     <div>
-      <DevNav current="runs" />
+      <CenterNav crumbs={crumbs} title="Runs" lead={<span className="badge">Preview</span>} />
       <form
         className="composer"
         onSubmit={(e) => {
@@ -91,7 +96,7 @@ function RunDetail({ runId }: { runId: string }) {
   const question = run.state === "needs-you" ? [...events].reverse().find((e) => e.event.type === "question") : undefined;
   return (
     <div className="task-detail">
-      <DevNav current="runs" title={run.title} crumbs={[{ label: "Runs", onSelect: () => navigate({ name: "runs" }) }]} />
+      <CenterNav title={run.title} crumbs={[{ label: "Runs", onSelect: () => navigate({ name: "runs" }) }]} />
       <div className="run-meta">
         <p className="muted">
           <StateChip state={run.state} /> Started {new Date(run.startedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}

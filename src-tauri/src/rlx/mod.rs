@@ -1,0 +1,634 @@
+//! The fleet shell's side of rlx (docs/architecture.md "Fleet shell"): the fleet as rlx lists
+//! it, the board, the lifecycle actions and `fleet.host`, all through rlx's JSON CLI and the
+//! one rlx runner (terminal/fleet.rs). Nothing here reads rlx's files.
+//!
+//! - **Reads cost.** One `rlx --json fleet ls --all` is ~0.34 s of CPU, so the UI asks only on
+//!   cause (src/fleet/source.ts): a window added, closed or renamed on the fleet's server (the
+//!   [`Watcher`], a listen-only tmux control client), focus, its own actions, and a slow timer
+//!   while the window shows. A read can be for some projects only, by `project.id`.
+//! - **One source.** A read answers in the lines `rlx --json fleet ls --all --every-project`
+//!   will print (rlx 0.11.0): a snapshot per project keyed on `project.id`, then `synced`. The
+//!   follow stream replaces the reads later without changing what the UI merges.
+//! - **Nothing starts here.** rlx starts and stops agents (`rlx fleet …`); the app never starts
+//!   or ends a tmux server, rlxd or a pane. A spawn, restart or resume that would make rlx
+//!   start the tmux server from inside the app is refused ([`Shell::host_running`]).
+
+pub mod actions;
+pub mod listing;
+#[cfg(all(test, unix))]
+mod tests;
+
+use crate::terminal::backend::{PaneInfo, PaneTarget, Status, TerminalBackend, TerminalError};
+use crate::terminal::fleet;
+use crate::terminal::tmux::control::{Notice, Watcher};
+use crate::terminal::{NO_RLX, Terminals, Tools};
+use actions::{Action, Board, BoardJson, HostSetting, Outcome};
+use listing::{FleetProject, ProjectEntry};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+use tauri::ipc::Channel;
+use tauri::{AppHandle, Manager, Runtime};
+
+/// How long a listing (`project list`, `fleet ls`, `board`, `config get`) may take.
+const LIST_LIMIT: Duration = Duration::from_secs(15);
+/// How long an action may take (a stop's grace period, a spawn's admission): over it, the
+/// command is left to finish on its own and the next read shows what it did.
+const ACTION_LIMIT: Duration = Duration::from_secs(180);
+
+/// What the app says instead of starting a fleet (the stability rule, 2026-12-05).
+pub const START_FLEET: &str = "Start the fleet from a terminal first (rlx fleet spawn …)";
+
+/// Which projects a read asks rlx about.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadRequest {
+    /// Only these (by `project.id`, from the last project list); every one when absent, and
+    /// `rlx --json project list` is asked again first.
+    #[serde(default)]
+    pub projects: Option<Vec<String>>,
+    /// Also every project whose panes changed on the fleet server since the last read (a
+    /// window came, went, was renamed or its program ended). A fleet session no project is known
+    /// for, that wasn't there before, makes it a full read.
+    #[serde(default)]
+    pub changed: bool,
+    /// Of `projects`, only those whose panes printed something since their last read (tmux's
+    /// `window_activity`, with ACTIVITY_GRACE for rlx to catch up), or that weren't read for
+    /// ACTIVE_MAX_AGE, or that have no session to tell by: a timed read of a quiet fleet asks
+    /// rlx nothing.
+    #[serde(default)]
+    pub if_active: bool,
+}
+
+/// A project is read again this long after its panes last printed (rlx sets a state a moment
+/// after the pane shows it).
+const ACTIVITY_GRACE: u64 = 10;
+/// A project is read at least this often while asked, active or not.
+const ACTIVE_MAX_AGE: u64 = 300;
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// What each session of the server held at the last read: its panes, their windows and
+/// whether each has ended.
+type Layout = HashMap<String, Vec<(String, String, bool)>>;
+
+fn layout_of(panes: &[PaneInfo]) -> Layout {
+    let mut layout: Layout = HashMap::new();
+    for pane in panes {
+        layout.entry(pane.session.clone()).or_default().push((
+            pane.target.pane_id.clone(),
+            pane.window.clone(),
+            pane.dead,
+        ));
+    }
+    for panes in layout.values_mut() {
+        panes.sort();
+    }
+    layout
+}
+
+/// The fleet sessions whose panes differ between two layouts, and whether one of them is new.
+fn changed_sessions(before: &Layout, now: &Layout) -> Vec<(String, bool)> {
+    let mut sessions: Vec<(String, bool)> = now
+        .iter()
+        .filter(|(session, panes)| before.get(*session) != Some(*panes))
+        .map(|(session, _)| (session.clone(), !before.contains_key(session)))
+        .chain(
+            before
+                .keys()
+                .filter(|session| !now.contains_key(*session))
+                .map(|session| (session.clone(), false)),
+        )
+        .filter(|(session, _)| fleet::codename(session).is_some())
+        .collect();
+    sessions.sort();
+    sessions
+}
+
+/// One line of the fleet: the shape `fleet ls --every-project` prints, one project per line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum FleetLine {
+    Project {
+        project: FleetProject,
+    },
+    /// After a full read: every project there is was in this batch.
+    Synced {
+        projects: usize,
+    },
+}
+
+/// One read's answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetRead {
+    /// ready, no-fleet (no server and no agent anywhere) or unavailable (no rlx, say).
+    pub status: Status,
+    /// The fleet's tmux server is running: a tmux spawn can go.
+    pub server: bool,
+    /// Why some of it couldn't be read, when so.
+    pub problem: Option<String>,
+    pub lines: Vec<FleetLine>,
+}
+
+/// Where the watcher's notices go.
+type OnNotice = Arc<dyn Fn(Notice) + Send + Sync>;
+
+/// The fleet shell's state.
+#[derive(Default)]
+pub struct Shell {
+    /// The fleet's projects as rlx last listed them, in its order.
+    projects: Mutex<Vec<ProjectEntry>>,
+    /// Each project's panes, as its last read showed them: the panes a view may open.
+    targets: Mutex<HashMap<String, Vec<PaneTarget>>>,
+    /// Where new agents start, as rlx last said (`spawn_host`, `config get fleet.host`).
+    host: Mutex<Option<String>>,
+    /// The fleet server was up at the last read.
+    server: Mutex<bool>,
+    /// The server's sessions and panes at the last read, and which project each session is.
+    layout: Mutex<Layout>,
+    sessions: Mutex<HashMap<String, String>>,
+    watcher: Mutex<Option<Watcher>>,
+    /// Where the watcher's notices go while the UI listens.
+    sink: Mutex<Option<OnNotice>>,
+    /// When each project was last listed (Unix seconds, as the read began).
+    read_at: Mutex<HashMap<String, u64>>,
+    /// ACTIVITY_GRACE, unless a test set another.
+    grace: Mutex<Option<u64>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn rlx_of<'a>(tools: &Tools<'a>) -> Result<&'a std::path::Path, TerminalError> {
+    tools
+        .rlx
+        .ok_or_else(|| TerminalError::Unavailable(NO_RLX.into()))
+}
+
+impl Shell {
+    /// The fleet, read now.
+    pub fn read(
+        &self,
+        terminals: &Terminals,
+        request: &ReadRequest,
+    ) -> Result<FleetRead, TerminalError> {
+        let tools = terminals.tools()?;
+        let tmux_status = tools.tmux.status();
+        let (panes, server) = match tools.tmux.list_panes() {
+            Ok(panes) => (panes, true),
+            Err(_) => (Vec::new(), false),
+        };
+        *lock(&self.server) = server;
+        if !tools.fleet {
+            // A private server (RLXAPP_TMUX_SOCKET): its sessions are the projects.
+            let projects = listing::from_panes(&panes);
+            self.remember(&projects, true, terminals);
+            let count = projects.len();
+            let mut lines: Vec<FleetLine> = projects
+                .into_iter()
+                .map(|project| FleetLine::Project { project })
+                .collect();
+            lines.push(FleetLine::Synced { projects: count });
+            return Ok(FleetRead {
+                status: if server { Status::Ready } else { tmux_status },
+                server,
+                problem: None,
+                lines,
+            });
+        }
+        let Some(rlx) = tools.rlx else {
+            return Ok(FleetRead {
+                status: Status::Unavailable {
+                    reason: NO_RLX.into(),
+                },
+                server,
+                problem: None,
+                lines: Vec::new(),
+            });
+        };
+        let env = tools.tmux.env();
+        let layout = layout_of(&panes);
+        let before = std::mem::replace(&mut *lock(&self.layout), layout.clone());
+        let mut asked = request.projects.clone();
+        // A quiet project is skipped first; one whose panes changed is added back below.
+        let now = unix_now();
+        if request.if_active
+            && let Some(ids) = asked.as_mut()
+            && let Some(socket) = tools.tmux.sockets().first()
+        {
+            let activity = tools.tmux.activity_on(socket).unwrap_or_default();
+            let sessions = lock(&self.sessions);
+            let read_at = lock(&self.read_at);
+            let grace = lock(&self.grace).unwrap_or(ACTIVITY_GRACE);
+            ids.retain(|id| {
+                let Some(&last) = read_at.get(id) else {
+                    return true;
+                };
+                let newest = sessions
+                    .iter()
+                    .filter(|(_, project)| *project == id)
+                    .filter_map(|(session, _)| activity.get(session))
+                    .max();
+                now.saturating_sub(last) >= ACTIVE_MAX_AGE
+                    || newest.is_none_or(|&at| at + grace >= last)
+            });
+        }
+        if request.changed
+            && let Some(ids) = asked.as_mut()
+        {
+            let sessions = lock(&self.sessions);
+            for (session, new) in changed_sessions(&before, &layout) {
+                match sessions.get(&session) {
+                    Some(id) if !ids.contains(id) => ids.push(id.clone()),
+                    Some(_) => {}
+                    // A fleet started for a project not seen yet: every project, then.
+                    None if new => {
+                        asked = None;
+                        break;
+                    }
+                    None => {}
+                }
+            }
+        }
+        let full = asked.is_none();
+        let mut problem = None;
+        if full {
+            match fleet::run(rlx, env, &["--json", "project", "list"], LIST_LIMIT)
+                .filter(fleet::Reply::ok)
+                .and_then(|r| serde_json::from_slice::<Vec<ProjectEntry>>(&r.stdout).ok())
+            {
+                Some(entries) => {
+                    *lock(&self.projects) =
+                        entries.into_iter().filter(ProjectEntry::in_fleet).collect();
+                }
+                None => problem = Some("rlx couldn't list its projects.".to_owned()),
+            }
+        }
+        let entries: Vec<ProjectEntry> = {
+            let known = lock(&self.projects);
+            match &asked {
+                None => known.clone(),
+                Some(ids) => known
+                    .iter()
+                    .filter(|e| ids.contains(&e.id))
+                    .cloned()
+                    .collect(),
+            }
+        };
+        let reads = listings(rlx, env, &entries);
+        {
+            let mut read_at = lock(&self.read_at);
+            for (entry, read) in entries.iter().zip(&reads) {
+                if read.is_some() {
+                    read_at.insert(entry.id.clone(), now);
+                }
+            }
+        }
+        let projects: Vec<FleetProject> = entries
+            .iter()
+            .zip(&reads)
+            .map(|(entry, read)| listing::project(entry, read.as_ref(), &panes))
+            .collect();
+        if reads.iter().any(Option::is_none) && problem.is_none() {
+            problem = Some("rlx didn't answer for every project.".to_owned());
+        }
+        if let Some(host) = projects.iter().find_map(|p| p.spawn_host.clone()) {
+            *lock(&self.host) = Some(host);
+        }
+        {
+            let mut sessions = lock(&self.sessions);
+            if full {
+                sessions.clear();
+            }
+            for project in &projects {
+                if let Some(session) = &project.tmux_session {
+                    sessions.insert(session.clone(), project.id.clone());
+                }
+            }
+        }
+        self.remember(&projects, full && problem.is_none(), terminals);
+        let any_agent = projects.iter().any(|p| !p.agents.is_empty());
+        let count = projects.len();
+        let mut lines: Vec<FleetLine> = projects
+            .into_iter()
+            .map(|project| FleetLine::Project { project })
+            .collect();
+        if full && problem.is_none() {
+            lines.push(FleetLine::Synced { projects: count });
+        }
+        let status = match tmux_status {
+            Status::Ready => Status::Ready,
+            // No server: still rlx's word, for agents on rlxd and the ended ones.
+            _ if any_agent => Status::Ready,
+            Status::NoFleet => Status::NoFleet,
+            Status::Unavailable { .. } if count > 0 => Status::Ready,
+            other => other,
+        };
+        Ok(FleetRead {
+            status,
+            server,
+            problem,
+            lines,
+        })
+    }
+
+    /// Keeps each project's panes (the ones a view may open) and starts the watcher when the
+    /// UI listens and there is none.
+    fn remember(&self, projects: &[FleetProject], all: bool, terminals: &Terminals) {
+        {
+            let mut targets = lock(&self.targets);
+            if all {
+                targets.clear();
+            }
+            for project in projects {
+                targets.insert(
+                    project.id.clone(),
+                    project
+                        .agents
+                        .iter()
+                        .filter_map(|a| a.target.clone())
+                        .collect(),
+                );
+            }
+            terminals.set_listed(targets.values().flatten().cloned());
+        }
+        if lock(&self.sink).is_some() {
+            self.ensure_watcher(terminals);
+        }
+    }
+
+    fn ensure_watcher(&self, terminals: &Terminals) {
+        let Some(sink) = lock(&self.sink).clone() else {
+            return;
+        };
+        let mut watcher = lock(&self.watcher);
+        if watcher.as_ref().is_some_and(Watcher::alive) {
+            return;
+        }
+        let Ok(tools) = terminals.tools() else {
+            return;
+        };
+        let Some(socket) = tools.tmux.sockets().first().cloned() else {
+            return;
+        };
+        *watcher = tools.tmux.watch(&socket, sink).ok();
+    }
+
+    /// The UI listens for the fleet server's window changes (`on` gets each notice).
+    pub fn watch(&self, terminals: &Terminals, on: OnNotice) {
+        *lock(&self.sink) = Some(on);
+        lock(&self.watcher).take();
+        self.ensure_watcher(terminals);
+    }
+
+    /// The UI stopped listening (its window hidden): the watcher detaches.
+    pub fn unwatch(&self) {
+        lock(&self.sink).take();
+        lock(&self.watcher).take();
+    }
+
+    /// The watcher's tmux client, while there is one (tests).
+    #[cfg(test)]
+    pub fn watcher_pid(&self) -> Option<u32> {
+        lock(&self.watcher)
+            .as_ref()
+            .filter(|w| w.alive())
+            .map(Watcher::pid)
+    }
+
+    /// Would what starts an agent start it on a host that is already running? tmux: the fleet's
+    /// server is up (rlx would otherwise start it from inside the app, which then becomes its
+    /// macOS "responsible process"). rlxd: `fleet.host` is rlxd, so rlx is 0.11.0 or later and
+    /// starts rlxd detached from its caller.
+    fn host_running(&self, terminals: &Terminals) -> bool {
+        let rlxd = lock(&self.host).as_deref() == Some("rlxd");
+        rlxd || terminals
+            .tools()
+            .is_ok_and(|tools| tools.tmux.status() == Status::Ready)
+    }
+
+    /// Asks rlx to do `action`, and what it answered.
+    pub fn act(&self, terminals: &Terminals, action: &Action) -> Outcome {
+        let argv = match action.argv() {
+            Ok(argv) => argv,
+            Err(why) => return Outcome::failed("refused", why),
+        };
+        let starts = matches!(
+            action,
+            Action::Spawn { .. } | Action::Restart { .. } | Action::Resume { .. }
+        );
+        if starts && !self.host_running(terminals) {
+            return Outcome::failed("host_not_running", START_FLEET);
+        }
+        let tools = match terminals.tools() {
+            Ok(tools) => tools,
+            Err(error) => return Outcome::failed("unavailable", error.to_string()),
+        };
+        let rlx = match rlx_of(&tools) {
+            Ok(rlx) => rlx,
+            Err(error) => return Outcome::failed("unavailable", error.to_string()),
+        };
+        match fleet::run(rlx, tools.tmux.env(), &argv, ACTION_LIMIT) {
+            Some(reply) => Outcome::read(reply.code, &reply.stdout),
+            None => Outcome::failed(
+                "no_answer",
+                "rlx is still working on it, or couldn't start. The list shows what it did.",
+            ),
+        }
+    }
+
+    /// A project's board.
+    pub fn board(&self, terminals: &Terminals, project: &str) -> Result<Board, TerminalError> {
+        let tools = terminals.tools()?;
+        let rlx = rlx_of(&tools)?;
+        let argv = actions::board_argv(project).map_err(TerminalError::Refused)?;
+        let reply = fleet::run(rlx, tools.tmux.env(), &argv, LIST_LIMIT)
+            .ok_or_else(|| TerminalError::Unavailable("rlx didn't answer.".into()))?;
+        let outcome = Outcome::read(reply.code, &reply.stdout);
+        if !outcome.ok {
+            return Err(TerminalError::Unavailable(
+                outcome.detail.or(outcome.error).unwrap_or_default(),
+            ));
+        }
+        serde_json::from_value::<BoardJson>(outcome.data)
+            .map(Board::from)
+            .map_err(|e| TerminalError::Unavailable(format!("rlx's board didn't read: {e}")))
+    }
+
+    /// `fleet.host`: `rlx --json config get fleet.host`.
+    pub fn host(&self, terminals: &Terminals) -> Result<HostSetting, TerminalError> {
+        self.config(terminals, actions::host_get_argv())
+    }
+
+    /// Sets `fleet.host` (`rlx --json config set fleet.host <value>`); never config.toml.
+    pub fn set_host(
+        &self,
+        terminals: &Terminals,
+        value: &str,
+    ) -> Result<HostSetting, TerminalError> {
+        let argv = actions::host_set_argv(value).map_err(TerminalError::Refused)?;
+        self.config(terminals, argv)
+    }
+
+    fn config(
+        &self,
+        terminals: &Terminals,
+        argv: Vec<String>,
+    ) -> Result<HostSetting, TerminalError> {
+        let tools = terminals.tools()?;
+        let rlx = rlx_of(&tools)?;
+        let reply = fleet::run(rlx, tools.tmux.env(), &argv, LIST_LIMIT)
+            .ok_or_else(|| TerminalError::Unavailable("rlx didn't answer.".into()))?;
+        let setting = actions::read_host(&Outcome::read(reply.code, &reply.stdout));
+        match &setting {
+            HostSetting::Set { value } => *lock(&self.host) = Some(value.clone()),
+            HostSetting::Unsupported => *lock(&self.host) = Some("tmux".into()),
+            HostSetting::Unknown { .. } => {}
+        }
+        Ok(setting)
+    }
+}
+
+/// `rlx --json fleet ls --all --project=<id>` for each project, in parallel; None for a
+/// project rlx didn't answer for.
+fn listings(
+    rlx: &std::path::Path,
+    env: &crate::terminal::env::ToolEnv,
+    entries: &[ProjectEntry],
+) -> Vec<Option<listing::Read>> {
+    let handles: Vec<_> = entries
+        .iter()
+        .map(|entry| {
+            let (rlx, env) = (rlx.to_owned(), env.clone());
+            let argv = ls_argv(&entry.id);
+            std::thread::spawn(move || {
+                let reply = fleet::run(&rlx, &env, &argv?, LIST_LIMIT).filter(fleet::Reply::ok)?;
+                listing::parse(&reply.stdout)
+            })
+        })
+        .collect();
+    handles
+        .into_iter()
+        .map(|h| h.join().ok().flatten())
+        .collect()
+}
+
+/// `rlx --json fleet ls --all --project=<id>`, or None for an id that can't be sent.
+pub fn ls_argv(project: &str) -> Option<Vec<String>> {
+    actions::project_id(project).ok()?;
+    Some(
+        ["--json", "fleet", "ls", "--all"]
+            .map(String::from)
+            .into_iter()
+            .chain([format!("--project={project}")])
+            .collect(),
+    )
+}
+
+/// A notice for the UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum WatchEvent {
+    Windows,
+    Sessions,
+    Ended,
+}
+
+impl From<Notice> for WatchEvent {
+    fn from(notice: Notice) -> Self {
+        match notice {
+            Notice::Windows => Self::Windows,
+            Notice::Sessions => Self::Sessions,
+            Notice::Ended => Self::Ended,
+        }
+    }
+}
+
+/// Runs `work` off the async runtime's threads: rlx and tmux calls block.
+async fn blocking<R: Runtime, T: Send + 'static>(
+    app: AppHandle<R>,
+    work: impl FnOnce(&Shell, &Terminals) -> Result<T, TerminalError> + Send + 'static,
+) -> Result<T, TerminalError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        work(&app.state::<Shell>(), &app.state::<Terminals>())
+    })
+    .await
+    .map_err(|e| TerminalError::Tmux(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn fleet_read<R: Runtime>(
+    app: AppHandle<R>,
+    request: ReadRequest,
+) -> Result<FleetRead, TerminalError> {
+    blocking(app, move |shell, terminals| shell.read(terminals, &request)).await
+}
+
+#[tauri::command]
+pub async fn fleet_watch<R: Runtime>(
+    app: AppHandle<R>,
+    events: Channel<WatchEvent>,
+) -> Result<(), TerminalError> {
+    let on: Arc<dyn Fn(Notice) + Send + Sync> = Arc::new(move |notice| {
+        let _ = events.send(notice.into());
+    });
+    blocking(app, move |shell, terminals| {
+        shell.watch(terminals, on);
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn fleet_unwatch<R: Runtime>(app: AppHandle<R>) -> Result<(), TerminalError> {
+    blocking(app, |shell, _| {
+        shell.unwatch();
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn fleet_act<R: Runtime>(
+    app: AppHandle<R>,
+    action: Action,
+) -> Result<Outcome, TerminalError> {
+    blocking(app, move |shell, terminals| {
+        Ok(shell.act(terminals, &action))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn fleet_board<R: Runtime>(
+    app: AppHandle<R>,
+    project: String,
+) -> Result<Board, TerminalError> {
+    blocking(app, move |shell, terminals| {
+        shell.board(terminals, &project)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn fleet_host<R: Runtime>(app: AppHandle<R>) -> Result<HostSetting, TerminalError> {
+    blocking(app, |shell, terminals| shell.host(terminals)).await
+}
+
+#[tauri::command]
+pub async fn fleet_set_host<R: Runtime>(
+    app: AppHandle<R>,
+    value: String,
+) -> Result<HostSetting, TerminalError> {
+    blocking(app, move |shell, terminals| {
+        shell.set_host(terminals, &value)
+    })
+    .await
+}

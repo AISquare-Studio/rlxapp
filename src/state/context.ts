@@ -2,7 +2,8 @@ import { createContext, useContext } from "react";
 import type { Sessions } from "../core/sessions.ts";
 import type { Core, SettingsPatch } from "../core/types.ts";
 import type { DemoControls } from "../engine/demo.ts";
-import type { DeveloperEngine, Engine } from "../engine/types.ts";
+import type { Engine } from "../engine/types.ts";
+import type { FleetBackend } from "../fleet/types.ts";
 import type { Platform } from "../platform/index.ts";
 import type { Action } from "./reducer.ts";
 import type { AppState, Screen, Toast } from "./model.ts";
@@ -17,7 +18,8 @@ export interface AppContextValue {
   dispatch: (action: Action) => void;
   core: Core;
   engine: Engine;
-  developer: DeveloperEngine;
+  /** rlx's fleet, board and actions (the fleet shell). */
+  fleet: FleetBackend;
   platform: Platform;
   navigate: (screen: Screen) => void;
   /** Through the core. */

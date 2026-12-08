@@ -54,7 +54,7 @@ describe("the title bar's brand header", () => {
     const { browserPlatform } = await import("../platform/index.ts");
     const { DEFAULT_SETTINGS } = await import("../state/model.ts");
     const view = render(<App platform={browserPlatform} {...fakeServices({ seed: false, stepMs: 1400, settings: { ...DEFAULT_SETTINGS } })} />);
-    await view.findByRole("heading", { level: 1, name: "Runs" });
+    await view.findByRole("heading", { level: 1, name: "Fleet" });
     const mark = document.querySelector('header svg[aria-label="rlx"]');
     expect([...(mark?.querySelectorAll("path") ?? [])].map((p) => p.getAttribute("d"))).toEqual(LOGO_PATHS);
   });

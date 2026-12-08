@@ -67,9 +67,11 @@ describe("engine home", () => {
 });
 
 describe("the core seam", () => {
-  it("builds the fakes only in the composition root: the UI compiles against Engine, DeveloperEngine, DemoControls and Core", () => {
+  it("builds the fakes only in the composition root: the UI compiles against Engine, FleetBackend, DemoControls and Core", () => {
     const tsx = files.filter(([path]) => path.endsWith(".tsx"));
-    expect(tsx.filter(([, text]) => /\bFake(Engine|Core|Ssh)\b|\bfakeHosts\b/.test(text)).map(([path]) => path)).toEqual(["/src/main.tsx"]);
+    expect(tsx.filter(([, text]) => /\bFake(Engine|Core|Ssh)\b|\bfakeHosts\b|\bpreviewFleetBackend\b/.test(text)).map(([path]) => path)).toEqual([]);
+    const builders = files.filter(([path, text]) => !path.includes("/fake/") && /\bnew Fake(Engine|Ssh)\(|\bfakeHosts\(|\bpreviewFleetBackend\(/.test(text)).map(([path]) => path);
+    expect(builders.sort()).toEqual(["/src/compose/preview.ts", "/src/fleet/preview.ts", "/src/test/fakeServices.ts"]);
   });
 
   it("identifies runs by jobId and agentId, never by parsing a run's title or prompt", () => {
@@ -98,7 +100,7 @@ describe("the core seam", () => {
   });
 
   it("keeps the fakes' data out of the UI: components import the core's contracts, never engine/fake or core/fake", () => {
-    const ui = files.filter(([path]) => /^\/src\/(widgets|screens|shell|sessions|ui|brand|state|theme)\//.test(path));
+    const ui = files.filter(([path]) => /^\/src\/(widgets|screens|shell|sessions|ui|brand|state|theme|fleet)\//.test(path));
     expect(ui.length).toBeGreaterThan(20);
     expect(ui.filter(([, text]) => /from "[^"]*\/(engine|core)\/fake\//.test(text)).map(([path]) => path)).toEqual([]);
   });
