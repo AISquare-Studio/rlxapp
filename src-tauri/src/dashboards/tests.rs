@@ -2591,15 +2591,23 @@ fn the_notice_that_the_file_cant_be_read_goes_when_the_file_does() {
 #[test]
 fn in_the_app_a_file_that_turned_unreadable_then_vanished_went_outside_rlx() {
     let dir = TempDir::new("app-unreadable-gone");
+    // This launch's open set a file aside (it's beside the store), the person OK'd that, and
+    // made "Mine".
+    std::fs::write(dir.file(), b"{ a newer rlx's file").expect("unreadable");
     let app = open(&dir);
+    assert!(
+        dir.0.join(format!("{FILE_NAME}.bad-{NOW}")).exists(),
+        "set aside"
+    );
+    ok(&app, json!({ "op": "ack_notice" }));
     create(&app, "Mine");
     // Another program writes a file this rlx can't read: the app still shows what it had.
     std::fs::write(dir.file(), b"{ hand-edited").expect("unreadable");
     assert!(!app.sync());
     assert_eq!(dashboard_names(&app), ["Mine"]);
     // Then it removes it. The app sets a file aside only when it opens, so this went outside
-    // rlx: what the app had stays, it says so at once (a newer view), and the next change saves
-    // it again, which ends the notice.
+    // rlx, whatever is beside the store: what the app had stays, it says so at once (a newer
+    // view), and the next change saves it again, which ends the notice.
     let rev = app.view().rev;
     std::fs::remove_file(dir.file()).expect("removed");
     assert!(app.sync());
