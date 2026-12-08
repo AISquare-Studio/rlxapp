@@ -421,11 +421,18 @@ mod tests {
     /// A listener on a temp home's socket that takes the connection and never answers, not
     /// even `hello`: opening gives up after the reply limit (the test build's 3 s), with
     /// "rlxd did not answer", and never hangs.
+    ///
+    /// Should opening ever stop giving up, the test fails rather than hangs: the listener
+    /// drops the connection 2 s after the limit (opening then ends with another error, too
+    /// late), and the test waits at most [`OPEN_WAIT`] for opening to end.
     #[cfg(unix)]
     #[test]
     fn an_rlxd_that_never_answers_hello_is_given_up_on_after_the_reply_limit() {
         use std::os::unix::net::UnixListener;
+        use std::sync::mpsc::channel;
         use std::time::Instant;
+        /// How long the test waits for opening to end, whatever happens.
+        const OPEN_WAIT: Duration = Duration::from_secs(15);
         let dir = std::env::temp_dir().join(format!("rlxapp-mute-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("rlxd")).unwrap();
@@ -442,14 +449,15 @@ mod tests {
         std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
         let listener = UnixListener::bind(&socket).unwrap();
         // It reads what comes (the hello) and holds the connection open, answering nothing,
-        // until the test is done with it.
-        let (done, wait) = std::sync::mpsc::channel::<()>();
+        // until the test is done with it, or for 2 s past the reply limit at most.
+        let (done, wait) = channel::<()>();
         let mute = std::thread::spawn(move || {
             let (mut held, _) = listener.accept().unwrap();
             held.set_read_timeout(Some(Duration::from_millis(100)))
                 .unwrap();
+            let until = Instant::now() + REPLY_LIMIT + Duration::from_secs(2);
             let mut heard = Vec::new();
-            while wait.try_recv().is_err() {
+            while wait.try_recv().is_err() && Instant::now() < until {
                 let mut buf = [0; 4096];
                 if let Ok(n) = held.read(&mut buf) {
                     heard.extend_from_slice(&buf[..n]);
@@ -457,13 +465,22 @@ mod tests {
             }
             heard
         });
-        let start = Instant::now();
-        let opened = Conn::open(&home);
-        let waited = start.elapsed();
-        done.send(()).unwrap();
-        let heard = mute.join().unwrap();
+        let (opened_tx, opened_rx) = channel();
+        let opener = std::thread::spawn(move || {
+            let start = Instant::now();
+            let opened = Conn::open(&home).err();
+            let _ = opened_tx.send((opened, start.elapsed()));
+        });
+        let ended = opened_rx.recv_timeout(OPEN_WAIT);
+        let _ = done.send(());
+        let Ok((opened, waited)) = ended else {
+            panic!("opening never ended: not within {OPEN_WAIT:?}, the listener's drop included");
+        };
+        opener.join().unwrap();
+        // Checked before the listener is joined: an opening that never connected would leave
+        // it waiting in accept.
         assert_eq!(
-            opened.err(),
+            opened,
             Some(TerminalError::Rlxd("rlxd did not answer".into()))
         );
         assert!(
@@ -471,6 +488,7 @@ mod tests {
                 && waited < REPLY_LIMIT + Duration::from_secs(2),
             "gave up after {waited:?}, not the reply limit ({REPLY_LIMIT:?})"
         );
+        let heard = mute.join().unwrap();
         let heard = String::from_utf8_lossy(&heard);
         assert!(heard.contains(r#""method":"hello""#), "{heard}");
         std::fs::remove_dir_all(&dir).unwrap();

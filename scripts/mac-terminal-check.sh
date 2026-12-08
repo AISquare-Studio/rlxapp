@@ -55,6 +55,8 @@ cd "$(dirname "$0")/.."
 ROOT=$(pwd)
 JXA="$ROOT/scripts/lib/mac-windows.js"
 DEMO="$ROOT/scripts/lib/terminal-demo-agent.sh"
+# shellcheck source=lib/quit-app.sh
+source "$ROOT/scripts/lib/quit-app.sh"
 DRIVE="$ROOT/scripts/lib/terminal-drive.js"
 BUNDLE_ID=studio.aisquare.rlx
 
@@ -121,7 +123,8 @@ T2() {
 
 server_pid=""
 cleanup() {
-  [[ -n "$app_pid" ]] && kill "$app_pid" 2>/dev/null || true
+  # The app only while its pid still runs it: once it has exited, the pid may be another's.
+  is_app "$app_pid" "$app" && kill "$app_pid" 2>/dev/null || true
   if [[ -n "$rlxd_home" ]]; then
     R stop >/dev/null 2>&1 || true
     rm -rf "$rlxd_home"

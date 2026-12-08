@@ -19,6 +19,8 @@ set -euo pipefail
 [[ "$(uname -s)" == Darwin ]] || { echo "mac-window-shot: macOS only" >&2; exit 2; }
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 JXA="$ROOT/scripts/lib/mac-windows.js"
+# shellcheck source=lib/quit-app.sh
+source "$ROOT/scripts/lib/quit-app.sh"
 app=$(cd "$1" && pwd -P)
 out=$2
 bin="$app/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")"
@@ -39,7 +41,8 @@ app_pid() {
 probe=$(mktemp -t rlx-shot-probe)
 pid=""
 cleanup() {
-  [[ -n "$pid" ]] && kill "$pid" 2>/dev/null || true
+  # The app only while its pid still runs it: once it has exited, the pid may be another's.
+  is_app "$pid" "$bin" && kill "$pid" 2>/dev/null || true
   rm -f "$probe"
 }
 trap cleanup EXIT

@@ -35,6 +35,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
 DEMO="$ROOT/scripts/lib/terminal-demo-agent.sh"
+# shellcheck source=lib/quit-app.sh
+source "$ROOT/scripts/lib/quit-app.sh"
 DRIVE="$ROOT/scripts/lib/fleet-idle-drive.js"
 BUNDLE_ID=studio.aisquare.rlx
 
@@ -79,7 +81,8 @@ server_pid=""
 T() { env -u TMUX -u TMUX_PANE "$TMUX_BIN" -L "$SERVER" -f /dev/null "$@"; }
 
 cleanup() {
-  [[ -n "$app_pid" ]] && kill "$app_pid" 2>/dev/null || true
+  # The app only while its pid still runs it: once it has exited, the pid may be another's.
+  is_app "$app_pid" "$app" && kill "$app_pid" 2>/dev/null || true
   T kill-server 2>/dev/null || true
   # Only ever this run's own server: its command line names its private socket.
   if [[ -n "$server_pid" ]] && ps -o command= -p "$server_pid" 2>/dev/null | grep -qF -- "-L $SERVER "; then

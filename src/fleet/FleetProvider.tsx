@@ -6,11 +6,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { useApp } from "../state/context.ts";
 import { failureText } from "../terminal/types.ts";
 import { FleetContext, currentPresence, failedOutcome, outcomeText, type FleetContextValue, type SpawnHost } from "./context.ts";
-import { PolledFleetSource, type FleetSource } from "./source.ts";
+import { PolledFleetSource, REFRESH, type FleetSource } from "./source.ts";
 import { isLive, type FleetAction, type HostSetting } from "./types.ts";
 
 export function FleetProvider({ children, source: given }: { children: ReactNode; source?: FleetSource }) {
-  const { fleet: backend, toast } = useApp();
+  const { fleet: backend, toast, now } = useApp();
   const source = useMemo(() => given ?? new PolledFleetSource(backend), [given, backend]);
   const state = useSyncExternalStore(source.subscribe, source.getState);
   const [hostSetting, setHostSetting] = useState<HostSetting | null>(null);
@@ -38,11 +38,19 @@ export function FleetProvider({ children, source: given }: { children: ReactNode
     };
   }, [source]);
 
+  // When rlx was last asked for fleet.host, or answered (a set's answer included), on the
+  // window's clock: the window coming back asks again only once that is stale.
+  const hostAt = useRef(Number.NEGATIVE_INFINITY);
   const readHost = useCallback(async () => {
+    hostAt.current = now();
     const setting = await backend.host().catch(() => null);
+    hostAt.current = now();
     setHostSetting(setting);
     return setting;
-  }, [backend]);
+  }, [backend, now]);
+  const readHostIfStale = useCallback(() => {
+    if (now() - hostAt.current >= REFRESH.focusStaleMs) void readHost();
+  }, [now, readHost]);
 
   // fleet.host from the listing when rlx gives it (0.11.0's spawn_host); else, once the fleet
   // is read, `config get` once.
@@ -56,13 +64,14 @@ export function FleetProvider({ children, source: given }: { children: ReactNode
   const setHost = useCallback(
     async (value: string) => {
       const setting = await backend.setHost(value).catch((error: unknown) => ({ state: "unknown" as const, detail: failureText(error) }));
+      hostAt.current = now();
       setHostSetting(setting);
       source.refresh();
       // A failed set says nothing of the setting: ask rlx again, so the choice isn't stuck.
       if (setting.state === "unknown") void readHost();
       return setting;
     },
-    [backend, source, readHost],
+    [backend, source, readHost, now],
   );
 
   const act = useCallback(
@@ -93,6 +102,7 @@ export function FleetProvider({ children, source: given }: { children: ReactNode
       host,
       hostSetting,
       readHost,
+      readHostIfStale,
       setHost,
       act,
       spawnOpen,
@@ -103,7 +113,7 @@ export function FleetProvider({ children, source: given }: { children: ReactNode
       allProjects,
       setAllProjects,
     }),
-    [source, state, backend, host, hostSetting, readHost, setHost, act, spawnOpen, liveCount, visible, allProjects],
+    [source, state, backend, host, hostSetting, readHost, readHostIfStale, setHost, act, spawnOpen, liveCount, visible, allProjects],
   );
   return <FleetContext.Provider value={value}>{children}</FleetContext.Provider>;
 }

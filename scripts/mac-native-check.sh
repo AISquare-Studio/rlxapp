@@ -112,7 +112,8 @@ with_timeout() {
   local seconds=$1; shift
   "$@" &
   local pid=$!
-  ( sleep "$seconds"; kill "$pid" 2>/dev/null ) &
+  # Only while it is still this script's child: once it has ended, its pid may be another's.
+  ( sleep "$seconds"; [[ "$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')" == "$$" ]] && kill "$pid" 2>/dev/null ) &
   local watchdog=$!
   local status=0
   wait "$pid" || status=$?
