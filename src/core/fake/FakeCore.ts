@@ -98,6 +98,15 @@ export class FakeCore implements Core {
   private readonly countdowns = new Map<string, { at: number; timer: ReturnType<typeof setTimeout> }>();
   /** Each alarm's config as last seen, so a changed time is armed like a new one. */
   private readonly alarmTimes = new Map<string, string>();
+  /**
+   * What has rung or ended, by widget id: an alarm's occurrence, a timer's or pomodoro phase's
+   * end. Set before its write goes out: the app's store takes writes one at a time, so another
+   * widget's write can come back first, with this one's state not yet written, and it must not
+   * ring or end again.
+   */
+  private readonly handled = new Map<string, number>();
+  /** Alarms whose arming write is out, so a view meanwhile doesn't arm them twice. */
+  private readonly arming = new Set<string>();
   private readonly dashboards: DashboardBackend;
   private readonly chime: () => void;
   /** Each declarative widget's spec as last gated, so a view that didn't change it doesn't gate it again. */
@@ -438,6 +447,8 @@ export class FakeCore implements Core {
     if (this.disposed) return;
     const now = this.now();
     const wanted = new Map<string, { at: number; fire: () => void }>();
+    const ids = new Set(view.widgets.map((w) => w.id));
+    for (const seen of [this.handled, this.alarmTimes]) for (const id of seen.keys()) if (!ids.has(id)) seen.delete(id);
     for (const widget of view.widgets) {
       if (widget.kind !== "builtin") continue;
       const id = widget.id;
@@ -460,7 +471,12 @@ export class FakeCore implements Core {
         // an edited one stays on or off. The write comes back as a view, which schedules it.
         const armed = due <= now ? due : null;
         if (fresh || (edited && alarmState(widget.state).lastFiredAt !== armed)) {
-          this.setWidgetState(id, { on: fresh || alarmState(widget.state).on, lastFiredAt: armed }).catch(() => {});
+          if (this.arming.has(id)) continue;
+          this.arming.add(id);
+          if (armed !== null) this.handled.set(id, armed);
+          this.setWidgetState(id, { on: fresh || alarmState(widget.state).on, lastFiredAt: armed })
+            .catch(() => {})
+            .finally(() => this.arming.delete(id));
           continue;
         }
         const state = alarmState(widget.state);
@@ -476,7 +492,8 @@ export class FakeCore implements Core {
       }
     }
     for (const [id, { at, fire }] of wanted) {
-      if (this.countdowns.has(id)) continue;
+      // Already rung or ended: its write is out, and the view it brings schedules what's next.
+      if (this.countdowns.has(id) || this.handled.get(id) === at) continue;
       const wait = Math.max(0, at - now);
       const timer = setTimeout(() => {
         this.countdowns.delete(id);
@@ -505,8 +522,10 @@ export class FakeCore implements Core {
     const widget = this.builtin(widgetId, "timer");
     if (!widget) return;
     const minutes = timerMinutes(widget.config);
-    const settled = settleTimer(timerState(widget.state, minutes), this.now());
-    if (!settled.ended) return;
+    const state = timerState(widget.state, minutes);
+    const settled = settleTimer(state, this.now());
+    if (!settled.ended || state.endsAt === null || this.handled.get(widgetId) === state.endsAt) return;
+    this.handled.set(widgetId, state.endsAt);
     await this.setWidgetState(widgetId, settled.state);
     this.notify(widgetId, "Timer finished", `Your ${minutes}-minute timer is up.`);
   }
@@ -529,8 +548,10 @@ export class FakeCore implements Core {
     const widget = this.builtin(widgetId, "pomodoro");
     if (!widget) return;
     const config = pomodoroConfig(widget.config);
-    const settled = settlePomodoro(pomodoroState(widget.state, config), this.now(), config);
-    if (!settled.ended.length) return;
+    const state = pomodoroState(widget.state, config);
+    const settled = settlePomodoro(state, this.now(), config);
+    if (!settled.ended.length || state.endsAt === null || this.handled.get(widgetId) === state.endsAt) return;
+    this.handled.set(widgetId, state.endsAt);
     await this.setWidgetState(widgetId, settled.state);
     const last = settled.ended.at(-1);
     if (settled.state.phase === "break") this.notify(widgetId, "Focus session done", `Take a ${config.breakMinutes}-minute break.`);
@@ -550,7 +571,7 @@ export class FakeCore implements Core {
   /** The alarm's time came: it rings once for this occurrence, and stays until dismissed. */
   private async alarmRings(widgetId: string, at: number): Promise<void> {
     const widget = this.builtin(widgetId, "alarm");
-    if (!widget) return;
+    if (!widget || this.handled.get(widgetId) === at) return;
     const state = alarmState(widget.state);
     const late = this.now() - at;
     if (!state.on || state.lastFiredAt === at || late > ALARM_GRACE_MS) {
@@ -558,6 +579,7 @@ export class FakeCore implements Core {
       return;
     }
     const config = alarmConfig(widget.config);
+    this.handled.set(widgetId, at);
     await this.setWidgetState(widgetId, { ...state, lastFiredAt: at });
     this.notify(widgetId, config.label ?? "Alarm", `It's ${config.time}.`, true);
     if (config.sound) {

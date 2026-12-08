@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App.tsx";
 import { defaultConfig } from "../core/dashboards/catalog.ts";
 import { MemoryDashboards } from "../core/fake/dashboards.ts";
-import type { Dashboard, StoredWidget } from "../core/dashboards/types.ts";
+import type { ApplyResult, Dashboard, DashboardOp, StoredWidget } from "../core/dashboards/types.ts";
 import { browserPlatform } from "../platform/index.ts";
 import { DEFAULT_SETTINGS } from "../state/model.ts";
 import { disposeFakeServices, fakeServices } from "../test/fakeServices.ts";
@@ -32,9 +32,22 @@ function memoryStorage(): Pick<Storage, "getItem" | "setItem"> {
   return { getItem: (key) => items.get(key) ?? null, setItem: (key, value) => void items.set(key, value) };
 }
 
+/**
+ * Writes as the app's store takes them: one at a time, each landing a while after it was asked
+ * for, its change event first, then its result.
+ */
+class SerialDashboards extends MemoryDashboards {
+  private queue: Promise<unknown> = Promise.resolve();
+  override apply(op: DashboardOp): Promise<ApplyResult> {
+    const result = this.queue.then(() => new Promise((landed) => setTimeout(landed, 15))).then(() => super.apply(op));
+    this.queue = result.catch(() => {});
+    return result;
+  }
+}
+
 /** Main shows `main`; Other shows `other`. */
-function store(main: StoredWidget[], other: StoredWidget[] = [], storage: Pick<Storage, "getItem" | "setItem"> | null = null) {
-  return new MemoryDashboards({
+function store(main: StoredWidget[], other: StoredWidget[] = [], storage: Pick<Storage, "getItem" | "setItem"> | null = null, Backend = MemoryDashboards) {
+  return new Backend({
     storage,
     seed: { migrated: true, widgets: [...main, ...other], dashboards: [dashboard("d_main", "Main", main), dashboard("d_other", "Other", other)] },
   });
@@ -377,5 +390,69 @@ describe("the alarm", () => {
     await advance(2 * 60_000);
     expect(screen.getByRole("alert", { name: "Notification: Moved" })).toBeTruthy();
     expect(screen.queryByRole("alert", { name: "Notification: Off" })).toBeNull();
+  });
+});
+
+describe("with the app's store, which takes writes one at a time", () => {
+  it("two alarms in the same minute, a new one with them, and two timers ending then: each rings or ends once", async () => {
+    // 08:41:07; everything is due at 08:43.
+    const at = new Date(2026, 11, 8, 8, 43).getTime();
+    const chime = vi.fn<() => void>();
+    const running = { endsAt: at, remainingSec: 300 };
+    const dashboards = store(
+      [
+        builtin("w_tea", "alarm", { time: "08:43", label: "Tea" }, { on: true, lastFiredAt: null }),
+        builtin("w_call", "alarm", { time: "08:43", label: "Call" }, { on: true, lastFiredAt: null }),
+        builtin("w_walk", "alarm", { time: "08:43", label: "Walk" }),
+        builtin("w_t1", "timer", { minutes: 5 }, running),
+        builtin("w_t2", "timer", { minutes: 5 }, running),
+      ],
+      [],
+      null,
+      SerialDashboards,
+    );
+    await launch(dashboards, chime);
+    await openDashboard();
+    await advance(60_000);
+    expect(screen.queryByRole("alert")).toBeNull();
+    await advance(60_000);
+    for (const name of ["Tea", "Call", "Walk"]) expect(screen.getAllByRole("alert", { name: `Notification: ${name}` })).toHaveLength(1);
+    expect(screen.getAllByRole("alert", { name: "Notification: Timer finished" })).toHaveLength(2);
+    expect(chime).toHaveBeenCalledTimes(3);
+    // Every write has landed: nothing rings again.
+    await advance(5 * 60_000);
+    for (const name of ["Tea", "Call", "Walk"]) expect(screen.getAllByRole("alert", { name: `Notification: ${name}` })).toHaveLength(1);
+    expect(screen.getAllByRole("alert", { name: "Notification: Timer finished" })).toHaveLength(2);
+    expect(chime).toHaveBeenCalledTimes(3);
+    expect(screen.getAllByTestId("timer-display").map((el) => el.textContent)).toEqual(["00:00", "00:00"]);
+  });
+
+  it("two alarms an agent moves to a time just past both wait for tomorrow", async () => {
+    // 08:41:07.
+    const chime = vi.fn<() => void>();
+    const dashboards = store(
+      [
+        builtin("w_a", "alarm", { time: "10:00", label: "First" }, { on: true, lastFiredAt: null }),
+        builtin("w_b", "alarm", { time: "10:00", label: "Second" }, { on: true, lastFiredAt: null }),
+      ],
+      [],
+      null,
+      SerialDashboards,
+    );
+    await launch(dashboards, chime);
+    await openDashboard();
+    act(() => {
+      dashboards.applyAs({ op: "update_widget", id: "w_a", config: { time: "08:40", label: "First" } }, "agent:helper");
+      dashboards.applyAs({ op: "update_widget", id: "w_b", config: { time: "08:40", label: "Second" } }, "agent:helper");
+    });
+    await advance(20 * 60_000);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(chime).not.toHaveBeenCalled();
+    // Tomorrow at 08:40 both ring, once each.
+    await later(23 * 60 * 60_000 + 37 * 60_000);
+    await advance(2 * 60_000);
+    expect(screen.getAllByRole("alert", { name: "Notification: First" })).toHaveLength(1);
+    expect(screen.getAllByRole("alert", { name: "Notification: Second" })).toHaveLength(1);
+    expect(chime).toHaveBeenCalledTimes(2);
   });
 });
