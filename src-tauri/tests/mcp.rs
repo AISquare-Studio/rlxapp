@@ -2,8 +2,8 @@
 //! over stdin and stdout (MCP's JSON-RPC lines), on a temp store dir (RLXAPP_DASHBOARDS_DIR, which
 //! the debug build honours), with a fake rlx for the identity lookup. Never the app's data dir,
 //! never a real rlx. As on a person's machine, the app has run first and made the store's file
-//! (only the app makes it). The fake rlx is a shell script, so the tests that need a fleet agent run on
-//! Unix; the rest run everywhere.
+//! (only the app makes it). The fake rlx is a shell script, so the tests that need a fleet agent
+//! run on Unix; the rest run everywhere.
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 use rlxapp_lib::dashboards::store::{
@@ -1109,15 +1109,13 @@ fn file_back(dir: &TempDir, limit: Duration) -> Duration {
 fn a_file_removed_outside_rlx_is_put_back_by_the_app_and_never_made_by_a_tool_server() {
     let dir = TempDir::bare("put-back");
     fake_rlx(&dir, false);
-    let shown = Arc::new(Mutex::new((0_usize, Vec::<String>::new())));
+    let shown = Arc::new(Mutex::new(Vec::<String>::new()));
     let s = shown.clone();
     let app = Arc::new(Dashboards::open(
         dir.store(),
         Box::new(rlxapp_lib::dashboards::store::unix_ms),
         Some(Box::new(move |view: &rlxapp_lib::dashboards::View| {
-            let mut shown = s.lock().expect("shown");
-            shown.0 += 1;
-            shown.1 = view.dashboards.iter().map(|d| d.name.clone()).collect();
+            *s.lock().expect("shown") = view.dashboards.iter().map(|d| d.name.clone()).collect();
         })),
     ));
     let watched = app.clone();
@@ -1136,6 +1134,12 @@ fn a_file_removed_outside_rlx_is_put_back_by_the_app_and_never_made_by_a_tool_se
     for (hidden, made) in [(false, "Agent made"), (true, "Made while hidden")] {
         if hidden {
             watcher.set_shown(false);
+        } else {
+            // Just after a look, so the agent's call comes well before the next one.
+            let looks = watcher.looks();
+            while watcher.looks() == looks {
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
         std::fs::remove_file(dir.store().join("dashboards.json")).expect("removed outside rlx");
         let entries = dir.entries();
@@ -1179,7 +1183,7 @@ fn a_file_removed_outside_rlx_is_put_back_by_the_app_and_never_made_by_a_tool_se
             .map(|d| d.name.clone())
             .collect();
         assert_eq!(in_app, expected);
-        assert_eq!(shown.lock().expect("shown").1, expected, "the app shows it");
+        assert_eq!(*shown.lock().expect("shown"), expected, "the app shows it");
         app.apply(Op::AckNotice, &Actor::User).expect("OK");
     }
     let file = dir.file();
