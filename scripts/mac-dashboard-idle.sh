@@ -6,24 +6,27 @@
 #
 #   scripts/mac-dashboard-idle.sh [--build] [--app <binary>] [--tiles time|paused|none] [--idle-seconds 120] [--report <file>]
 #
-#   --build          build the test build first, release profile:
-#                    `npm run tauri build -- --no-bundle --features terminal-drive`
+#   --build          build the test build first, release profile, as the check build:
+#                    `npm run tauri build -- --no-bundle --features terminal-drive
+#                    --config src-tauri/tauri.check.conf.json`
 #   --app <binary>   the test build to run (default src-tauri/target/release/rlxapp). It must be
-#                    built with the terminal-drive feature: no product build has the driver, nor
-#                    RLXAPP_DASHBOARDS_DIR.
+#                    built with the terminal-drive feature (no product build has the driver, nor
+#                    RLXAPP_DASHBOARDS_DIR) and as the check build: any other is refused.
 #   --tiles T        time (default): the clock, the running timer and stopwatch; paused: the same
 #                    tiles with the timer and stopwatch paused (what the once-a-second repaint
 #                    costs); none: an empty Main, the same app's baseline
 #   --idle-seconds S how long each sample lasts (default 120)
 #   --report <file>  also write the report there
 #
-# It never touches the app's real data dir, rlx's fleet server (asq), rlx or ~/.rlx. The store is
-# a temp dir (RLXAPP_DASHBOARDS_DIR) seeded with the tiles; the fleet is its own server,
+# It never touches the app's real data dir, rlx's fleet server (asq), rlx or ~/.rlx. The app is
+# the check build, rlx-check (studio.aisquare.rlx.check, scripts/lib/check-identity.sh), never
+# rlx itself, so whatever it keeps is under its own identifier. The store is a temp dir
+# (RLXAPP_DASHBOARDS_DIR) seeded with the tiles; the fleet is its own server,
 # `tmux -L rlxapp-test-<random> -f /dev/null`, with one quiet stand-in agent (RLXAPP_TMUX_SOCKET:
 # the app then asks no rlx). It kills that server and removes its temp dir when it ends, however
 # it ends. The driver (scripts/lib/dashboard-idle-drive.js) opens Main from the sidebar, makes
 # storage writes no-ops, and logs the tiles' repaints and the IPC calls in each state. It refuses
-# to run while any rlx.app is running.
+# to run while an rlx-check is running (rlx itself may run: the check build is a separate app).
 #
 # Measures (as scripts/mac-fleet-idle.sh does): CPU as ps cputime over the sample, in % of one
 # core, for the app, its WebKit processes, its tmux control clients and the private server; and
@@ -35,8 +38,9 @@ ROOT=$(pwd)
 DEMO="$ROOT/scripts/lib/terminal-demo-agent.sh"
 # shellcheck source=lib/quit-app.sh
 source "$ROOT/scripts/lib/quit-app.sh"
+# shellcheck source=lib/check-identity.sh
+source "$ROOT/scripts/lib/check-identity.sh"
 DRIVE="$ROOT/scripts/lib/dashboard-idle-drive.js"
-BUNDLE_ID=studio.aisquare.rlx
 
 build=0
 app="$ROOT/src-tauri/target/release/rlxapp"
@@ -61,15 +65,16 @@ die() { printf 'dashboard-idle: %s\n' "$*" >&2; exit 1; }
 
 [[ "$(uname -s)" == Darwin ]] || { echo "dashboard-idle: macOS only" >&2; exit 2; }
 TMUX_BIN=$(command -v tmux) || { echo "dashboard-idle: tmux not found" >&2; exit 2; }
-if lsappinfo list 2>/dev/null | grep -qF "bundleID=\"$BUNDLE_ID\""; then
-  echo "dashboard-idle: an rlx.app is running; quit it first (this never touches a running rlx)" >&2
+if [[ -n "$(app_running "$CHECK_ID" "$CHECK_NAME")" ]]; then
+  echo "dashboard-idle: an $CHECK_NAME is running; quit it first (this never touches a running app)" >&2
   exit 2
 fi
 
 if ((build)); then
-  npm run tauri build -- --no-bundle --features terminal-drive
+  npm run tauri build -- --no-bundle --features terminal-drive --config "$CHECK_CONFIG"
 fi
 [[ -x "$app" ]] || die "no test build at $app (run with --build)"
+require_check_app dashboard-idle "$app"
 
 readonly SERVER="rlxapp-test-$RANDOM$RANDOM"
 work=$(mktemp -d -t rlxapp-dashboard-idle)
@@ -79,16 +84,14 @@ socket_path=""
 app_pid=""
 server_pid=""
 
-T() { env -u TMUX -u TMUX_PANE "$TMUX_BIN" -L "$SERVER" -f /dev/null "$@"; }
+T() { run_test_tool tmux "$TMUX_BIN" -u TMUX -u TMUX_PANE -- -L "$SERVER" -f /dev/null "$@"; }
 
 cleanup() {
   # The app only while its pid still runs it: once it has exited, the pid may be another's.
-  is_app "$app_pid" "$app" && kill "$app_pid" 2>/dev/null || true
+  stop_check_app "$app_pid" "$app"
   T kill-server 2>/dev/null || true
   # Only ever this run's own server: its command line names its private socket.
-  if [[ -n "$server_pid" ]] && ps -o command= -p "$server_pid" 2>/dev/null | grep -qF -- "-L $SERVER "; then
-    kill "$server_pid" 2>/dev/null || true
-  fi
+  end_test_server "$server_pid" "$SERVER"
   [[ -n "$socket_path" && "$(basename "$socket_path")" == rlxapp-test-* ]] && rm -f "$socket_path"
   rm -rf "$work"
 }
@@ -118,13 +121,12 @@ socket_path=$(T display-message -p '#{socket_path}')
 server_pid=$(T display-message -p '#{pid}')
 say "private server $SERVER (pid $server_pid); store $work/dashboards; tiles: $tiles"
 
-env -u TMUX -u TMUX_PANE \
+start_check_app "$app" "$work/app.log" -u TMUX -u TMUX_PANE \
   RLXAPP_TMUX_SOCKET="$socket_path" \
   RLXAPP_DASHBOARDS_DIR="$work/dashboards" \
   RLXAPP_TERMINAL_DRIVE="$DRIVE" \
-  RLXAPP_TERMINAL_DRIVE_OUT="$notes" \
-  "$app" >"$work/app.log" 2>&1 &
-app_pid=$!
+  RLXAPP_TERMINAL_DRIVE_OUT="$notes"
+app_pid=$CHECK_APP_PID
 disown "$app_pid"
 say "app pid $app_pid"
 
@@ -137,12 +139,6 @@ done
 grep -q "^ready idle " "$notes" || die "the dashboard never showed"
 say "Main shows $(sed -n 's/^ready idle //p' "$notes") tiles"
 
-# The app, by pid: no permission is needed to activate, hide or unhide another app.
-app_do() {
-  osascript -l JavaScript -e "ObjC.import('AppKit');
-    const a = \$.NSRunningApplication.runningApplicationWithProcessIdentifier($app_pid);
-    a.$1; ''" >/dev/null
-}
 
 seconds() { awk -F: '{ s = 0; for (i = 1; i <= NF; i++) s = s * 60 + $i; printf "%.2f", s }'; }
 cpu_of() {
@@ -170,19 +166,19 @@ footprint_of() {
 }
 pct() { awk -v a="$1" -v b="$2" -v s="$idle" 'BEGIN { printf "%.2f", (b - a) / s * 100 }'; }
 mb() { awk -v b="$1" 'BEGIN { printf "%.1f", b / 1e6 }'; }
-now_ms() { python3 -c 'import time; print(int(time.time() * 1000))'; }
+now_ms() { node -e 'console.log(Date.now())'; }
 
 samples="$work/samples.txt"
 : >"$samples"
 sample() {
   local state=$1 h c a0 w0 c0 s0 a1 w1 c1 s1 t0 t1 total mem
-  sleep 10 # the change of state settles
+  pause 10 # the change of state settles
   h=$(helpers | xargs)
   c=$(clients | xargs)
   t0=$(now_ms)
   # shellcheck disable=SC2086
   { a0=$(cpu_of "$app_pid"); w0=$(cpu_of $h); c0=$(cpu_of $c); s0=$(cpu_of "$server_pid"); }
-  sleep "$idle"
+  pause "$idle"
   # shellcheck disable=SC2086
   { a1=$(cpu_of "$app_pid"); w1=$(cpu_of $h); c1=$(cpu_of $c); s1=$(cpu_of "$server_pid"); }
   t1=$(now_ms)
@@ -197,9 +193,9 @@ sample() {
 
 sleep 5 # start-up work settles
 sample focused
-app_do hide
+check_app_do "$app_pid" "$app" hide
 sample hidden
-app_do unhide
+check_app_do "$app_pid" "$app" unhide
 sample background
 
 : >"$notes.report"

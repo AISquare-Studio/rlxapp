@@ -45,6 +45,9 @@ env:
 #             - an upload of the installers as run artifacts;
 #             - native e2e on the test build: tauri-driver screen checks on Windows and
 #               Linux. Screenshots upload as e2e-screenshots-<os>;
+#             - on macOS, the native checks (scripts/mac-native-check.sh) on the check
+#               build: window, second launch, app menu, no tray or login item, close, reopen,
+#               quit, and rlx's own app data unchanged;
 #             - on macOS, the Terminals check (scripts/mac-terminal-check.sh) on a private
 #               tmux server: idle CPU and memory, keystroke latency, window-only shots and
 #               the quit check. Its report goes to the job summary;
@@ -256,8 +259,8 @@ jobs:
 
       # Native end-to-end tests (e2e/native/, `npm run e2e`) on the test build (debug, with the
       # e2e config overlay): the tauri-driver screen checks on Windows and Linux. macOS has no
-      # WebDriver for WKWebView; its window, menu, close, reopen and quit checks run locally
-      # (scripts/mac-native-check.sh).
+      # WebDriver for WKWebView; its window, menu, close, reopen and quit checks are
+      # scripts/mac-native-check.sh (the "macOS native checks" step below).
       - name: Build the e2e test build
         if: runner.os != 'macOS' && hashFiles('src-tauri/Cargo.toml') != ''
         run: npm run e2e:build
@@ -295,19 +298,43 @@ jobs:
         if: runner.os == 'Windows' && hashFiles('src-tauri/Cargo.toml') != ''
         run: npm run e2e
 
-      # The window chrome on macOS: one window-only capture of the release app (traffic lights
-      # over the app's own bar), with `screencapture -l`, never the full screen. If the runner
-      # refuses it (no Screen Recording grant), the job summary says so and the job goes on.
+      # The window chrome on macOS: one window-only capture of the app (traffic lights over the
+      # app's own bar), with `screencapture -l`, never the full screen. It shoots the check build
+      # (a debug bundle under its own identifier, src-tauri/tauri.check.conf.json), as every
+      # scripts/mac-*.sh runs only that one. If the runner refuses it (no Screen Recording
+      # grant), the job summary says so and the job goes on.
       - name: macOS window-only capture
         if: runner.os == 'macOS' && hashFiles('src-tauri/Cargo.toml') != ''
         run: |
+          npm run tauri build -- --debug --bundles app --config src-tauri/tauri.check.conf.json
           shot=e2e/screenshots/macos-window-chrome--overlay.png
-          if scripts/mac-window-shot.sh src-tauri/target/release/bundle/macos/rlx.app "$shot"; then
+          if scripts/mac-window-shot.sh src-tauri/target/debug/bundle/macos/rlx-check.app "$shot"; then
             echo "### macOS window-only capture: \`$shot\` (artifact e2e-screenshots-macos)" >> "$GITHUB_STEP_SUMMARY"
           else
             code=$?
             echo "::warning::macOS window-only capture didn't run (exit $code; 3 = the runner refused screencapture -l)"
             echo "### macOS window-only capture: not taken (exit $code; 3 = the runner refused screencapture -l)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # The native checks (scripts/mac-native-check.sh) on the same check bundle: window, second
+      # launch, app menu, no tray or login item, close, reopen, quit, and rlx's own app data
+      # unchanged. Any FAIL fails the job. If the runner lacks a permission they need (exit 3),
+      # the job summary says so and the job goes on, as for the capture above.
+      - name: macOS native checks
+        if: runner.os == 'macOS' && hashFiles('src-tauri/Cargo.toml') != ''
+        run: |
+          status=0
+          scripts/mac-native-check.sh --app src-tauri/target/debug/bundle/macos/rlx-check.app | tee native-check.txt || status=$?
+          {
+            echo "### macOS native checks (exit $status; 3 = the runner lacks a permission they need)"
+            echo '```'
+            grep -E '^(PASS|FAIL|SKIP)  ' native-check.txt || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" = 3 ]; then
+            echo "::warning::macOS native checks didn't run (exit 3: the runner lacks a permission they need)"
+          elif [ "$status" != 0 ]; then
+            exit "$status"
           fi
 
       # The fleet shell's terminals in the real app, on a private tmux server with stand-in agents:
@@ -317,12 +344,12 @@ jobs:
       # server and its panes surviving the app's quit. Then its rlxd part, on the rlxd built
       # above: one rlxd view against one tmux view, in fleet mode over a private rlxd (temp
       # home), a private asq server (temp TMUX_TMPDIR) and a stand-in rlx, and rlxd and its PTY
-      # surviving the app's quit. Runs after the native e2e steps: it rebuilds
-      # target/debug/rlxapp with terminal-drive.
+      # surviving the app's quit. Runs after the native e2e steps and the window capture: it
+      # rebuilds target/debug/rlxapp with terminal-drive, as the check build.
       - name: macOS Terminals check
         if: runner.os == 'macOS' && hashFiles('src-tauri/Cargo.toml') != ''
         run: |
-          npm run tauri build -- --debug --no-bundle --features terminal-drive
+          npm run tauri build -- --debug --no-bundle --features terminal-drive --config src-tauri/tauri.check.conf.json
           scripts/mac-terminal-check.sh --app src-tauri/target/debug/rlxapp --idle-seconds 15 \
             --rlxd "$HOME/rlxd-pinned/bin/rlxd" --report e2e/results/terminals-macos.md
           cat e2e/results/terminals-macos.md >> "$GITHUB_STEP_SUMMARY"

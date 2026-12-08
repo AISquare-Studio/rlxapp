@@ -1,4 +1,4 @@
-import { useEffect, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { APP_HOMEPAGE_URL } from "../brand/homepage.ts";
 import { protocolRangeLabel } from "../core/sessions.ts";
 import { RlxMark } from "../brand/RlxMark.tsx";
@@ -28,6 +28,16 @@ export function Shell({ children, fill = false }: { children: ReactNode; fill?: 
   const { state, screen, dispatch } = useApp();
   const [sidebar, setSidebar] = useState(272);
   const narrow = useNarrow();
+  const main = useRef<HTMLElement>(null);
+  // Each screen opens at its top: the centre is one scroller for every screen, so a screen opened
+  // from far down the narrow tree would otherwise keep the tree's scroll, its heading off-screen.
+  const shown = JSON.stringify(screen);
+  const scrolledFor = useRef(shown);
+  useLayoutEffect(() => {
+    if (scrolledFor.current === shown) return;
+    scrolledFor.current = shown;
+    if (main.current) main.current.scrollTop = 0;
+  }, [shown]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -79,7 +89,7 @@ export function Shell({ children, fill = false }: { children: ReactNode; fill?: 
             />
           </>
         )}
-        <main className={`main${fill ? " main--fill" : ""}`} id="main" aria-label={screenTitle(screen)} data-pane="centre">
+        <main ref={main} className={`main${fill ? " main--fill" : ""}`} id="main" aria-label={screenTitle(screen)} data-pane="centre">
           {fill ? null : <Notices inline />}
           {children}
         </main>
@@ -142,7 +152,7 @@ function Notices({ inline = false }: { inline?: boolean }) {
   if (!state.notices.length) return null;
   return (
     <div className={inline ? "notices notices--inline" : "notices"} aria-live="assertive">
-      {state.notices.toReversed().map((n) => (
+      {[...state.notices].reverse().map((n) => (
         <div key={n.id} className="notice" role="alert" aria-label={`Notification: ${n.title}`}>
           <div className="notice__app">
             <RlxMark className="notice__mark" /> rlx <span className="muted">· now</span>

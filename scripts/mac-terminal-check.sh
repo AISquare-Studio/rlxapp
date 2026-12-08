@@ -7,10 +7,12 @@
 #   scripts/mac-terminal-check.sh [--build] [--app <binary>] [--idle-seconds 30] [--no-measure]
 #                                 [--shots <dir>] [--report <file>] [--rlxd <binary>]
 #
-#   --build          build the test build first, release profile:
-#                    `npm run tauri build -- --no-bundle --features terminal-drive`
+#   --build          build the test build first, release profile, as the check build:
+#                    `npm run tauri build -- --no-bundle --features terminal-drive
+#                    --config src-tauri/tauri.check.conf.json`
 #   --app <binary>   the test build to run (default src-tauri/target/release/rlxapp). It must be
-#                    built with the terminal-drive feature: no product build has the driver.
+#                    built with the terminal-drive feature (no product build has the driver) and
+#                    as the check build: any other is refused.
 #   --idle-seconds S how long each idle CPU sample lasts (default 30)
 #   --no-measure     shots and the quit check only (CI)
 #   --shots <dir>    where the PNGs go (default e2e/screenshots)
@@ -18,13 +20,15 @@
 #   --rlxd <binary>  then the rlxd part: one rlxd view against one tmux view (below), with this
 #                    rlxd (built from rlx at the rev src-tauri/Cargo.toml pins rlxd-client to)
 #
-# It never touches rlx's fleet server (asq) or ~/.rlx. It starts its own server,
-# `tmux -L rlxapp-test-<random> -f /dev/null`, with ten stand-in agents
+# It never touches the app's real data dir, rlx's fleet server (asq) or ~/.rlx. The app is the
+# check build, rlx-check (studio.aisquare.rlx.check, scripts/lib/check-identity.sh), never rlx
+# itself, and its dashboards store is the run's temp dir (RLXAPP_DASHBOARDS_DIR). It starts its
+# own server, `tmux -L rlxapp-test-<random> -f /dev/null`, with ten stand-in agents
 # (scripts/lib/terminal-demo-agent.sh), points the app at it (RLXAPP_TMUX_SOCKET), and kills
 # that server and its temp dir when it ends, however it ends. The app runs under the startup
 # probe (it opens past setup) and the driver (scripts/lib/terminal-drive.js) turns storage
-# writes into no-ops, so the run changes no settings on this device. It refuses to run while
-# any rlx is running.
+# writes into no-ops, so the run changes no settings on this device. It refuses to run while an
+# rlx-check is running (rlx itself may run: the check build is a separate app).
 #
 # Measures (MB = 10^6 bytes):
 #   CPU     each process's CPU time (ps cputime) over the idle window, as % of one core:
@@ -57,8 +61,9 @@ JXA="$ROOT/scripts/lib/mac-windows.js"
 DEMO="$ROOT/scripts/lib/terminal-demo-agent.sh"
 # shellcheck source=lib/quit-app.sh
 source "$ROOT/scripts/lib/quit-app.sh"
+# shellcheck source=lib/check-identity.sh
+source "$ROOT/scripts/lib/check-identity.sh"
 DRIVE="$ROOT/scripts/lib/terminal-drive.js"
-BUNDLE_ID=studio.aisquare.rlx
 
 build=0
 app="$ROOT/src-tauri/target/release/rlxapp"
@@ -76,7 +81,7 @@ while [[ $# -gt 0 ]]; do
     --shots) shots=$2; shift ;;
     --report) report_file=$2; shift ;;
     --rlxd) rlxd_bin=$2; shift ;;
-    -h|--help) sed -n '2,49p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) awk 'NR > 1 { if (!/^#/) exit; print }' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
@@ -87,15 +92,16 @@ die() { printf 'terminal-check: %s\n' "$*" >&2; exit 1; }
 
 [[ "$(uname -s)" == Darwin ]] || { echo "terminal-check: macOS only" >&2; exit 2; }
 TMUX_BIN=$(command -v tmux) || { echo "terminal-check: tmux not found" >&2; exit 2; }
-if lsappinfo list 2>/dev/null | grep -qF "bundleID=\"$BUNDLE_ID\""; then
-  echo "terminal-check: an rlx is running; quit it first (this never touches a running rlx)" >&2
+if [[ -n "$(app_running "$CHECK_ID" "$CHECK_NAME")" ]]; then
+  echo "terminal-check: an $CHECK_NAME is running; quit it first (this never touches a running app)" >&2
   exit 2
 fi
 
 if ((build)); then
-  npm run tauri build -- --no-bundle --features terminal-drive
+  npm run tauri build -- --no-bundle --features terminal-drive --config "$CHECK_CONFIG"
 fi
 [[ -x "$app" ]] || die "no test build at $app (run with --build)"
+require_check_app terminal-check "$app"
 [[ -z "$rlxd_bin" || -x "$rlxd_bin" ]] || die "no rlxd at $rlxd_bin"
 
 readonly SERVER="rlxapp-test-$RANDOM$RANDOM"
@@ -106,25 +112,26 @@ socket_path=""
 app_pid=""
 
 # The private server only: -L names it, and the throwaway config keeps the user's out.
-T() { env -u TMUX -u TMUX_PANE "$TMUX_BIN" -L "$SERVER" -f /dev/null "$@"; }
+T() { run_test_tool tmux "$TMUX_BIN" -u TMUX -u TMUX_PANE -- -L "$SERVER" -f /dev/null "$@"; }
 
 # The rlxd part's own: an rlxd on a temp home, and a tmux server named asq under a temp
-# TMUX_TMPDIR. Each refuses to run without its temp folder, so neither can reach a real one.
+# TMUX_TMPDIR, where the app looks for it. The script reaches it by its socket's path there.
+# Each refuses to run without its temp folder, so neither can reach a real one.
 rlxd_home=""
 tmux_dir=""
 R() {
   [[ "$rlxd_home" == /tmp/rlxapp-rlxd.* ]] || die "no private rlxd home"
-  env -u AISQUARE_HOME RLX_HOME="$rlxd_home" RLXD_RLX_BIN="$rlxd_home/no-rlx" RLXD_CLAUDE_BIN="$rlxd_home/no-claude" "$rlxd_bin" "$@"
+  run_test_tool rlxd "$rlxd_bin" -u AISQUARE_HOME RLX_HOME="$rlxd_home" RLXD_RLX_BIN="$rlxd_home/no-rlx" RLXD_CLAUDE_BIN="$rlxd_home/no-claude" -- "$@"
 }
 T2() {
   [[ "$tmux_dir" == /tmp/rlxapp-tmux.* ]] || die "no private TMUX_TMPDIR"
-  env -u TMUX -u TMUX_PANE TMUX_TMPDIR="$tmux_dir" "$TMUX_BIN" -L asq -f /dev/null "$@"
+  run_test_tool tmux "$TMUX_BIN" -u TMUX -u TMUX_PANE TMUX_TMPDIR="$tmux_dir" -- -S "$tmux_dir/tmux-$UID/asq" -f /dev/null "$@"
 }
 
 server_pid=""
 cleanup() {
   # The app only while its pid still runs it: once it has exited, the pid may be another's.
-  is_app "$app_pid" "$app" && kill "$app_pid" 2>/dev/null || true
+  stop_check_app "$app_pid" "$app"
   if [[ -n "$rlxd_home" ]]; then
     R stop >/dev/null 2>&1 || true
     rm -rf "$rlxd_home"
@@ -135,9 +142,7 @@ cleanup() {
   fi
   T kill-server 2>/dev/null || true
   # Only ever this run's own server: its command line names its private socket.
-  if [[ -n "$server_pid" ]] && ps -o command= -p "$server_pid" 2>/dev/null | grep -qF -- "-L $SERVER "; then
-    kill "$server_pid" 2>/dev/null || true
-  fi
+  end_test_server "$server_pid" "$SERVER"
   [[ -n "$socket_path" && "$(basename "$socket_path")" == rlxapp-test-* ]] && rm -f "$socket_path"
   rm -rf "$work"
 }
@@ -152,13 +157,13 @@ server_pid=$(T display-message -p '#{pid}')
 panes_before=$(T list-panes -a -F '#{pane_id} #{pane_pid} #{pane_dead}' | sort)
 say "private server $SERVER (pid $server_pid): $(wc -l <<<"$panes_before" | tr -d ' ') panes"
 
-env -u TMUX -u TMUX_PANE \
+start_check_app "$app" "$work/app.log" -u TMUX -u TMUX_PANE \
   RLXAPP_STARTUP_PROBE="$work/probe.txt" \
   RLXAPP_TMUX_SOCKET="$socket_path" \
+  RLXAPP_DASHBOARDS_DIR="$work/dashboards" \
   RLXAPP_TERMINAL_DRIVE="$DRIVE" \
-  RLXAPP_TERMINAL_DRIVE_OUT="$notes" \
-  "$app" >"$work/app.log" 2>&1 &
-app_pid=$!
+  RLXAPP_TERMINAL_DRIVE_OUT="$notes"
+app_pid=$CHECK_APP_PID
 disown "$app_pid" # its end is checked below, not reported by the shell
 say "app pid $app_pid"
 
@@ -212,12 +217,12 @@ table="$work/table.md"
 sample() {
   local views=$1 step=$2 h c a0 w0 c0 s0 a1 w1 c1 s1 total mem
   [[ "$(sed -n "s/^window $step //p" "$notes" | tail -1)" == covered ]] && views+=" (window covered)"
-  sleep 15 # start-up work, and the views' first frames, settle
+  pause 15 # start-up work, and the views' first frames, settle
   h=$(helpers | xargs)
   c=$(clients | xargs)
   # shellcheck disable=SC2086
   { a0=$(cpu_of "$app_pid"); w0=$(cpu_of $h); c0=$(cpu_of $c); s0=$(cpu_of "$server_pid"); }
-  sleep "$idle"
+  pause "$idle"
   # shellcheck disable=SC2086
   { a1=$(cpu_of "$app_pid"); w1=$(cpu_of $h); c1=$(cpu_of $c); s1=$(cpu_of "$server_pid"); }
   total=$(awk -v a="$a0" -v b="$a1" -v c="$w0" -v d="$w1" -v e="$c0" -v f="$c1" -v g="$s0" -v k="$s1" -v s="$idle" \
@@ -271,10 +276,10 @@ done
 for _ in $(seq 1 40); do grep -qx done "$notes" && break; sleep 0.25; done
 
 # Quit: the app goes (as Cmd+Q or a crash would end it), the server and every pane stay. The
-# SIGTERM goes only while the pid still runs the app (end_app_pid): one that already exited may
+# SIGTERM goes only while the pid still runs the app (end_check_app): one that already exited may
 # have left its pid to another process.
 ended=0
-end_app_pid "$app_pid" "$app" || ended=$?
+end_check_app "$app_pid" "$app" || ended=$?
 ((ended != 2)) || die "the app exited before the quit check (log: $(tail -5 "$work/app.log"))"
 ((ended == 0)) || die "the app didn't exit"
 app_pid=""
@@ -292,12 +297,12 @@ json() { node -e 'const v = JSON.parse(require("fs").readFileSync(0, "utf8")); c
 rlxd_table="$work/rlxd-table.md"
 rlxd_sample() {
   local view=$1 h c a0 w0 c0 t0 r0 a1 w1 c1 t1 r1 total mem
-  sleep 15
+  pause 15
   h=$(helpers | xargs)
   c=$(clients | xargs)
   # shellcheck disable=SC2086
   { a0=$(cpu_of "$app_pid"); w0=$(cpu_of $h); c0=$(cpu_of $c); t0=$(cpu_of "$tmux_server"); r0=$(cpu_of "$rlxd_pid"); }
-  sleep "$idle"
+  pause "$idle"
   # shellcheck disable=SC2086
   { a1=$(cpu_of "$app_pid"); w1=$(cpu_of $h); c1=$(cpu_of $c); t1=$(cpu_of "$tmux_server"); r1=$(cpu_of "$rlxd_pid"); }
   total=$(awk -v a="$a0" -v b="$a1" -v c="$w0" -v d="$w1" -v e="$c0" -v f="$c1" -v g="$t0" -v k="$t1" -v m="$r0" -v n="$r1" -v s="$idle" \
@@ -323,6 +328,8 @@ rlxd_ptys() { R call pty.list | json data.ptys | node -e 'for (const p of JSON.p
 rlxd_part() {
   rlxd_home=$(mktemp -d /tmp/rlxapp-rlxd.XXXXXX)
   tmux_dir=$(mktemp -d /tmp/rlxapp-tmux.XXXXXX)
+  # Where tmux -L asq looks under that TMUX_TMPDIR; tmux makes it only for -L, not for -S.
+  mkdir -m 700 "$tmux_dir/tmux-$UID"
   local bin="$work/bin" listing="$work/listing.json" drive="$work/drive-rlxd.js" pty pane ptys_before ptys_after
   R serve --detach >/dev/null || die "rlxd serve on its temp home failed"
   rlxd_pid=$(R status --json | json data.pid)
@@ -353,13 +360,13 @@ rlxd_part() {
 
   notes="$work/notes-rlxd.txt"
   : >"$notes"
-  env -u TMUX -u TMUX_PANE -u AISQUARE_HOME -u RLXAPP_TMUX_SOCKET \
+  start_check_app "$app" "$work/app-rlxd.log" -u TMUX -u TMUX_PANE -u AISQUARE_HOME -u RLXAPP_TMUX_SOCKET \
     SHELL= PATH="$bin:$PATH" RLX_HOME="$rlxd_home" TMUX_TMPDIR="$tmux_dir" \
     RLXAPP_STARTUP_PROBE="$work/probe-rlxd.txt" \
+    RLXAPP_DASHBOARDS_DIR="$work/dashboards-rlxd" \
     RLXAPP_TERMINAL_DRIVE="$drive" \
-    RLXAPP_TERMINAL_DRIVE_OUT="$notes" \
-    "$app" >"$work/app-rlxd.log" 2>&1 &
-  app_pid=$!
+    RLXAPP_TERMINAL_DRIVE_OUT="$notes"
+  app_pid=$CHECK_APP_PID
   disown "$app_pid"
   say "rlxd part: app pid $app_pid"
 
@@ -389,7 +396,7 @@ rlxd_part() {
 
   # As the tmux part's quit: the SIGTERM only while the pid still runs the app.
   local ended=0
-  end_app_pid "$app_pid" "$app" || ended=$?
+  end_check_app "$app_pid" "$app" || ended=$?
   ((ended != 2)) || die "the app exited before the quit check (log: $(tail -5 "$work/app-rlxd.log"))"
   ((ended == 0)) || die "the app didn't exit"
   app_pid=""
