@@ -1337,14 +1337,23 @@ input[type="color"] {
 }
 
 /* ---- mock system notifications ------------------------------------------------------------ */
+/* Newest first, at most half as tall as what they sit in, with their own scroll: however many
+   stay (alarms stay until dismissed), each one's buttons and the page's stay in reach. Floating,
+   the stack's padding is room for the notices' shadows, which its scroll would clip (the window's
+   edge cuts them on the right, as it did); it takes no clicks. */
 .notices {
   position: fixed;
-  top: calc(var(--titlebar) + var(--gap));
-  right: calc(var(--gap) * 2);
+  top: calc(var(--titlebar) + var(--gap) - var(--rlx-space-6));
+  right: 0;
   z-index: 40;
   display: flex;
   flex-direction: column;
   gap: var(--rlx-space-2);
+  max-height: 50%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--rlx-space-6) calc(var(--gap) * 2) var(--rlx-space-12) var(--rlx-space-8);
+  pointer-events: none;
 }
 
 /* On a page that scrolls: at its top, in the flow, so nothing on the page sits under a notice. */
@@ -1353,18 +1362,22 @@ input[type="color"] {
   top: 0;
   right: auto;
   z-index: 5;
-  align-items: flex-end;
-  margin-bottom: var(--rlx-space-4);
-  pointer-events: none;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 0 var(--rlx-space-4) auto;
+  padding: 0;
 }
 
+/* Part of the page here, as its tiles are: no overlay shadow, which the scroll would clip. */
 .notices--inline .notice {
   max-width: 100%;
-  pointer-events: auto;
+  box-shadow: none;
 }
 
 .notice {
   width: 340px;
+  flex: none;
+  pointer-events: auto;
   display: flex;
   flex-direction: column;
   gap: var(--rlx-space-1);

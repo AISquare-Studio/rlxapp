@@ -130,6 +130,7 @@ function TitleBar() {
  * Mock system notifications, as a loud widget or a timer fires them. On a page that scrolls they
  * take room at its top (and stay in view as it scrolls), so one that stays until dismissed (an
  * alarm) never covers the page's own buttons; over a terminal, which fills its pane, they float.
+ * Newest first: past half the page's height they scroll, and the latest is the one in view.
  */
 function Notices({ inline = false }: { inline?: boolean }) {
   const { state, core, navigate } = useApp();
@@ -141,7 +142,7 @@ function Notices({ inline = false }: { inline?: boolean }) {
   if (!state.notices.length) return null;
   return (
     <div className={inline ? "notices notices--inline" : "notices"} aria-live="assertive">
-      {state.notices.map((n) => (
+      {state.notices.toReversed().map((n) => (
         <div key={n.id} className="notice" role="alert" aria-label={`Notification: ${n.title}`}>
           <div className="notice__app">
             <RlxMark className="notice__mark" /> rlx <span className="muted">· now</span>

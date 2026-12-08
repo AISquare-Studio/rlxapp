@@ -6,8 +6,8 @@ import { dashboardList, noOverflow, openShell, toTree, tree, watchErrors } from 
 // the app's Rust store): make, rename, clone both ways and delete one; add each built-in from the
 // catalog with its settings; search it; reorder tiles by keyboard and by drag and resize them;
 // Newly created with Add to… and Discard; an agent's request to delete, done only by Delete.
-// Nothing overflows on any dashboards screen at 960 and 480 px, dark and light, and a ringing
-// alarm's notice covers none of a request's buttons. With GALLERY=1
+// Nothing overflows on any dashboards screen at 960 and 480 px, dark and light, and five notices
+// at once take at most half the page and cover none of a request's buttons. With GALLERY=1
 // it also writes the PR's shots to docs/gallery/.
 
 const gallery = !!process.env.GALLERY;
@@ -319,33 +319,91 @@ const overlap = (a: Box, b: Box) => !!a && !!b && a.x < b.x + b.width && b.x < a
 for (const [width, height] of [
   [960, 640],
   [480, 640],
+  [480, 420],
 ] as const) {
-  test(`a ringing alarm's notice covers none of a request's buttons, at ${width}x${height}`, async ({ page }) => {
+  test(`five notices take at most half the page, newest first, and cover none of its buttons, a request's included, at ${width}x${height}`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     const errors = watchErrors(page);
-    // 08:59:50 here; Ops shows an alarm at 09:00, under an agent's request to delete Ops.
+    // 08:59:50 here; Ops shows four alarms at 09:00 and a timer ending at 09:00:05, under an
+    // agent's request to delete Ops. Alarms stay until dismissed.
     await page.clock.install({ time: new Date(2026, 11, 8, 8, 59, 50) });
     const store = seed();
     const at = iso(Date.now() - 3 * 24 * HOUR);
-    const alarm = { id: "w_tea2345abcd", kind: "builtin", type: "alarm", config: { time: "09:00", label: "Tea", days: [], sound: false }, state: { on: true, lastFiredAt: null }, created_at: at, created_by: "user" };
+    const labels = ["Tea", "Call", "Walk", "Post"];
+    const alarms = labels.map((label) => ({
+      id: `w_${label.toLowerCase()}2345abcd`.slice(0, 13),
+      kind: "builtin",
+      type: "alarm",
+      config: { time: "09:00", label, days: [], sound: false },
+      state: { on: true, lastFiredAt: null },
+      created_at: at,
+      created_by: "user",
+    }));
+    const timer = { id: "w_tmr2345abcd", kind: "builtin", type: "timer", config: { minutes: 1 }, state: { endsAt: new Date(2026, 11, 8, 9, 0, 5).getTime(), remainingSec: 60 }, created_at: at, created_by: "user" };
+    const shown = [...alarms, timer];
     const [main, ops] = store.dashboards;
     await openShell(page, {
-      dashboards: { ...store, widgets: [...store.widgets, alarm], dashboards: [main, { ...ops, placements: [{ widget_id: alarm.id, order: 0, size: "s" }] }] },
+      dashboards: { ...store, widgets: [...store.widgets, ...shown], dashboards: [main, { ...ops, placements: shown.map((w, order) => ({ widget_id: w.id, order, size: "s" })) }] },
     });
     await go(page, "Ops", width < 720);
     const request = page.getByRole("list", { name: "Waiting for you" }).getByRole("listitem");
     await expect(request).toContainText("tidy-up asks to delete Ops");
-    await page.clock.fastForward("00:20");
-    const notice = page.getByRole("alert", { name: "Notification: Tea" });
-    await expect(notice).toBeVisible();
+    await page.clock.fastForward("00:12");
+    for (const label of labels) await expect(page.getByRole("alert", { name: `Notification: ${label}` })).toHaveCount(1);
+    await page.clock.fastForward("00:05");
+    const newest = page.getByRole("alert", { name: "Notification: Timer finished" });
+    await expect(newest).toHaveCount(1);
+    await expect(page.getByRole("alert")).toHaveCount(5);
+    // At most half the page tall; the newest on top, in view; the rest a scroll away.
+    const stack = page.locator(".notices--inline");
+    const sizes = await stack.evaluate((el) => ({ stack: el.getBoundingClientRect().height, page: el.closest("main")?.clientHeight ?? 0, scrolls: el.scrollHeight > el.clientHeight }));
+    expect(sizes.stack).toBeLessThanOrEqual(sizes.page / 2 + 1);
+    expect(sizes.scrolls).toBe(true);
+    await expect(page.getByRole("alert").first()).toHaveAttribute("aria-label", "Notification: Timer finished");
+    await expect(newest).toBeInViewport();
+    // With the page at its top, the stack covers none of its buttons (the heading's included).
+    const covered = await stack.evaluate((el) => {
+      const centre = el.closest("main");
+      if (centre) centre.scrollTop = 0;
+      const box = el.getBoundingClientRect();
+      return [...(centre?.querySelectorAll("button") ?? [])]
+        .filter((b) => !el.contains(b))
+        .filter((b) => {
+          const r = b.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && r.left < box.right && box.left < r.right && r.top < box.bottom && box.top < r.bottom;
+        })
+        .map((b) => b.getAttribute("aria-label") ?? b.textContent);
+    });
+    expect(covered).toEqual([]);
+    // A scroll over the notices moves the stack, not the page under it.
+    await newest.hover();
+    await page.mouse.wheel(0, 400);
+    await expect.poll(() => stack.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    // Scrolled to the page's foot, each of the request's buttons shows clear of the notices, and
+    // takes a click.
     for (const name of ["Keep", "Delete"]) {
       const button = request.getByRole("button", { name });
-      await expect(button).toBeVisible();
-      expect(overlap(await notice.boundingBox(), await button.boundingBox()), `the notice covers ${name}`).toBe(false);
+      await button.evaluate((el) => el.scrollIntoView({ block: "end" }));
+      expect(overlap(await stack.boundingBox(), await button.boundingBox()), `the notices cover ${name}`).toBe(false);
+      await button.click({ trial: true, timeout: 2_000 });
     }
-    await notice.getByRole("button", { name: "Dismiss" }).click();
-    await expect(notice).toHaveCount(0);
-    await noOverflow(page, width, "a dashboard with a notice");
+    // The oldest, a scroll down the stack, is dismissed from there.
+    const oldest = page.getByRole("alert", { name: "Notification: Tea" });
+    await oldest.getByRole("button", { name: "Dismiss" }).click();
+    await expect(oldest).toHaveCount(0);
+    await expect(page.getByRole("alert")).toHaveCount(4);
+    await request.getByRole("button", { name: "Keep" }).click();
+    await expect(page.getByRole("list", { name: "Waiting for you" })).toHaveCount(0);
+    await noOverflow(page, width, "a dashboard with five notices");
+    // Over a terminal, which fills its pane, they float: as tall at most as half the window, the
+    // newest on top and in view.
+    await toTree(page, width < 720);
+    await tree(page).getByRole("button", { name: /^demo-app:/ }).click();
+    await expect(page.getByTestId("terminal-view").filter({ visible: true })).toBeVisible();
+    const floating = page.locator(".notices:not(.notices--inline)");
+    expect(await floating.evaluate((el) => el.getBoundingClientRect().height)).toBeLessThanOrEqual(height / 2 + 1);
+    await expect(page.getByRole("alert").first()).toHaveAttribute("aria-label", "Notification: Timer finished");
+    await expect(page.getByRole("alert").first()).toBeInViewport();
     expect(errors).toEqual([]);
   });
 }

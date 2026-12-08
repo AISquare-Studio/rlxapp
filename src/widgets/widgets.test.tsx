@@ -63,6 +63,15 @@ async function launch(dashboards: MemoryDashboards, chime?: () => void) {
   return { services, view };
 }
 
+/** Counts the notices the core raised, by title: the page keeps only the latest three that pass. */
+function raised({ core }: Awaited<ReturnType<typeof launch>>["services"]) {
+  const seen = new Map<string, string>();
+  core.subscribe(() => {
+    for (const notice of core.snapshot().notices) seen.set(notice.id, notice.title);
+  });
+  return (title: string) => [...seen.values()].filter((t) => t === title).length;
+}
+
 const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 /** A long while, as a sleeping machine passes it: the clock jumps, then a minute runs. */
 async function later(ms: number) {
@@ -341,6 +350,25 @@ describe("the alarm", () => {
     expect(screen.queryByRole("alert", { name: "Notification: Alarm" })).toBeNull();
   });
 
+  it("rings once for its time, though the clock is set back before it and the app starts again", async () => {
+    // 08:41:07: the alarm is at 08:42.
+    const chime = vi.fn<() => void>();
+    const storage = memoryStorage();
+    const first = await launch(store([builtin("w_alarm", "alarm", { time: "08:42" })], [], storage), chime);
+    await openDashboard();
+    await advance(60_000);
+    expect(screen.getByRole("alert", { name: "Notification: Alarm" })).toBeTruthy();
+    expect(chime).toHaveBeenCalledTimes(1);
+    first.view.unmount();
+    disposeFakeServices();
+    // The clock goes back to 08:40:30 and the app starts again: the store says 08:42 has rung.
+    vi.setSystemTime(new Date(2026, 11, 8, 8, 40, 30));
+    await launch(new MemoryDashboards({ storage }), chime);
+    await advance(3 * 60_000);
+    expect(screen.queryByRole("alert", { name: "Notification: Alarm" })).toBeNull();
+    expect(chime).toHaveBeenCalledTimes(1);
+  });
+
   it("never rings for a time already past when made, nor while off, nor on a day not picked", async () => {
     // 08:41 on a Tuesday.
     const dashboards = store([
@@ -399,11 +427,12 @@ describe("the alarm", () => {
 });
 
 describe("with the app's store, which takes writes one at a time", () => {
-  it("two alarms in the same minute, two new ones with them, and two timers ending then: each rings or ends once", async () => {
+  it("two alarms in the same minute, two new ones with them, and two timers and two pomodoros ending then: each rings or ends once", async () => {
     // 08:41:07; everything is due at 08:43.
     const at = new Date(2026, 11, 8, 8, 43).getTime();
     const chime = vi.fn<() => void>();
     const running = { endsAt: at, remainingSec: 300 };
+    const focusing = { phase: "focus", endsAt: at, remainingSec: 25 * 60, done: 0 };
     const dashboards = store(
       [
         builtin("w_tea", "alarm", { time: "08:43", label: "Tea" }, { on: true, lastFiredAt: null }),
@@ -411,28 +440,32 @@ describe("with the app's store, which takes writes one at a time", () => {
         builtin("w_walk", "alarm", { time: "08:43", label: "Walk" }),
         builtin("w_t1", "timer", { minutes: 5 }, running),
         builtin("w_t2", "timer", { minutes: 5 }, running),
+        builtin("w_p1", "pomodoro", {}, focusing),
+        builtin("w_p2", "pomodoro", {}, focusing),
       ],
       [],
       null,
       SerialDashboards,
     );
-    await launch(dashboards, chime);
+    const { services } = await launch(dashboards, chime);
+    const count = raised(services);
     await openDashboard();
     await advance(60_000);
     expect(screen.queryByRole("alert")).toBeNull();
     await advance(60_000);
     for (const name of ["Tea", "Call", "Walk"]) expect(screen.getAllByRole("alert", { name: `Notification: ${name}` })).toHaveLength(1);
-    expect(screen.getAllByRole("alert", { name: "Notification: Timer finished" })).toHaveLength(2);
+    expect(count("Timer finished")).toBe(2);
+    expect(count("Focus session done")).toBe(2);
     expect(chime).toHaveBeenCalledTimes(3);
-    // Every write has landed: nothing rings again.
+    // Every write has landed: nothing rings again. The breaks end at 08:48, once each.
     await advance(5 * 60_000);
     for (const name of ["Tea", "Call", "Walk"]) expect(screen.getAllByRole("alert", { name: `Notification: ${name}` })).toHaveLength(1);
-    expect(screen.getAllByRole("alert", { name: "Notification: Timer finished" })).toHaveLength(2);
+    expect([count("Timer finished"), count("Focus session done"), count("Break over")]).toEqual([2, 2, 2]);
     expect(chime).toHaveBeenCalledTimes(3);
     expect(screen.getAllByTestId("timer-display").map((el) => el.textContent)).toEqual(["00:00", "00:00"]);
-    // One write each to ring or end, and one to arm each new alarm: none armed twice while the
-    // other's arming write was out.
-    expect(Object.fromEntries((dashboards as SerialDashboards).stateWrites)).toEqual({ w_tea: 1, w_call: 2, w_walk: 2, w_t1: 1, w_t2: 1 });
+    // One write each to ring or end (a pomodoro's focus, then its break), and one to arm each new
+    // alarm: none armed twice while the other's arming write was out.
+    expect(Object.fromEntries((dashboards as SerialDashboards).stateWrites)).toEqual({ w_tea: 1, w_call: 2, w_walk: 2, w_t1: 1, w_t2: 1, w_p1: 2, w_p2: 2 });
   });
 
   it("two alarms an agent moves to a time just past both wait for tomorrow", async () => {
