@@ -3,7 +3,7 @@
  * needing you), or why there is none and the command that starts one. The app starts nothing.
  * In a narrow window it is the sidebar's tree itself (one side at a time).
  */
-import { useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { useApp } from "../state/context.ts";
 import { CenterNav } from "../ui/CenterNav.tsx";
 import { Icon } from "../ui/Icon.tsx";
@@ -13,12 +13,33 @@ import { START_COMMAND, projectCounts, useNarrow } from "./model.ts";
 import { FleetSidebar } from "./Sidebar.tsx";
 import { NO_FLEET } from "../terminal/types.ts";
 
-/** A command to copy: the text, and one button that copies it. */
+/** How long the copy button says the command was copied. */
+export const COPIED_MS = 2000;
+
+/**
+ * A command to copy: the text, and one button that copies it. A narrow window wraps it only
+ * between its words, never inside one (a word wider than the box scrolls in it). Once copied,
+ * the button shows a check for a moment (and says so to a screen reader): nothing is added
+ * beside it, so the command's box keeps its width.
+ */
 export function CopyCommand({ command, testId = "start-command" }: { command: string; testId?: string }) {
-  const [copied, setCopied] = useState(false);
+  // Each copy counts, so copying again shows the check for its own full moment.
+  const [copied, setCopied] = useState(0);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(0), COPIED_MS);
+    return () => clearTimeout(timer);
+  }, [copied]);
   return (
     <div className="copy-command">
-      <code data-testid={testId}>{command}</code>
+      <code data-testid={testId}>
+        {command.split(" ").map((word, i) => (
+          <Fragment key={i}>
+            {i > 0 ? " " : null}
+            <span className="copy-command__word">{word}</span>
+          </Fragment>
+        ))}
+      </code>
       <button
         type="button"
         className="icon-button icon-button--sm"
@@ -27,13 +48,15 @@ export function CopyCommand({ command, testId = "start-command" }: { command: st
         onClick={() => {
           void navigator.clipboard
             ?.writeText(command)
-            .then(() => setCopied(true))
-            .catch(() => setCopied(false));
+            .then(() => setCopied((n) => n + 1))
+            .catch(() => setCopied(0));
         }}
       >
-        <Icon name="copy" size={14} />
+        <Icon name={copied ? "check" : "copy"} size={14} />
       </button>
-      {copied ? <span className="muted">Copied</span> : null}
+      <span className="visually-hidden" aria-live="polite">
+        {copied ? "Copied" : ""}
+      </span>
     </div>
   );
 }

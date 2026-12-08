@@ -2358,8 +2358,9 @@ fn a_file_that_vanishes_under_the_app_is_never_taken_as_empty() {
     assert_eq!(view.dashboards[0].id, main);
     assert_eq!(view.notice.as_deref(), Some(VANISHED));
     assert!(!app.sync(), "once");
-    // The next change saves it again, with what it had.
+    // The next change saves it again, with what it had, and the notice that said so is done.
     create(&app, "Ops");
+    assert_eq!(app.view().notice, None);
     let names: Vec<String> = open(&dir)
         .view()
         .dashboards
@@ -2415,7 +2416,10 @@ fn after_the_file_turned_unreadable_its_vanishing_is_the_apps_set_aside_not_a_lo
     let tools = Dashboards::open_for_tools(dir.0.clone(), Box::new(|| NOW));
     std::fs::write(dir.file(), b"{ a newer rlx's file").expect("unreadable");
     assert!(tools.read_fresh().is_err());
-    std::fs::rename(dir.file(), dir.0.join(format!("{FILE_NAME}.bad-1"))).expect("set aside");
+    // The app restarts and sets it aside (`.bad-<ms>`, at or after the tool server's read).
+    drop(app);
+    let app = open(&dir);
+    assert!(!dir.file().exists(), "set aside");
     assert_eq!(tools.read_fresh(), Ok(true));
     assert!(names(&tools).is_empty(), "the fresh store, not 'Old'");
     assert_eq!(tools.view().notice, None);
@@ -2509,6 +2513,208 @@ fn opening_never_waits_for_another_processs_lock_and_leaves_what_it_guards_alone
     drop((app, tools));
     drop(open(&dir));
     assert!(!temp.exists(), "now it is, and it goes");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_read_that_cant_take_the_lock_says_read_and_a_write_says_save() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("read-only-dir");
+    create(&open(&dir), "Main");
+    let tools = Dashboards::open_for_tools(dir.0.clone(), Box::new(|| NOW));
+    // The lock file can't be opened for writing: a read and a write are both refused.
+    let lock = dir.0.join(LOCK_NAME);
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o444)).expect("chmod");
+    let read = tools.read_fresh().expect_err("a read");
+    assert!(
+        read.starts_with("rlx couldn't read your dashboards:"),
+        "{read}"
+    );
+    let write = apply(
+        &tools,
+        json!({ "op": "create_dashboard", "name": "Ops" }),
+        &agent(),
+    )
+    .expect_err("a write");
+    assert!(
+        write.starts_with("rlx couldn't save your dashboards:"),
+        "{write}"
+    );
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+}
+
+/// Another process holding the store's lock, until the file is dropped.
+fn hold_lock(dir: &TempDir) -> std::fs::File {
+    let lock = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.0.join(LOCK_NAME))
+        .expect("the lock file");
+    lock.lock().expect("held by another process");
+    lock
+}
+
+fn dashboard_names(store: &Dashboards) -> Vec<String> {
+    store
+        .view()
+        .dashboards
+        .iter()
+        .map(|d| d.name.clone())
+        .collect()
+}
+
+#[test]
+fn the_notice_that_the_file_cant_be_read_goes_when_the_file_does() {
+    let dir = TempDir::new("notice-gone");
+    std::fs::write(dir.file(), b"{ mid-edit").expect("unreadable");
+    let lock = hold_lock(&dir);
+    let app = open(&dir);
+    assert_eq!(app.view().notice.as_deref(), Some(CHANGED_UNREADABLE));
+    drop(lock);
+    // The person moves the bad file away: there's nothing left to set aside, so the notice goes,
+    // in a view with a higher rev (the page takes only a newer one).
+    let rev = app.view().rev;
+    std::fs::rename(dir.file(), dir.0.join("moved.json")).expect("moved away");
+    assert!(app.sync(), "the view changed");
+    assert_eq!(app.view().notice, None);
+    assert!(app.view().rev > rev, "a newer view");
+    assert!(app.view().dashboards.is_empty());
+    // It stays gone through a change, and the moved file is left as it was.
+    create(&app, "Main");
+    assert_eq!(app.view().notice, None);
+    assert_eq!(dashboard_names(&open(&dir)), ["Main"]);
+    assert_eq!(read(&dir.0.join("moved.json")), b"{ mid-edit");
+}
+
+#[test]
+fn in_the_app_a_file_that_turned_unreadable_then_vanished_went_outside_rlx() {
+    let dir = TempDir::new("app-unreadable-gone");
+    // This launch's open set a file aside (it's beside the store), the person OK'd that, and
+    // made "Mine".
+    std::fs::write(dir.file(), b"{ a newer rlx's file").expect("unreadable");
+    let app = open(&dir);
+    assert!(
+        dir.0.join(format!("{FILE_NAME}.bad-{NOW}")).exists(),
+        "set aside"
+    );
+    ok(&app, json!({ "op": "ack_notice" }));
+    create(&app, "Mine");
+    // Another program writes a file this rlx can't read: the app still shows what it had.
+    std::fs::write(dir.file(), b"{ hand-edited").expect("unreadable");
+    assert!(!app.sync());
+    assert_eq!(dashboard_names(&app), ["Mine"]);
+    // Then it removes it. The app sets a file aside only when it opens, so this went outside
+    // rlx, whatever is beside the store: what the app had stays, it says so at once (a newer
+    // view), and the next change saves it again, which ends the notice.
+    let rev = app.view().rev;
+    std::fs::remove_file(dir.file()).expect("removed");
+    assert!(app.sync());
+    assert_eq!(dashboard_names(&app), ["Mine"]);
+    assert_eq!(app.view().notice.as_deref(), Some(VANISHED));
+    assert!(app.view().rev > rev, "a newer view");
+    create(&app, "Ops");
+    assert_eq!(app.view().notice, None, "saved again, as it said");
+    assert_eq!(dashboard_names(&open(&dir)), ["Mine", "Ops"]);
+}
+
+#[test]
+fn in_the_tool_server_a_file_that_read_again_then_vanished_is_kept_not_taken_as_a_set_aside() {
+    let dir = TempDir::new("tools-unreadable-good-gone");
+    create(&open(&dir), "Old");
+    let tools = Dashboards::open_for_tools(dir.0.clone(), Box::new(|| NOW));
+    // A newer rlx writes a file this one can't read: the tool server refuses.
+    std::fs::write(dir.file(), b"{ a newer rlx's file").expect("unreadable");
+    assert_eq!(tools.read_fresh().expect_err("refused"), CHANGED_UNREADABLE);
+    // The app restarts, sets it aside (`.bad-<ms>`, at or after that read) and starts fresh;
+    // the person makes "Mine", and the tool server reads it.
+    let app = open(&dir);
+    assert!(
+        dir.0.join(format!("{FILE_NAME}.bad-{NOW}")).exists(),
+        "set aside"
+    );
+    create(&app, "Mine");
+    tools.read_fresh().expect("it reads");
+    assert_eq!(dashboard_names(&tools), ["Mine"]);
+    // Then it goes. The tool server read since it was unreadable, so the set-aside beside the
+    // store is no sign of this one: it went outside rlx. What the tool server had stays (saying
+    // so is the app's), and its next write saves it again.
+    std::fs::remove_file(dir.file()).expect("removed");
+    tools.read_fresh().expect("a read");
+    assert_eq!(dashboard_names(&tools), ["Mine"]);
+    assert_eq!(tools.view().notice, None, "the notice is the app's");
+    apply(
+        &tools,
+        json!({ "op": "create_dashboard", "name": "Agent made" }),
+        &agent(),
+    )
+    .expect("a write");
+    assert_eq!(dashboard_names(&open(&dir)), ["Mine", "Agent made"]);
+    assert!(app.sync());
+    assert_eq!(dashboard_names(&app), ["Mine", "Agent made"]);
+}
+
+#[test]
+fn a_file_removed_outside_rlx_after_an_unreadable_spell_loses_nothing_to_an_agents_write() {
+    let dir = TempDir::new("tools-unreadable-removed");
+    let app = open(&dir);
+    create(&app, "Main");
+    create(&app, "Mine");
+    let tools = Dashboards::open_for_tools(dir.0.clone(), Box::new(|| NOW));
+    assert_eq!(dashboard_names(&tools), ["Main", "Mine"]);
+    // An older set-aside, from before this spell, is no sign of one now.
+    std::fs::write(dir.0.join(format!("{FILE_NAME}.bad-{}", NOW - 1)), b"old").expect("old");
+    // Another program writes a file this rlx can't read: the tool server refuses.
+    std::fs::write(dir.file(), b"{ hand-edited").expect("unreadable");
+    assert_eq!(tools.read_fresh().expect_err("refused"), CHANGED_UNREADABLE);
+    // Then it removes it, while the app runs (the app sets nothing aside): the app keeps both,
+    // and says so.
+    std::fs::remove_file(dir.file()).expect("removed");
+    assert!(app.sync());
+    assert_eq!(dashboard_names(&app), ["Main", "Mine"]);
+    assert_eq!(app.view().notice.as_deref(), Some(VANISHED));
+    // The agent's write keeps what the tool server had: nothing is lost, in the file or the app.
+    apply(
+        &tools,
+        json!({ "op": "create_dashboard", "name": "Agent made" }),
+        &agent(),
+    )
+    .expect("a write");
+    assert_eq!(dashboard_names(&open(&dir)), ["Main", "Mine", "Agent made"]);
+    assert!(app.sync());
+    assert_eq!(dashboard_names(&app), ["Main", "Mine", "Agent made"]);
+    assert_eq!(
+        app.view().notice,
+        None,
+        "the file is back: the notice that it went is done"
+    );
+}
+
+#[test]
+fn a_write_that_lands_while_an_open_without_the_lock_reads_is_seen_at_the_next_sync() {
+    let dir = TempDir::new("open-race");
+    create(&open(&dir), "Old");
+    // Another process's newer file, renamed over the old one as every write is.
+    let mut newer: Value = serde_json::from_slice(&read(&dir.file())).expect("json");
+    newer["dashboards"][0]["name"] = json!("Newer one");
+    newer["rev"] = json!(2);
+    std::fs::write(
+        dir.0.join("newer.json"),
+        serde_json::to_vec_pretty(&newer).expect("bytes"),
+    )
+    .expect("staged");
+    fn land(path: &Path) {
+        std::fs::rename(path.with_file_name("newer.json"), path).expect("renamed over");
+    }
+    let lock = hold_lock(&dir);
+    // It lands just after open reads the file.
+    AFTER_OPEN_READ.set(Some(land));
+    let app = open(&dir);
+    assert_eq!(dashboard_names(&app), ["Old"], "read before the write");
+    drop(lock);
+    assert!(app.sync(), "the write is a change");
+    assert_eq!(dashboard_names(&app), ["Newer one"]);
 }
 
 // ---- the app's watcher -----------------------------------------------------------------------

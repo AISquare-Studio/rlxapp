@@ -193,6 +193,29 @@ impl Client {
         }
     }
 
+    /// Sends a tools/call without waiting for its answer; its request id.
+    fn send_call(&mut self, name: &str, args: Value) -> u64 {
+        let id = self.next;
+        self.next += 1;
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": args } }));
+        id
+    }
+
+    /// The responses to `ids`, in whatever order they come, by id.
+    fn responses(&mut self, ids: &[u64]) -> std::collections::HashMap<u64, Value> {
+        let mut got = std::collections::HashMap::new();
+        while got.len() < ids.len() {
+            let mut line = String::new();
+            let read = self.stdout.read_line(&mut line).expect("read");
+            assert!(read > 0, "the server closed stdout");
+            let message: Value = serde_json::from_str(&line).expect("a JSON-RPC line");
+            if let Some(id) = message["id"].as_u64().filter(|id| ids.contains(id)) {
+                got.insert(id, message);
+            }
+        }
+        got
+    }
+
     fn tools(&mut self) -> Vec<Value> {
         let listed = self.request("tools/list", json!({}));
         listed["result"]["tools"].as_array().expect("tools").clone()
@@ -497,7 +520,17 @@ fn every_tool_does_its_job_and_refuses_with_the_stores_own_words() {
         json!({ "id": builds, "spec": pushed_spec("CI builds") }),
     );
 
-    // Placing, moving, resizing, unplacing.
+    // Placing, moving, resizing, unplacing. A place is 0 (first) or more, as the schema says.
+    let (code, text) = client.refused(
+        "widget_place",
+        json!({ "widget_id": builds, "dashboard_id": ops, "order": -1 }),
+    );
+    assert_eq!(code, "invalid_input");
+    assert_eq!(
+        text,
+        "That tool's input isn't valid: order is a place on the dashboard, 0 (first) or more."
+    );
+    assert_eq!(dir.file().dashboards[0].placements.len(), 1, "not placed");
     let at = client.ok(
         "widget_place",
         json!({ "widget_id": builds, "dashboard_id": ops, "order": 0 }),
@@ -514,6 +547,17 @@ fn every_tool_does_its_job_and_refuses_with_the_stores_own_words() {
         .map(|p| p.widget_id.clone())
         .collect();
     assert_eq!(order, [builds.clone(), pomodoro.clone()], "placed first");
+    let rev = dir.file().rev;
+    let (code, text) = client.refused(
+        "widget_move",
+        json!({ "widget_id": builds, "dashboard_id": ops, "to": -1 }),
+    );
+    assert_eq!(code, "invalid_input");
+    assert_eq!(
+        text,
+        "That tool's input isn't valid: to is a place on the dashboard, 0 (first) or more."
+    );
+    assert_eq!(dir.file().rev, rev, "nothing written");
     client.ok(
         "widget_move",
         json!({ "widget_id": builds, "dashboard_id": ops, "to": 9 }),
@@ -815,6 +859,55 @@ fn sixty_writes_a_minute_then_slow_down_and_nothing_is_written() {
     assert_eq!(dir.file().dashboards[0].name, "D59");
     // Reads aren't limited.
     client.ok("dashboards_list", json!({}));
+}
+
+/// Calls an agent sends one after another without waiting for the answers apply in the order it
+/// sent them: each one's rev is higher than the one before, and the last one sent is what stays.
+/// Five rounds of ten (51 writes, inside the 60 a minute), since calls run at once reorder only
+/// sometimes.
+#[cfg(unix)]
+#[test]
+fn calls_sent_without_waiting_apply_in_the_order_they_were_sent() {
+    let dir = TempDir::new("in-order");
+    fake_rlx(&dir, false);
+    let mut client = Client::start(&dir, Some(ROW));
+    let pomodoro = client.ok(
+        "widget_create",
+        json!({ "builtin": { "type": "pomodoro" } }),
+    )["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+    for round in 0..5 {
+        let ids: Vec<u64> = (20..30)
+            .map(|minutes| {
+                client.send_call(
+                    "widget_update",
+                    json!({ "id": pomodoro, "config": { "workMinutes": minutes + round } }),
+                )
+            })
+            .collect();
+        let answers = client.responses(&ids);
+        let revs: Vec<u64> = ids
+            .iter()
+            .map(|id| {
+                let result = &answers[id]["result"];
+                assert_ne!(result["isError"], true, "{result}");
+                result["structuredContent"]["rev"].as_u64().expect("rev")
+            })
+            .collect();
+        assert!(
+            revs.windows(2).all(|w| w[0] < w[1]),
+            "applied out of order: {revs:?}"
+        );
+        let file = dir.file();
+        let stored = serde_json::to_value(&file.widgets[0]).expect("json");
+        assert_eq!(
+            stored["config"]["workMinutes"],
+            29 + round,
+            "the last one sent"
+        );
+    }
 }
 
 /// The app's store and two tool servers write 3 × 40 times at once: 120 changes, a file that

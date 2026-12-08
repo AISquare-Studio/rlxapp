@@ -12,6 +12,7 @@ import { fakeServices } from "../test/fakeServices.ts";
 import { PREVIEW_PTY } from "../terminal/backend.ts";
 import type { PreviewFleetOptions } from "./preview.ts";
 import { START_FLEET } from "./types.ts";
+import { COPIED_MS, CopyCommand } from "./FleetScreen.tsx";
 
 vi.mock("@xterm/xterm", async () => ({ Terminal: (await import("../test/fakeXterm.ts")).FakeTerminal }));
 vi.mock("@xterm/addon-webgl", async () => ({ WebglAddon: (await import("../test/fakeXterm.ts")).FakeAddon }));
@@ -396,5 +397,35 @@ describe("no fleet", () => {
     expect(within(none).getByRole("heading", { name: "No rlx fleet is running" })).toBeTruthy();
     expect(within(none).getByTestId("start-command").textContent).toBe("rlx fleet spawn manager");
     expect(acts).not.toHaveBeenCalled();
+  });
+});
+
+describe("a command to copy", () => {
+  it("copies it, shows a check for a moment, and adds nothing beside the button", async () => {
+    vi.useFakeTimers();
+    const writeText = vi.fn<(text: string) => Promise<void>>(() => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    try {
+      const { container } = render(<CopyCommand command="rlx fleet spawn manager" />);
+      const box = container.querySelector(".copy-command") as HTMLElement;
+      const parts = box.children.length;
+      const button = within(box).getByRole("button", { name: "Copy the command" });
+      const said = () => box.querySelector("[aria-live]")?.textContent;
+      await act(async () => {
+        fireEvent.click(button);
+      });
+      expect(writeText).toHaveBeenCalledWith("rlx fleet spawn manager");
+      expect(button.getAttribute("title")).toBe("Copied");
+      expect(said()).toBe("Copied");
+      expect(box.children.length, "nothing added beside the button").toBe(parts);
+      act(() => vi.advanceTimersByTime(COPIED_MS - 1));
+      expect(button.getAttribute("title")).toBe("Copied");
+      act(() => vi.advanceTimersByTime(1));
+      expect(button.getAttribute("title")).toBe("Copy");
+      expect(said()).toBe("");
+    } finally {
+      Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+      vi.useRealTimers();
+    }
   });
 });
