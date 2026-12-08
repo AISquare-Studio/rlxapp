@@ -84,9 +84,14 @@ pub struct Facts {
     pub origin: bool,
     pub region_top: u16,
     pub region_bottom: u16,
+    /// 1000: clicks (`#{mouse_standard_flag}`).
     pub mouse_standard: bool,
+    /// 1002: clicks and drags (`#{mouse_button_flag}`).
     pub mouse_button: bool,
-    pub mouse_any: bool,
+    /// 1003: every move too (`#{mouse_all_flag}`). Not `#{mouse_any_flag}`: that one is on
+    /// when ANY of 1000, 1002 or 1003 is, so it would turn on move reports for a pane that
+    /// asked for clicks only. rlxd's snapshot calls this mode `mouse.any`.
+    pub mouse_all: bool,
     pub mouse_sgr: bool,
     pub mouse_utf8: bool,
 }
@@ -96,7 +101,7 @@ pub struct Facts {
 pub const FACTS_FORMAT: &str = "#{pane_id} #{window_id} #{pane_width} #{pane_height} \
 #{cursor_x} #{cursor_y} #{cursor_flag} #{alternate_on} #{history_size} #{insert_flag} \
 #{keypad_cursor_flag} #{keypad_flag} #{wrap_flag} #{origin_flag} #{scroll_region_upper} \
-#{scroll_region_lower} #{mouse_standard_flag} #{mouse_button_flag} #{mouse_any_flag} \
+#{scroll_region_lower} #{mouse_standard_flag} #{mouse_button_flag} #{mouse_all_flag} \
 #{mouse_sgr_flag} #{mouse_utf8_flag}";
 
 impl Facts {
@@ -113,6 +118,7 @@ impl Facts {
             return None;
         }
         let n = |i: usize| f[i].parse::<u16>().ok();
+        // A flag this tmux doesn't know expands to nothing: off.
         let flag = |i: usize| f[i] == "1";
         Some(Self {
             pane_id: f[0].to_owned(),
@@ -133,7 +139,7 @@ impl Facts {
             region_bottom: n(15)?,
             mouse_standard: flag(16),
             mouse_button: flag(17),
-            mouse_any: flag(18),
+            mouse_all: flag(18),
             mouse_sgr: flag(19),
             mouse_utf8: flag(20),
         })
@@ -203,7 +209,7 @@ pub fn seed<S: AsRef<str>>(facts: &Facts, lines: &[S], saved: &[S]) -> String {
     mode(facts.keypad, "\x1b=");
     mode(facts.mouse_standard, "\x1b[?1000h");
     mode(facts.mouse_button, "\x1b[?1002h");
-    mode(facts.mouse_any, "\x1b[?1003h");
+    mode(facts.mouse_all, "\x1b[?1003h");
     mode(facts.mouse_utf8, "\x1b[?1005h");
     mode(facts.mouse_sgr, "\x1b[?1006h");
     mode(!facts.cursor_visible, "\x1b[?25l");
@@ -270,6 +276,16 @@ mod tests {
         let rows = vec!["%1 @1 1 1 0 0 1 0 0 0 0 0 1 0 0 0 0 0 0 0 0".to_owned()];
         assert!(Facts::find(&rows, "%3").is_none());
         assert_eq!(Facts::find(&rows, "%1").unwrap().pane_id, "%1");
+    }
+
+    #[test]
+    fn a_flag_this_tmux_does_not_know_is_off() {
+        // An older tmux expands #{mouse_all_flag} to nothing: the row still has every field.
+        let f = Facts::parse("%3 @2 10 3 4 1 1 0 2 0 0 0 1 0 0 2 1 0  1 0").unwrap();
+        assert!(f.mouse_standard && !f.mouse_all && f.mouse_sgr);
+        let out = seed::<&str>(&f, &[], &[]);
+        assert!(out.contains("\x1b[?1000h") && out.contains("\x1b[?1006h"));
+        assert!(!out.contains("\x1b[?1003h"));
     }
 
     #[test]

@@ -331,7 +331,7 @@ tmux -u -N -S <socket> -C attach-session -E -t <session> -f ignore-size,no-outpu
 ```
 
 It reads `%output` (the pane's own bytes, exactly as the program wrote them) and writes xterm.js from them. The first screen comes from one chained command:
-1. `list-panes` with the pane's facts: size, cursor, alternate screen, scroll region, and the wrap, insert, keypad and mouse modes;
+1. `list-panes` with the pane's facts: size, cursor, alternate screen, scroll region, and the wrap, insert, keypad and mouse modes. The mouse modes are 1000 (`#{mouse_standard_flag}`), 1002 (`#{mouse_button_flag}`), 1003 (`#{mouse_all_flag}`), SGR and UTF-8. 1003 is never read from `#{mouse_any_flag}`, which is on when any of 1000, 1002 or 1003 is: a pane that asked for clicks only would get every move reported. A flag an older tmux doesn't know expands to nothing and counts as off;
 2. `capture-pane -e -N -S -2000`: the history and the screen, with their colours;
 3. `capture-pane -a`: the saved main screen, when a program is on the alternate screen.
 
