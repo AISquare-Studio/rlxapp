@@ -327,8 +327,10 @@ There are two: `TmuxBackend` (below) and `RlxdBackend` (**rlxd**, further below)
 **Transport: tmux control mode, one client per session.** The client runs:
 
 ```
-tmux -u -N -S <socket> -C attach-session -E -t <session> -f ignore-size,no-output,pause-after=5
+tmux -u -N -S <path> -C attach-session -E -t <$id> -f ignore-size,no-output,pause-after=5
 ```
+
+The server is named as `Socket::flags` names the agent's socket: `-S <path>` for a path (`socket_at`, `agent.socket_path`), `-L <name>` for a name (`agent.tmux_socket`). The target is the session's `$id` from `list-sessions`.
 
 It reads `%output` (the pane's own bytes, exactly as the program wrote them) and writes xterm.js from them. The first screen comes from one chained command:
 1. `list-panes` with the pane's facts: size, cursor, alternate screen, scroll region, and the wrap, insert, keypad and mouse modes. The mouse modes are 1000 (`#{mouse_standard_flag}`), 1002 (`#{mouse_button_flag}`), 1003 (`#{mouse_all_flag}`), SGR and UTF-8. 1003 is never read from `#{mouse_any_flag}`, which is on when any of 1000, 1002 or 1003 is: a pane that asked for clicks only would get every move reported. A flag an older tmux doesn't know expands to nothing and counts as off;
