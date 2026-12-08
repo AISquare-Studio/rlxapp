@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openDashboard, openShell } from "./helpers.ts";
+import { dashboardList, openDashboard, openShell, toTree, tree } from "./helpers.ts";
 
 function watchErrors(page: Page): string[] {
   const errors: string[] = [];
@@ -93,4 +93,32 @@ test("prefers-reduced-motion turns animations off", async ({ page }) => {
   await page.locator(".button").first().waitFor();
   const duration = await page.evaluate(() => getComputedStyle(document.querySelector(".button")!).transitionDuration);
   expect(duration).toBe("0s");
+});
+
+// At 480x420 the Fleet screen is the tree, taller than the window: Main and Settings sit at its
+// foot, below the fold, so the centre is scrolled to reach them. The screen they open starts at
+// its top, its heading in view, not at the tree's scroll offset.
+test("at 480x420, a screen opened from the tree opens at its top, with its heading in view", async ({ page }) => {
+  await page.setViewportSize({ width: 480, height: 420 });
+  const errors = watchErrors(page);
+  await openShell(page);
+  // The app opens on the fleet: in a narrow window, the tree.
+  await tree(page).waitFor();
+  const centre = page.locator("main#main");
+  const scrolled = () => centre.evaluate((el) => el.scrollTop);
+  for (const [name, item] of [
+    ["Main", () => dashboardList(page).getByRole("button", { name: "Main", exact: true })],
+    ["Settings", () => tree(page).getByRole("button", { name: "Settings", exact: true })],
+  ] as const) {
+    await toTree(page, true);
+    await expect(tree(page)).toBeInViewport();
+    expect(await scrolled()).toBe(0);
+    await item().scrollIntoViewIfNeeded();
+    expect(await scrolled()).toBeGreaterThan(0);
+    await item().click();
+    const heading = page.getByRole("heading", { level: 1, name });
+    await expect(heading).toBeInViewport({ ratio: 1 });
+    expect(await scrolled()).toBe(0);
+  }
+  expect(errors).toEqual([]);
 });

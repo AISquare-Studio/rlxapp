@@ -10,6 +10,8 @@ import tsconfigNode from "../tsconfig.node.json?raw";
 import viteConfig from "../vite.config.ts?raw";
 import cargoToml from "../src-tauri/Cargo.toml?raw";
 import ciYml from "../.github/workflows/ci.yml?raw";
+import tauriConf from "../src-tauri/tauri.conf.json?raw";
+import tauriMacosConf from "../src-tauri/tauri.macos.conf.json?raw";
 
 const sources = import.meta.glob<string>(["/src/**/*.{ts,tsx}", "/index.html"], { query: "?raw", import: "default", eager: true });
 const files = Object.entries(sources).filter(([path]) => !/\.test\.tsx?$/.test(path));
@@ -110,6 +112,42 @@ describe("links", () => {
   it("never opens a window from main: links go through the core and the engine (Engine.openLink)", () => {
     const opening = /\bwindow\.open\(|globalThis\.open\b|\bopen\?\.\(/;
     expect(files.filter(([, text]) => opening.test(text)).map(([path]) => path)).toEqual([]);
+  });
+});
+
+/**
+ * The webview is the system's WebKit, as old as the Mac's Safari. The app sets no minimum macOS
+ * (bundle.macOS.minimumSystemVersion), so Tauri's floor, 10.13, applies, and Safari before 16
+ * lacks ES2023's array methods: calling one throws there. Copy first instead
+ * (`[...list].reverse()`, `[...list].sort()`). Once the minimum is macOS 13 (Ventura shipped
+ * Safari 16), this rule stops applying.
+ */
+describe("the oldest WebKit the app allows", () => {
+  const ES2023_ARRAY = /\.\s*(toReversed|toSorted|toSpliced|with|findLast|findLastIndex)\s*\(/;
+  // Comments out, keeping their line breaks, so a line number is the file's.
+  const code = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, "")).replace(/(^|[^:])\/\/.*$/gm, "$1");
+  const minimum = (JSON.parse(tauriMacosConf).bundle?.macOS?.minimumSystemVersion ?? JSON.parse(tauriConf).bundle?.macOS?.minimumSystemVersion) as
+    | string
+    | undefined;
+  const allowsBefore13 = !minimum || Number(minimum.split(".")[0]) < 13;
+
+  it("finds each ES2023 array method, and not its ES2022 form or a comment", () => {
+    for (const call of ["a.toReversed()", "a.toSorted((x, y) => x - y)", "a.toSpliced(0, 1)", "a.with(0, 1)", "a?.findLast(f)", "a\n  .findLastIndex(f)"]) {
+      expect(ES2023_ARRAY.test(code(call))).toBe(true);
+    }
+    for (const fine of ["[...a].reverse()", "a.slice().sort()", "a.find(f)", "// a.toSorted()", "/* a.with(0, 1) */", "withRetry()", "a.within(1)"]) {
+      expect(ES2023_ARRAY.test(code(fine))).toBe(false);
+    }
+  });
+
+  it.skipIf(!allowsBefore13)("uses no ES2023 array method in app code while macOS before 13 may run it", () => {
+    const offenders = files.flatMap(([path, text]) =>
+      code(text)
+        .split("\n")
+        .flatMap((line, i) => (ES2023_ARRAY.test(line) ? [`${path}:${i + 1}: ${line.trim()}`] : [])),
+    );
+    expect(files.length).toBeGreaterThan(50);
+    expect(offenders).toEqual([]);
   });
 });
 

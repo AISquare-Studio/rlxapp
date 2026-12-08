@@ -295,14 +295,17 @@ jobs:
         if: runner.os == 'Windows' && hashFiles('src-tauri/Cargo.toml') != ''
         run: npm run e2e
 
-      # The window chrome on macOS: one window-only capture of the release app (traffic lights
-      # over the app's own bar), with `screencapture -l`, never the full screen. If the runner
-      # refuses it (no Screen Recording grant), the job summary says so and the job goes on.
+      # The window chrome on macOS: one window-only capture of the app (traffic lights over the
+      # app's own bar), with `screencapture -l`, never the full screen. It shoots the check build
+      # (a debug bundle under its own identifier, src-tauri/tauri.check.conf.json), as every
+      # scripts/mac-*.sh runs only that one. If the runner refuses it (no Screen Recording
+      # grant), the job summary says so and the job goes on.
       - name: macOS window-only capture
         if: runner.os == 'macOS' && hashFiles('src-tauri/Cargo.toml') != ''
         run: |
+          npm run tauri build -- --debug --bundles app --config src-tauri/tauri.check.conf.json
           shot=e2e/screenshots/macos-window-chrome--overlay.png
-          if scripts/mac-window-shot.sh src-tauri/target/release/bundle/macos/rlx.app "$shot"; then
+          if scripts/mac-window-shot.sh src-tauri/target/debug/bundle/macos/rlx-check.app "$shot"; then
             echo "### macOS window-only capture: \`$shot\` (artifact e2e-screenshots-macos)" >> "$GITHUB_STEP_SUMMARY"
           else
             code=$?
@@ -317,12 +320,12 @@ jobs:
       # server and its panes surviving the app's quit. Then its rlxd part, on the rlxd built
       # above: one rlxd view against one tmux view, in fleet mode over a private rlxd (temp
       # home), a private asq server (temp TMUX_TMPDIR) and a stand-in rlx, and rlxd and its PTY
-      # surviving the app's quit. Runs after the native e2e steps: it rebuilds
-      # target/debug/rlxapp with terminal-drive.
+      # surviving the app's quit. Runs after the native e2e steps and the window capture: it
+      # rebuilds target/debug/rlxapp with terminal-drive, as the check build.
       - name: macOS Terminals check
         if: runner.os == 'macOS' && hashFiles('src-tauri/Cargo.toml') != ''
         run: |
-          npm run tauri build -- --debug --no-bundle --features terminal-drive
+          npm run tauri build -- --debug --no-bundle --features terminal-drive --config src-tauri/tauri.check.conf.json
           scripts/mac-terminal-check.sh --app src-tauri/target/debug/rlxapp --idle-seconds 15 \
             --rlxd "$HOME/rlxd-pinned/bin/rlxd" --report e2e/results/terminals-macos.md
           cat e2e/results/terminals-macos.md >> "$GITHUB_STEP_SUMMARY"

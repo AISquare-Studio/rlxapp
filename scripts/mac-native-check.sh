@@ -1,21 +1,34 @@
 #!/usr/bin/env bash
-# macOS native checks of the built rlx app: window, second launch, app menu, no tray or
-# login item, close, reopen and quit.
+# macOS native checks of the built app: window, second launch, app menu, no tray or login item,
+# close, reopen and quit, and the owner's app data left as it was.
 #
-#   scripts/mac-native-check.sh [--no-build] [--install] [--dry-run] [--skip CHECK]...
+#   scripts/mac-native-check.sh [--no-build | --app <rlx-check.app>] [--install] [--dry-run] [--skip CHECK]...
 #
-# macOS has no WebDriver for WKWebView, so this drives the real app with osascript and
-# captures ONLY the app's own windows with `screencapture -l <windowid>`. It never takes a
-# full-screen capture and never builds a DMG (building one opens Finder windows).
+# It checks the check build, rlx-check (studio.aisquare.rlx.check), never rlx itself
+# (studio.aisquare.rlx). The check build is the app built with the config overlay
+# src-tauri/tauri.check.conf.json: the same code under its own identifier and product name, so
+# its data dir, WebKit storage, preferences and single-instance lock are its own
+# (scripts/lib/check-identity.sh). A bundle with any other identifier is refused before anything
+# is launched. The app runs on a private tmux server (`tmux -L rlxapp-test-<random>`, one
+# stand-in agent; RLXAPP_TMUX_SOCKET) with a stand-in rlx first on its PATH and no login shell
+# (SHELL empty), so it never runs rlx, reads the owner's rlx home or attaches to rlx's fleet
+# server.
 #
-# It never touches a running rlx. If any rlx is running (found by bundle id through lsappinfo,
-# or as any process inside an rlx.app bundle), it refuses and exits 2 before it builds,
-# installs or launches anything. --dry-run runs only that check, prints the plan, and exits.
-# RLX_INSTALL_DIR overrides /Applications for --install, for the script's own test.
+# macOS has no WebDriver for WKWebView, so this drives the app with osascript and captures ONLY
+# the app's own windows with `screencapture -l <windowid>`. It never takes a full-screen capture
+# and never builds a DMG (building one opens Finder windows).
+#
+# It never touches a running rlx-check: if one runs (by bundle id through lsappinfo, or as any
+# process inside an rlx-check.app bundle), it refuses and exits 2 before it builds or launches
+# anything. rlx itself may run meanwhile: the check runs next to it and never drives it. With
+# --install it refuses while rlx itself runs too. --dry-run runs only those checks, prints the
+# plan, and exits. RLX_INSTALL_DIR overrides /Applications for --install, for the script's own
+# test.
 #
 # What it does:
-#   1. builds the app: `npm run tauri build -- --bundles app` (skip with --no-build). With
-#      --install it then copies rlx.app to /Applications/rlx.app, replacing it.
+#   1. builds the check build:
+#      `npm run tauri build -- --bundles app --config src-tauri/tauri.check.conf.json` (skip with
+#      --no-build; --app checks the given bundle instead);
 #   2. launches it with `open` (LaunchServices), finds the main window's id (CGWindowList, by
 #      the app's pid), checks its title and shoots it;
 #   3. launches it again: the existing process must take it and show its window, with no
@@ -25,12 +38,18 @@
 #      rlx service, not the app;
 #   6. closes the main window: the process stays up with no window on screen. Then reopens it
 #      with `open` (as a Dock click does): the window comes back;
-#   7. quits through the app menu (rlx → Quit rlx) and checks that the process exits.
+#   7. quits through the app menu (rlx-check → Quit rlx-check) and checks that the process exits;
+#   8. compares the owner's app data (studio.aisquare.rlx's data dir, WebKit storage, caches,
+#      preferences, saved state and logs) with a listing taken before the launch, file by file
+#      with SHA-256: it must be unchanged;
+#   9. with --install, and only when every check passed: builds rlx itself
+#      (`npm run tauri build -- --bundles app`; --no-build takes the one already built) and
+#      copies it to /Applications/rlx.app, replacing it. That copy is never launched.
 #
 # (The widget isolation probe that ran last is kept in deprecated/e2e/native/ with the widget
 # host it measured.)
 #
-# Checks: window, second-launch, menu, no-tray, no-login-item, close, reopen, quit.
+# Checks: window, second-launch, menu, no-tray, no-login-item, close, reopen, quit, real-data.
 # `--skip CHECK` turns one into a SKIP line, for a build that lacks a behaviour so far. Any
 # FAIL exits non-zero.
 #
@@ -38,33 +57,47 @@
 # PR gallery.
 #
 # Permissions. The app that runs this shell (usually your terminal) needs:
-#   - Screen Recording, for `screencapture -l`;
-#   - Accessibility, and Automation of "System Events", to open menus and close the window.
-# The script checks these first, without prompting, and stops with the exact setting to
-# change, rather than hanging on a prompt or capturing a blank window.
+#   - Screen Recording, for `screencapture -l` (window, menu);
+#   - Accessibility, and Automation of "System Events", to read the window, open menus and close
+#     the window (every check but real-data).
+# The script checks the ones its checks need first, without prompting, and stops with the exact
+# setting to change, rather than hanging on a prompt or capturing a blank window.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-ROOT=$(pwd)
+ROOT=$(pwd -P)
 SHOTS="$ROOT/e2e/screenshots"
-APP_BUNDLE="$ROOT/src-tauri/target/release/bundle/macos/rlx.app"
 JXA="$ROOT/scripts/lib/mac-windows.js"
+DEMO="$ROOT/scripts/lib/terminal-demo-agent.sh"
+# shellcheck source=lib/quit-app.sh
+source "$ROOT/scripts/lib/quit-app.sh"
+# shellcheck source=lib/check-identity.sh
+source "$ROOT/scripts/lib/check-identity.sh"
+BUNDLES="$ROOT/src-tauri/target/release/bundle/macos"
+APP_BUNDLE="$BUNDLES/$CHECK_NAME.app"
+STOCK_BUNDLE="$BUNDLES/rlx.app"
 
 build=1
+given=""
 install=0
 dry_run=0
 skips=" "
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --no-build) build=0 ;;
+    --app) given=$2; build=0; shift ;;
     --install) install=1 ;;
     --dry-run) dry_run=1 ;;
     --skip) skips+="$2 "; shift ;;
-    -h|--help) sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,64p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
 done
+if [[ -n "$given" ]]; then
+  [[ -d "$given" ]] || { echo "mac-native-check: no app bundle at $given" >&2; exit 2; }
+  APP_BUNDLE=$(cd "$given" && pwd -P)
+fi
 
 if [[ "$(uname -s)" != Darwin ]]; then
   echo "mac-native-check: macOS only. Windows and Linux run 'npm run e2e' under tauri-driver." >&2
@@ -73,31 +106,43 @@ fi
 
 INSTALL_DIR=${RLX_INSTALL_DIR:-/Applications}
 
-# Any running rlx: by bundle id, or any process from inside an rlx.app bundle (the build
-# directory's, /Applications', or another copy). Prints what it found.
-running_rlx() {
-  local asn procs
-  asn=$(lsappinfo find bundleID=studio.aisquare.rlx 2>/dev/null || true)
-  procs=$(pgrep -fl '/rlx\.app/Contents/MacOS/' 2>/dev/null || true)
-  echo "$asn $procs" | tr '\n' ' ' | sed -E 's/  +/ /g; s/^ //; s/ $//'
-}
 refuse_if_running() {
   local found
-  found=$(running_rlx)
+  found=$(app_running "$CHECK_ID" "$CHECK_NAME")
   if [[ -n "$found" ]]; then
-    echo "mac-native-check: rlx is running ($found)." >&2
-    echo "Quit it first. This script never replaces, launches next to, or drives a running rlx." >&2
+    echo "mac-native-check: $CHECK_NAME is running ($found)." >&2
+    echo "Quit it first. This script never launches next to, or drives, a running $CHECK_NAME." >&2
     exit 2
+  fi
+  if ((install)); then
+    found=$(app_running "$STOCK_ID" rlx)
+    if [[ -n "$found" ]]; then
+      echo "mac-native-check: rlx is running ($found)." >&2
+      echo "Quit it first. This script never replaces a running rlx." >&2
+      exit 2
+    fi
   fi
 }
 
-# --- Before anything: never touch a running rlx ------------------------------------
+# --- Before anything: never touch a running app, and never rlx's own identity --------------
 refuse_if_running
-if [[ $dry_run -eq 1 ]]; then
-  echo "dry run: no rlx is running"
-  if [[ $build -eq 1 ]]; then echo "dry run: would build rlx.app (npm run tauri build -- --bundles app)"; fi
-  if [[ $install -eq 1 ]]; then echo "dry run: would replace $INSTALL_DIR/rlx.app with the build"; fi
-  echo "dry run: would launch rlx and run the checks; nothing was done"
+if ((build == 0)); then
+  [[ -d "$APP_BUNDLE" ]] || { echo "no app at $APP_BUNDLE; drop --no-build" >&2; exit 2; }
+  require_check_app mac-native-check "$APP_BUNDLE"
+  if ((install)); then
+    [[ "$(bundle_id "$STOCK_BUNDLE")" == "$STOCK_ID" ]] || { echo "mac-native-check: no rlx build at $STOCK_BUNDLE to install; drop --no-build" >&2; exit 2; }
+  fi
+fi
+if ((dry_run)); then
+  if ((install)); then echo "dry run: no $CHECK_NAME is running, and no rlx"; else echo "dry run: no $CHECK_NAME is running"; fi
+  if ((build)); then
+    echo "dry run: would build $CHECK_NAME.app ($CHECK_ID): npm run tauri build -- --bundles app --config $CHECK_CONFIG"
+  fi
+  echo "dry run: would launch $APP_BUNDLE on a private tmux server and run the checks"
+  if ((install)); then
+    echo "dry run: once every check passed, would build rlx.app ($STOCK_ID) and replace $INSTALL_DIR/rlx.app with the build, without launching it"
+  fi
+  echo "dry run: nothing was done"
   exit 0
 fi
 
@@ -106,6 +151,8 @@ pass() { printf 'PASS  %s: %s\n' "$1" "$2"; }
 fail() { printf 'FAIL  %s: %s\n' "$1" "$2"; failures=$((failures + 1)); }
 info() { printf 'info  %s\n' "$*"; }
 skipped() { [[ "$skips" == *" $1 "* ]] && { printf 'SKIP  %s (--skip %s)\n' "$1" "$1"; return 0; }; return 1; }
+wanted() { [[ "$skips" != *" $1 "* ]]; }
+any_wanted() { local c; for c in "$@"; do wanted "$c" && return 0; done; return 1; }
 
 # Runs a command with a time limit, so a permission prompt or a stuck menu can't hang the run.
 with_timeout() {
@@ -132,7 +179,9 @@ with_timeout() {
 
 json_get() { node -e 'const v = JSON.parse(process.argv[1]); const k = process.argv[2]; console.log(v[k]);' "$1" "$2"; }
 
-# --- 0. Permissions -------------------------------------------------------------------
+# --- 0. Permissions, for the checks that run --------------------------------------------
+UI_CHECKS=(window second-launch menu no-tray no-login-item close reopen quit)
+SHOT_CHECKS=(window menu)
 preflight=$(osascript -l JavaScript "$JXA" preflight $$)
 responsible_pid=$(json_get "$preflight" responsiblePid)
 responsible=$(ps -o comm= -p "$responsible_pid" 2>/dev/null || true)
@@ -141,14 +190,16 @@ if [[ "$terminal_app" != "$responsible" ]]; then terminal_app="$terminal_app.app
 terminal_name=$(basename "${terminal_app:-your terminal}" .app)
 
 missing=()
-if [[ "$(json_get "$preflight" screenRecording)" != true ]]; then
+if any_wanted "${SHOT_CHECKS[@]}" && [[ "$(json_get "$preflight" screenRecording)" != true ]]; then
   missing+=("Screen Recording: System Settings > Privacy & Security > Screen & System Audio Recording > turn on $terminal_name")
 fi
-if [[ "$(json_get "$preflight" accessibility)" != true ]]; then
-  missing+=("Accessibility: System Settings > Privacy & Security > Accessibility > turn on $terminal_name")
-fi
-if ! with_timeout 10 osascript -e 'tell application "System Events" to count processes' >/dev/null 2>&1; then
-  missing+=("Automation: System Settings > Privacy & Security > Automation > $terminal_name > turn on System Events")
+if any_wanted "${UI_CHECKS[@]}"; then
+  if [[ "$(json_get "$preflight" accessibility)" != true ]]; then
+    missing+=("Accessibility: System Settings > Privacy & Security > Accessibility > turn on $terminal_name")
+  fi
+  if ! with_timeout 10 osascript -e 'tell application "System Events" to count processes' >/dev/null 2>&1; then
+    missing+=("Automation: System Settings > Privacy & Security > Automation > $terminal_name > turn on System Events")
+  fi
 fi
 if [[ ${#missing[@]} -gt 0 ]]; then
   echo "mac-native-check: macOS hasn't granted the permissions these checks need to $terminal_name" >&2
@@ -157,41 +208,81 @@ if [[ ${#missing[@]} -gt 0 ]]; then
   echo "Then quit and reopen $terminal_name, and run this again. Nothing was captured." >&2
   exit 3
 fi
-pass permissions "Screen Recording, Accessibility and System Events granted to $terminal_name"
+if any_wanted "${SHOT_CHECKS[@]}"; then
+  pass permissions "Screen Recording, Accessibility and System Events granted to $terminal_name"
+elif any_wanted "${UI_CHECKS[@]}"; then
+  pass permissions "Accessibility and System Events granted to $terminal_name (no shots: window and menu skipped)"
+else
+  info "permissions: none needed (every check but real-data skipped)"
+fi
 
-# --- 1. Build ---------------------------------------------------------------------------
-if [[ $build -eq 1 ]]; then
-  echo "mac-native-check: building rlx.app (npm run tauri build -- --bundles app)"
-  npm run tauri build -- --bundles app
+# --- 1. Build the check build -------------------------------------------------------------
+if ((build)); then
+  echo "mac-native-check: building $CHECK_NAME.app (npm run tauri build -- --bundles app --config $CHECK_CONFIG)"
+  npm run tauri build -- --bundles app --config "$CHECK_CONFIG"
 fi
 [[ -d "$APP_BUNDLE" ]] || { echo "no app at $APP_BUNDLE; drop --no-build" >&2; exit 2; }
-if [[ $install -eq 1 ]]; then
-  # Again right before replacing anything: rlx may have started during the build.
-  refuse_if_running
-  rm -rf "$INSTALL_DIR/rlx.app"
-  cp -R "$APP_BUNDLE" "$INSTALL_DIR/rlx.app"
-  APP_BUNDLE="$INSTALL_DIR/rlx.app"
-  info "installed to $INSTALL_DIR/rlx.app"
-fi
+# Again after the build, and right before the launch.
+require_check_app mac-native-check "$APP_BUNDLE"
+refuse_if_running
 mkdir -p "$SHOTS"
 
 # --- 2. Launch and shoot the main window ----------------------------------------------
-EXE="$APP_BUNDLE/Contents/MacOS/rlxapp"
+EXE="$APP_BUNDLE/Contents/MacOS/$(plutil -extract CFBundleExecutable raw -o - "$APP_BUNDLE/Contents/Info.plist")"
 app_pids() { pgrep -f "^$EXE" || true; }
 if [[ -n "$(app_pids)" ]]; then
-  echo "mac-native-check: rlx from $APP_BUNDLE is already running; quit it first." >&2
+  echo "mac-native-check: $CHECK_NAME from $APP_BUNDLE is already running; quit it first." >&2
   exit 2
 fi
-open "$APP_BUNDLE"
+
+# The fleet the app shows: a private tmux server with one stand-in agent, never rlx's (asq).
+# Without tmux, a socket no server listens on: the app then lists no agents.
+readonly SERVER="rlxapp-test-$RANDOM$RANDOM"
+work=$(mktemp -d -t rlxapp-native-check)
+TMUX_BIN=$(command -v tmux || true)
+socket_path=""
+server_pid=""
 APP_PID=""
+T() { env -u TMUX -u TMUX_PANE "$TMUX_BIN" -L "$SERVER" -f /dev/null "$@"; }
+cleanup() {
+  # The check app only, and each pid only while it still runs the app: once it has exited, the
+  # pid may be another's.
+  local pid
+  for pid in $(app_pids); do
+    is_app "$pid" "$EXE" && kill "$pid" 2>/dev/null || true
+  done
+  if [[ -n "$TMUX_BIN" ]]; then T kill-server 2>/dev/null || true; fi
+  # Only ever this run's own server: its command line names its private socket.
+  if [[ -n "$server_pid" ]] && ps -o command= -p "$server_pid" 2>/dev/null | grep -qF -- "-L $SERVER "; then
+    kill "$server_pid" 2>/dev/null || true
+  fi
+  [[ -n "$socket_path" && "$(basename "$socket_path")" == rlxapp-test-* ]] && rm -f "$socket_path"
+  rm -rf "$work"
+}
+trap cleanup EXIT
+if [[ -n "$TMUX_BIN" ]]; then
+  T new-session -d -s asq-demo -x 100 -y 30 -n agent-1 "bash '$DEMO' 1"
+  socket_path=$(T display-message -p '#{socket_path}')
+  server_pid=$(T display-message -p '#{pid}')
+  info "private tmux server $SERVER (pid $server_pid)"
+else
+  info "no tmux: the app gets a socket no server listens on"
+fi
+fleet_socket=${socket_path:-$work/no-server}
+stand_in_rlx "$work/bin"
+
+data_before="$work/app-data-before.txt"
+app_data_listing >"$data_before"
+rlx_ran=$(app_running "$STOCK_ID" rlx)
+
+open --env "RLXAPP_TMUX_SOCKET=$fleet_socket" --env SHELL= --env "PATH=$work/bin:$PATH" "$APP_BUNDLE"
 for _ in $(seq 1 40); do
   APP_PID=$(app_pids | head -1)
   [[ -n "$APP_PID" ]] && break
   sleep 0.25
 done
-[[ -n "$APP_PID" ]] || { echo "mac-native-check: rlx didn't start" >&2; exit 1; }
-cleanup() { for pid in $(app_pids); do kill "$pid" 2>/dev/null || true; done; }
-trap cleanup EXIT
+[[ -n "$APP_PID" ]] || { echo "mac-native-check: $CHECK_NAME didn't start" >&2; exit 1; }
+info "launched $APP_BUNDLE ($CHECK_ID), pid $APP_PID"
 SE_PROCESS="first process whose unix id is $APP_PID"
 
 windows() { osascript -l JavaScript "$JXA" windows "$APP_PID"; }
@@ -245,7 +336,7 @@ if ! skipped second-launch; then
   count=$(app_pids | wc -l | tr -d ' ')
   front=$(se "get frontmost of ($SE_PROCESS)" || true)
   if [[ "$count" != 1 ]]; then
-    fail second-launch "$count rlx processes after a second launch"
+    fail second-launch "$count $CHECK_NAME processes after a second launch"
   elif [[ -z "$(window_id '== 0')" || "$front" != true ]]; then
     fail second-launch "the running app didn't come forward with its window (frontmost: ${front:-unknown})"
   else
@@ -254,6 +345,8 @@ if ! skipped second-launch; then
 fi
 
 # --- 4. The app menu ---------------------------------------------------------------------
+# Its name is the product name: rlx-check here, rlx in a release.
+QUIT_ITEM="Quit $CHECK_NAME"
 if ! skipped menu; then
   se "set frontmost of ($SE_PROCESS) to true" >/dev/null || true
   sleep 0.5
@@ -270,9 +363,9 @@ if ! skipped menu; then
   items=$(se "tell ($SE_PROCESS) to get name of menu items of menu 1 of menu bar item 2 of menu bar 1" || true)
   if [[ -z "$menu_id" ]]; then
     fail menu "the app menu didn't open (no menu window for pid $APP_PID)"
-  elif [[ "$items" != *"Quit rlx"* ]]; then
+  elif [[ "$items" != *"$QUIT_ITEM"* ]]; then
     shoot "$menu_id" app-menu || true
-    fail menu "the app menu has no 'Quit rlx' item: $items"
+    fail menu "the app menu has no '$QUIT_ITEM' item: $items"
   elif shoot "$menu_id" app-menu; then
     pass menu "window $menu_id; items: $items"
   fi
@@ -293,12 +386,14 @@ if ! skipped no-tray; then
   fi
 fi
 if ! skipped no-login-item; then
+  # The app's own: a login item by its name, or a launch agent under its identifier (or rlx's
+  # own, studio.aisquare.rlx.plist). The rlx service's (studio.aisquare.rlx.service) is rlx's.
   login_items=$(se "get the name of every login item" || true)
-  agents=$(ls "$HOME/Library/LaunchAgents" 2>/dev/null | grep -i 'studio\.aisquare\.rlx' || true)
-  if [[ ",${login_items// /}," == *",rlx,"* || -n "$agents" ]]; then
+  agents=$(ls "$HOME/Library/LaunchAgents" 2>/dev/null | grep -E "^(${CHECK_ID//./\\.}.*|${STOCK_ID//./\\.})\.plist$" || true)
+  if [[ ",${login_items// /}," == *",$CHECK_NAME,"* || ",${login_items// /}," == *",rlx,"* || -n "$agents" ]]; then
     fail no-login-item "found a login item (${login_items:-none}) or launch agent (${agents:-none})"
   else
-    pass no-login-item "no rlx login item and no studio.aisquare.rlx launch agent"
+    pass no-login-item "no $CHECK_NAME or rlx login item, and no launch agent of the app's"
   fi
 fi
 
@@ -332,10 +427,10 @@ fi
 if ! skipped quit; then
   if kill -0 "$APP_PID" 2>/dev/null; then
     se "set frontmost of ($SE_PROCESS) to true" >/dev/null || true
-    se "tell ($SE_PROCESS) to click menu item \"Quit rlx\" of menu 1 of menu bar item 2 of menu bar 1" >/dev/null || true
+    se "tell ($SE_PROCESS) to click menu item \"$QUIT_ITEM\" of menu 1 of menu bar item 2 of menu bar 1" >/dev/null || true
     for _ in $(seq 1 40); do kill -0 "$APP_PID" 2>/dev/null || break; sleep 0.25; done
     if kill -0 "$APP_PID" 2>/dev/null; then
-      fail quit "rlx → Quit rlx didn't end the process"
+      fail quit "$CHECK_NAME → $QUIT_ITEM didn't end the process"
     else
       pass quit "the process exited"
     fi
@@ -343,10 +438,49 @@ if ! skipped quit; then
     fail quit "the app was already gone before Quit"
   fi
 fi
+# Whatever the checks left running ends now (SIGTERM, then up to 10 s), so the data check below
+# sees everything the app wrote.
+for pid in $(app_pids); do
+  end_app_pid "$pid" "$EXE" || true
+done
+rlx_calls=$(sort "$work/bin/rlx-calls" 2>/dev/null | uniq -c | sed -E 's/^ +//' | tr '\n' ';' || true)
+info "rlx calls, each answered by the stand-in (never the real rlx): ${rlx_calls:-none}"
+
+# --- 8. The owner's app data, unchanged ---------------------------------------------------
+if ! skipped real-data; then
+  data_after="$work/app-data-after.txt"
+  app_data_listing >"$data_after"
+  places=$(grep -c . "$data_before" || true)
+  if cmp -s "$data_before" "$data_after"; then
+    pass real-data "$STOCK_ID's app data unchanged ($places entries, each file by SHA-256, size and time)"
+  else
+    changed=$(diff "$data_before" "$data_after" | grep '^[<>]' | head -5 | tr '\n' ';')
+    rlx_ran+=$(app_running "$STOCK_ID" rlx)
+    if [[ -n "$rlx_ran" ]]; then
+      info "real-data: $STOCK_ID's app data changed while rlx itself ran, so not counted: $changed"
+    else
+      fail real-data "$STOCK_ID's app data changed: $changed"
+    fi
+  fi
+fi
 cleanup
 
 if [[ $failures -gt 0 ]]; then
   echo "mac-native-check: FAIL ($failures)"
   exit 1
+fi
+
+# --- 9. Install rlx itself (--install), never launched --------------------------------
+if ((install)); then
+  if ((build)); then
+    echo "mac-native-check: building rlx.app (npm run tauri build -- --bundles app)"
+    npm run tauri build -- --bundles app
+  fi
+  [[ "$(bundle_id "$STOCK_BUNDLE")" == "$STOCK_ID" ]] || { echo "mac-native-check: $STOCK_BUNDLE isn't $STOCK_ID; not installing it" >&2; exit 1; }
+  # Again right before replacing anything: rlx may have started during the checks or the build.
+  refuse_if_running
+  rm -rf "$INSTALL_DIR/rlx.app"
+  cp -R "$STOCK_BUNDLE" "$INSTALL_DIR/rlx.app"
+  info "installed rlx ($STOCK_ID) to $INSTALL_DIR/rlx.app; not launched"
 fi
 echo "mac-native-check: PASS (screenshots in e2e/screenshots/)"

@@ -6,19 +6,25 @@
 #
 #   scripts/mac-fleet-idle.sh [--build] [--app <binary>] [--idle-seconds 120] [--report <file>]
 #
-#   --build          build the test build first, release profile:
-#                    `npm run tauri build -- --no-bundle --features terminal-drive`
+#   --build          build the test build first, release profile, as the check build:
+#                    `npm run tauri build -- --no-bundle --features terminal-drive
+#                    --config src-tauri/tauri.check.conf.json`
 #   --app <binary>   the test build to run (default src-tauri/target/release/rlxapp). It must be
-#                    built with the terminal-drive feature: no product build has the driver.
+#                    built with the terminal-drive feature (no product build has the driver) and
+#                    as the check build: any other is refused.
 #   --idle-seconds S how long each sample lasts (default 120: four 30 s timer periods)
 #   --report <file>  also write the report there
 #
-# It never touches rlx's fleet server (asq), rlx or ~/.rlx. It starts its own server,
-# `tmux -L rlxapp-test-<random> -f /dev/null`, points the app at it (RLXAPP_TMUX_SOCKET: the
-# app then asks no rlx; the server's session is the sidebar's one project), and kills that
+# It never touches the app's real data dir, rlx's fleet server (asq), rlx or ~/.rlx. The app is
+# the check build, rlx-check (studio.aisquare.rlx.check, scripts/lib/check-identity.sh), never
+# rlx itself, and its dashboards store is the run's temp dir (RLXAPP_DASHBOARDS_DIR). It starts
+# its own server, `tmux -L rlxapp-test-<random> -f /dev/null`, points the app at it
+# (RLXAPP_TMUX_SOCKET: the app then asks no rlx; the server's session is the sidebar's one
+# project), and kills that
 # server and its temp dir when it ends, however it ends. The driver (scripts/lib/fleet-idle-drive.js)
 # makes storage writes no-ops, so the run changes no settings on this device, and logs the fleet
-# calls the UI made in each state. It refuses to run while any rlx.app is running.
+# calls the UI made in each state. It refuses to run while an rlx-check is running (rlx itself
+# may run: the check build is a separate app).
 #
 # The states come in this order: focused (as launched), hidden (the app hidden), background (the
 # app unhidden without being activated). The report says what the page itself saw in each.
@@ -37,8 +43,9 @@ ROOT=$(pwd)
 DEMO="$ROOT/scripts/lib/terminal-demo-agent.sh"
 # shellcheck source=lib/quit-app.sh
 source "$ROOT/scripts/lib/quit-app.sh"
+# shellcheck source=lib/check-identity.sh
+source "$ROOT/scripts/lib/check-identity.sh"
 DRIVE="$ROOT/scripts/lib/fleet-idle-drive.js"
-BUNDLE_ID=studio.aisquare.rlx
 
 build=0
 app="$ROOT/src-tauri/target/release/rlxapp"
@@ -60,15 +67,16 @@ die() { printf 'fleet-idle: %s\n' "$*" >&2; exit 1; }
 
 [[ "$(uname -s)" == Darwin ]] || { echo "fleet-idle: macOS only" >&2; exit 2; }
 TMUX_BIN=$(command -v tmux) || { echo "fleet-idle: tmux not found" >&2; exit 2; }
-if lsappinfo list 2>/dev/null | grep -qF "bundleID=\"$BUNDLE_ID\""; then
-  echo "fleet-idle: an rlx.app is running; quit it first (this never touches a running rlx)" >&2
+if [[ -n "$(app_running "$CHECK_ID" "$CHECK_NAME")" ]]; then
+  echo "fleet-idle: an $CHECK_NAME is running; quit it first (this never touches a running app)" >&2
   exit 2
 fi
 
 if ((build)); then
-  npm run tauri build -- --no-bundle --features terminal-drive
+  npm run tauri build -- --no-bundle --features terminal-drive --config "$CHECK_CONFIG"
 fi
 [[ -x "$app" ]] || die "no test build at $app (run with --build)"
+require_check_app fleet-idle "$app"
 
 readonly SERVER="rlxapp-test-$RANDOM$RANDOM"
 work=$(mktemp -d -t rlxapp-fleet-idle)
@@ -104,6 +112,7 @@ say "private server $SERVER (pid $server_pid): $(T list-panes -a | wc -l | tr -d
 env -u TMUX -u TMUX_PANE \
   RLXAPP_STARTUP_PROBE="$work/probe.txt" \
   RLXAPP_TMUX_SOCKET="$socket_path" \
+  RLXAPP_DASHBOARDS_DIR="$work/dashboards" \
   RLXAPP_TERMINAL_DRIVE="$DRIVE" \
   RLXAPP_TERMINAL_DRIVE_OUT="$notes" \
   "$app" >"$work/app.log" 2>&1 &

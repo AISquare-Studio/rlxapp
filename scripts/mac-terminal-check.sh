@@ -7,10 +7,12 @@
 #   scripts/mac-terminal-check.sh [--build] [--app <binary>] [--idle-seconds 30] [--no-measure]
 #                                 [--shots <dir>] [--report <file>] [--rlxd <binary>]
 #
-#   --build          build the test build first, release profile:
-#                    `npm run tauri build -- --no-bundle --features terminal-drive`
+#   --build          build the test build first, release profile, as the check build:
+#                    `npm run tauri build -- --no-bundle --features terminal-drive
+#                    --config src-tauri/tauri.check.conf.json`
 #   --app <binary>   the test build to run (default src-tauri/target/release/rlxapp). It must be
-#                    built with the terminal-drive feature: no product build has the driver.
+#                    built with the terminal-drive feature (no product build has the driver) and
+#                    as the check build: any other is refused.
 #   --idle-seconds S how long each idle CPU sample lasts (default 30)
 #   --no-measure     shots and the quit check only (CI)
 #   --shots <dir>    where the PNGs go (default e2e/screenshots)
@@ -18,13 +20,15 @@
 #   --rlxd <binary>  then the rlxd part: one rlxd view against one tmux view (below), with this
 #                    rlxd (built from rlx at the rev src-tauri/Cargo.toml pins rlxd-client to)
 #
-# It never touches rlx's fleet server (asq) or ~/.rlx. It starts its own server,
-# `tmux -L rlxapp-test-<random> -f /dev/null`, with ten stand-in agents
+# It never touches the app's real data dir, rlx's fleet server (asq) or ~/.rlx. The app is the
+# check build, rlx-check (studio.aisquare.rlx.check, scripts/lib/check-identity.sh), never rlx
+# itself, and its dashboards store is the run's temp dir (RLXAPP_DASHBOARDS_DIR). It starts its
+# own server, `tmux -L rlxapp-test-<random> -f /dev/null`, with ten stand-in agents
 # (scripts/lib/terminal-demo-agent.sh), points the app at it (RLXAPP_TMUX_SOCKET), and kills
 # that server and its temp dir when it ends, however it ends. The app runs under the startup
 # probe (it opens past setup) and the driver (scripts/lib/terminal-drive.js) turns storage
-# writes into no-ops, so the run changes no settings on this device. It refuses to run while
-# any rlx is running.
+# writes into no-ops, so the run changes no settings on this device. It refuses to run while an
+# rlx-check is running (rlx itself may run: the check build is a separate app).
 #
 # Measures (MB = 10^6 bytes):
 #   CPU     each process's CPU time (ps cputime) over the idle window, as % of one core:
@@ -57,8 +61,9 @@ JXA="$ROOT/scripts/lib/mac-windows.js"
 DEMO="$ROOT/scripts/lib/terminal-demo-agent.sh"
 # shellcheck source=lib/quit-app.sh
 source "$ROOT/scripts/lib/quit-app.sh"
+# shellcheck source=lib/check-identity.sh
+source "$ROOT/scripts/lib/check-identity.sh"
 DRIVE="$ROOT/scripts/lib/terminal-drive.js"
-BUNDLE_ID=studio.aisquare.rlx
 
 build=0
 app="$ROOT/src-tauri/target/release/rlxapp"
@@ -76,7 +81,7 @@ while [[ $# -gt 0 ]]; do
     --shots) shots=$2; shift ;;
     --report) report_file=$2; shift ;;
     --rlxd) rlxd_bin=$2; shift ;;
-    -h|--help) sed -n '2,49p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,56p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
@@ -87,15 +92,16 @@ die() { printf 'terminal-check: %s\n' "$*" >&2; exit 1; }
 
 [[ "$(uname -s)" == Darwin ]] || { echo "terminal-check: macOS only" >&2; exit 2; }
 TMUX_BIN=$(command -v tmux) || { echo "terminal-check: tmux not found" >&2; exit 2; }
-if lsappinfo list 2>/dev/null | grep -qF "bundleID=\"$BUNDLE_ID\""; then
-  echo "terminal-check: an rlx is running; quit it first (this never touches a running rlx)" >&2
+if [[ -n "$(app_running "$CHECK_ID" "$CHECK_NAME")" ]]; then
+  echo "terminal-check: an $CHECK_NAME is running; quit it first (this never touches a running app)" >&2
   exit 2
 fi
 
 if ((build)); then
-  npm run tauri build -- --no-bundle --features terminal-drive
+  npm run tauri build -- --no-bundle --features terminal-drive --config "$CHECK_CONFIG"
 fi
 [[ -x "$app" ]] || die "no test build at $app (run with --build)"
+require_check_app terminal-check "$app"
 [[ -z "$rlxd_bin" || -x "$rlxd_bin" ]] || die "no rlxd at $rlxd_bin"
 
 readonly SERVER="rlxapp-test-$RANDOM$RANDOM"
@@ -155,6 +161,7 @@ say "private server $SERVER (pid $server_pid): $(wc -l <<<"$panes_before" | tr -
 env -u TMUX -u TMUX_PANE \
   RLXAPP_STARTUP_PROBE="$work/probe.txt" \
   RLXAPP_TMUX_SOCKET="$socket_path" \
+  RLXAPP_DASHBOARDS_DIR="$work/dashboards" \
   RLXAPP_TERMINAL_DRIVE="$DRIVE" \
   RLXAPP_TERMINAL_DRIVE_OUT="$notes" \
   "$app" >"$work/app.log" 2>&1 &
@@ -356,6 +363,7 @@ rlxd_part() {
   env -u TMUX -u TMUX_PANE -u AISQUARE_HOME -u RLXAPP_TMUX_SOCKET \
     SHELL= PATH="$bin:$PATH" RLX_HOME="$rlxd_home" TMUX_TMPDIR="$tmux_dir" \
     RLXAPP_STARTUP_PROBE="$work/probe-rlxd.txt" \
+    RLXAPP_DASHBOARDS_DIR="$work/dashboards-rlxd" \
     RLXAPP_TERMINAL_DRIVE="$drive" \
     RLXAPP_TERMINAL_DRIVE_OUT="$notes" \
     "$app" >"$work/app-rlxd.log" 2>&1 &

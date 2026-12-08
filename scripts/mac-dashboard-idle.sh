@@ -6,24 +6,27 @@
 #
 #   scripts/mac-dashboard-idle.sh [--build] [--app <binary>] [--tiles time|paused|none] [--idle-seconds 120] [--report <file>]
 #
-#   --build          build the test build first, release profile:
-#                    `npm run tauri build -- --no-bundle --features terminal-drive`
+#   --build          build the test build first, release profile, as the check build:
+#                    `npm run tauri build -- --no-bundle --features terminal-drive
+#                    --config src-tauri/tauri.check.conf.json`
 #   --app <binary>   the test build to run (default src-tauri/target/release/rlxapp). It must be
-#                    built with the terminal-drive feature: no product build has the driver, nor
-#                    RLXAPP_DASHBOARDS_DIR.
+#                    built with the terminal-drive feature (no product build has the driver, nor
+#                    RLXAPP_DASHBOARDS_DIR) and as the check build: any other is refused.
 #   --tiles T        time (default): the clock, the running timer and stopwatch; paused: the same
 #                    tiles with the timer and stopwatch paused (what the once-a-second repaint
 #                    costs); none: an empty Main, the same app's baseline
 #   --idle-seconds S how long each sample lasts (default 120)
 #   --report <file>  also write the report there
 #
-# It never touches the app's real data dir, rlx's fleet server (asq), rlx or ~/.rlx. The store is
-# a temp dir (RLXAPP_DASHBOARDS_DIR) seeded with the tiles; the fleet is its own server,
+# It never touches the app's real data dir, rlx's fleet server (asq), rlx or ~/.rlx. The app is
+# the check build, rlx-check (studio.aisquare.rlx.check, scripts/lib/check-identity.sh), never
+# rlx itself, so whatever it keeps is under its own identifier. The store is a temp dir
+# (RLXAPP_DASHBOARDS_DIR) seeded with the tiles; the fleet is its own server,
 # `tmux -L rlxapp-test-<random> -f /dev/null`, with one quiet stand-in agent (RLXAPP_TMUX_SOCKET:
 # the app then asks no rlx). It kills that server and removes its temp dir when it ends, however
 # it ends. The driver (scripts/lib/dashboard-idle-drive.js) opens Main from the sidebar, makes
 # storage writes no-ops, and logs the tiles' repaints and the IPC calls in each state. It refuses
-# to run while any rlx.app is running.
+# to run while an rlx-check is running (rlx itself may run: the check build is a separate app).
 #
 # Measures (as scripts/mac-fleet-idle.sh does): CPU as ps cputime over the sample, in % of one
 # core, for the app, its WebKit processes, its tmux control clients and the private server; and
@@ -35,8 +38,9 @@ ROOT=$(pwd)
 DEMO="$ROOT/scripts/lib/terminal-demo-agent.sh"
 # shellcheck source=lib/quit-app.sh
 source "$ROOT/scripts/lib/quit-app.sh"
+# shellcheck source=lib/check-identity.sh
+source "$ROOT/scripts/lib/check-identity.sh"
 DRIVE="$ROOT/scripts/lib/dashboard-idle-drive.js"
-BUNDLE_ID=studio.aisquare.rlx
 
 build=0
 app="$ROOT/src-tauri/target/release/rlxapp"
@@ -61,15 +65,16 @@ die() { printf 'dashboard-idle: %s\n' "$*" >&2; exit 1; }
 
 [[ "$(uname -s)" == Darwin ]] || { echo "dashboard-idle: macOS only" >&2; exit 2; }
 TMUX_BIN=$(command -v tmux) || { echo "dashboard-idle: tmux not found" >&2; exit 2; }
-if lsappinfo list 2>/dev/null | grep -qF "bundleID=\"$BUNDLE_ID\""; then
-  echo "dashboard-idle: an rlx.app is running; quit it first (this never touches a running rlx)" >&2
+if [[ -n "$(app_running "$CHECK_ID" "$CHECK_NAME")" ]]; then
+  echo "dashboard-idle: an $CHECK_NAME is running; quit it first (this never touches a running app)" >&2
   exit 2
 fi
 
 if ((build)); then
-  npm run tauri build -- --no-bundle --features terminal-drive
+  npm run tauri build -- --no-bundle --features terminal-drive --config "$CHECK_CONFIG"
 fi
 [[ -x "$app" ]] || die "no test build at $app (run with --build)"
+require_check_app dashboard-idle "$app"
 
 readonly SERVER="rlxapp-test-$RANDOM$RANDOM"
 work=$(mktemp -d -t rlxapp-dashboard-idle)
