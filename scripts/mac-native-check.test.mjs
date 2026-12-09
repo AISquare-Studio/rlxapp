@@ -1,12 +1,12 @@
 // scripts/mac-native-check.sh must never replace or drive a running app. These run the script
-// with fake lsappinfo, pgrep, ps and lsof on PATH and a temporary install folder, so they never
-// depend on what is really running and never touch /Applications. macOS only.
+// with fake lsappinfo, pgrep, ps, lsof and mktemp on PATH and a temporary install folder, so they
+// never depend on what is really running and never touch /Applications. macOS only.
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { naming, onlyOwnProcesses, sleeper, stopAll } from "./lib/running-fakes.mjs";
+import { naming, onlyOwnProcesses, sleeper, stopAll, workDirMktemp } from "./lib/running-fakes.mjs";
 
 const script = resolve(__dirname, "mac-native-check.sh");
 
@@ -17,24 +17,23 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: a running a
   let started;
   let checkRuns;
 
-  const rlx = { FAKE_ID: "studio.aisquare.rlx", FAKE_PATH: "/Applications/rlx.app/Contents/MacOS/rlxapp" };
-  const check = { FAKE_ID: "studio.aisquare.rlx.check", FAKE_PATH: "/x/bundle/macos/rlx-check.app/Contents/MacOS/rlxapp" };
+  // rlx and a check build, by LaunchServices (lsappinfo); the running check build's executable.
+  const rlx = { FAKE_ID: "studio.aisquare.rlx" };
+  const check = { FAKE_ID: "studio.aisquare.rlx.check" };
+  const checkPath = "/x/bundle/macos/rlx-check.app/Contents/MacOS/rlxapp";
 
   beforeEach(async () => {
     work = mkdtempSync(join(tmpdir(), "rlx-mac-check-"));
     const bin = join(work, "bin");
     mkdirSync(bin);
-    // Fakes: the app of bundle id $FAKE_ID runs, from $FAKE_PATH, as pid $FAKE_PID; ps lists only
-    // the test's own processes, and lsof finds the lock held by $FAKE_LOCK_HOLDER. Anything that
-    // would build or launch leaves a mark.
+    // Fakes: the app of bundle id $FAKE_ID runs as pid $FAKE_PID; pgrep finds nothing (no lookup
+    // goes by a command line); ps lists only the test's own processes, and lsof finds the lock
+    // held by $FAKE_LOCK_HOLDER. Anything that would build or launch leaves a mark.
     writeFileSync(
       join(bin, "lsappinfo"),
       '#!/bin/sh\ncase "$1" in\n  find) [ -n "$FAKE_ID" ] && [ "$2" = "bundleID=$FAKE_ID" ] && echo \'ASN:0x0-0x1-"app":\' ;;\n  info) [ -n "$FAKE_ID" ] && echo "    pid = $FAKE_PID" ;;\nesac\nexit 0\n',
     );
-    writeFileSync(
-      join(bin, "pgrep"),
-      '#!/bin/sh\nif [ -n "$FAKE_PATH" ] && printf "%s\\n" "$FAKE_PATH" | grep -qE -- "$2"; then if [ "$1" = -fl ]; then echo "$FAKE_PID $FAKE_PATH"; else echo "$FAKE_PID"; fi; exit 0; fi\nexit 1\n',
-    );
+    writeFileSync(join(bin, "pgrep"), "#!/bin/sh\nexit 1\n");
     onlyOwnProcesses(bin, work);
     for (const tool of ["open", "npm", "osascript"]) {
       writeFileSync(join(bin, tool), `#!/bin/sh\necho "$0" >> "${work}/launched"\nexit 1\n`);
@@ -48,7 +47,7 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: a running a
     writeFileSync(marker, "the owner's running app");
     // The running rlx-check the fakes name: /bin/sleep under its bundle's executable path.
     started = [];
-    checkRuns = await sleeper(started, check.FAKE_PATH);
+    checkRuns = await sleeper(started, checkPath);
   });
 
   afterEach(async () => {
@@ -59,16 +58,20 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: a running a
   const run = (args, running = {}) =>
     spawnSync("bash", [script, ...args], {
       encoding: "utf8",
-      env: { ...process.env, PATH: `${join(work, "bin")}:${process.env.PATH}`, RLX_INSTALL_DIR: installDir, FAKE_ID: "", FAKE_PATH: "", FAKE_PID: "", FAKE_LOCK_HOLDER: "", ...running },
+      env: { ...process.env, PATH: `${join(work, "bin")}:${process.env.PATH}`, RLX_INSTALL_DIR: installDir, FAKE_ID: "", FAKE_PID: "", FAKE_LOCK_HOLDER: "", ...running },
     });
   const launched = () => existsSync(join(work, "launched"));
 
-  it("refuses --install while rlx runs, before touching the install folder", () => {
+  it("refuses --install while rlx runs, by LaunchServices or by its executable in an rlx.app, before touching the install folder", async () => {
+    // rlx by its executable: /bin/sleep under an rlx.app's (ps lists it: the test's own).
+    const owners = join(installDir, "rlx.app", "Contents", "MacOS", "rlxapp");
+    const owner = await sleeper(started, owners);
     for (const args of [["--install"], ["--install", "--dry-run"]]) {
-      for (const found of [rlx, { FAKE_ID: rlx.FAKE_ID }, { FAKE_PATH: rlx.FAKE_PATH }]) {
+      for (const found of [rlx, {}]) {
         const result = run(args, found);
         expect(result.status).toBe(2);
         expect(result.stderr).toContain("rlx is running");
+        expect(result.stderr).toContain(found === rlx ? 'ASN:0x0-0x1-"app":' : `${owner.pid} ${owners}`);
         expect(result.stderr).toContain("never replaces");
         expect(existsSync(marker)).toBe(true);
         expect(launched()).toBe(false);
@@ -76,14 +79,27 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: a running a
     }
   });
 
+  it("installs past a process whose arguments only name rlx.app's binary (a shell, an agent's notes), under the real pgrep", async () => {
+    // The real pgrep, which matches a whole command line, in place of the fake.
+    rmSync(join(work, "bin", "pgrep"));
+    const notes = await naming(started, join(work, "agent", "zsh"), "notes on /Applications/rlx.app/Contents/MacOS/rlxapp");
+    const byCommandLine = spawnSync("/usr/bin/pgrep", ["-f", "/rlx\\.app/Contents/MacOS/"], { encoding: "utf8" }).stdout.split("\n");
+    expect(byCommandLine).toContain(String(notes.pid));
+    const result = run(["--install", "--dry-run"]);
+    expect({ status: result.status, stderr: result.stderr }).toEqual({ status: 0, stderr: "" });
+    expect(result.stdout).toContain("dry run: no rlx-check is running, and no rlx");
+    expect(existsSync(marker)).toBe(true);
+    expect(launched()).toBe(false);
+  });
+
   it("refuses while an rlx-check runs, before building or launching, and names it by pid and path", () => {
     const pid = String(checkRuns.pid);
     for (const args of [[], ["--no-build"], ["--dry-run"], ["--install"]]) {
-      for (const found of [check, { FAKE_ID: check.FAKE_ID }, { FAKE_LOCK_HOLDER: pid }]) {
+      for (const found of [check, { FAKE_LOCK_HOLDER: pid }]) {
         const result = run(args, { ...found, FAKE_PID: pid });
         expect(result.status).toBe(2);
         expect(result.stderr).toContain("rlx-check is running");
-        expect(result.stderr).toContain(`\n  pid ${pid}: ${check.FAKE_PATH}\n`);
+        expect(result.stderr).toContain(`\n  pid ${pid}: ${checkPath}\n`);
         expect(existsSync(marker)).toBe(true);
         expect(launched()).toBe(false);
       }
@@ -135,9 +151,9 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: a running a
 
 // The whole run on fakes, from the build to the data check: a copy of the script and its lib in a
 // temp folder (its ROOT, where the fake npm "builds"), fake open (LaunchServices), osascript,
-// tmux, lsappinfo, pgrep, ps and lsof first on PATH, and a temp HOME holding the owner's app data. The
-// "app" writes its first paint to the startup probe, then becomes /bin/sleep under its own path,
-// so ps and pgrep name it as they name the real one. Next to it runs a decoy of the owner's rlx,
+// tmux, lsappinfo, pgrep, ps, lsof and mktemp first on PATH, and a temp HOME holding the owner's
+// app data. The "app" writes its first paint to the startup probe, then becomes /bin/sleep under
+// its own path, so ps names it as it names the real one. Next to it runs a decoy of the owner's rlx,
 // from an rlx.app: the run must never find or signal it. A build of rlx itself sits in the bundle
 // folder, as it does after any build of rlx: the run must never launch it. The UI checks are
 // skipped (they need System Events); every other step runs.
@@ -166,10 +182,13 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: the run, on
     );
     // With a dashboards file in its own data dir under $HOME (the sigterm check's), it keeps what
     // it read, and a SIGTERM writes that back before it exits, as the app's quit does; unless
-    // FAKE_LOSES_IT, as an app that a SIGTERM ends at once.
+    // FAKE_LOSES_IT, as an app that a SIGTERM ends at once. With FAKE_WRITES_OWNERS, it changes
+    // the owner's dashboards file, where $HOME has one.
     exec(
       join(app, "Contents", "MacOS", "rlxapp"),
       `#!/bin/bash\n# ${id}\necho "$$ ${id} $RLXAPP_TMUX_SOCKET|$SHELL|\${PATH%%:*}|$HOME" >> "${marks}/app"\n` +
+        `owners="$HOME/Library/Application Support/${STOCK_ID}/dashboards.json"\n` +
+        `if [ -n "$FAKE_WRITES_OWNERS" ] && [ -f "$owners" ]; then echo changed >> "$owners"; fi\n` +
         `if [ -n "$CUT_SHORT" ]; then (sleep 0.5; kill -TERM "$SCRIPT_PID") </dev/null >/dev/null 2>&1 &\n` +
         `elif [ -n "$RLXAPP_STARTUP_PROBE" ]; then echo "first_paint epoch_ms=1 source=fake" >> "$RLXAPP_STARTUP_PROBE"; fi\n` +
         `store="$HOME/Library/Application Support/${id}/dashboards.json"\n` +
@@ -201,7 +220,7 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: the run, on
     marks = join(work, "marks");
     home = join(work, "home");
     const bin = join(work, "bin");
-    for (const dir of [join(root, "scripts"), marks, bin]) mkdirSync(dir, { recursive: true });
+    for (const dir of [join(root, "scripts"), marks, bin, join(work, "tmp")]) mkdirSync(dir, { recursive: true });
     cpSync(script, join(root, "scripts", "mac-native-check.sh"));
     cpSync(resolve(__dirname, "lib"), join(root, "scripts", "lib"), { recursive: true });
     built = join(root, "src-tauri", "target", "release", "bundle", "macos", "rlx-check.app");
@@ -238,13 +257,11 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: the run, on
     // ps lists only the test's own processes, and no lock is held: no other check build runs.
     onlyOwnProcesses(bin, work);
     exec(join(bin, "lsappinfo"), '#!/bin/sh\n[ -n "$FAKE_ID" ] && [ "$2" = "bundleID=$FAKE_ID" ] && echo \'ASN:0x0-0x1-"app":\'\nexit 0\n');
-    // The app's own lookup (`pgrep -f "^<executable>"`) is the real pgrep; a running-app check
-    // finds the decoy as $FAKE_PATH says.
-    exec(
-      join(bin, "pgrep"),
-      '#!/bin/sh\ncase "$2" in "^"*) exec /usr/bin/pgrep "$@" ;; esac\n' +
-        'if [ -n "$FAKE_PATH" ] && printf "%s\\n" "$FAKE_PATH" | grep -qE -- "$2"; then echo "4242 $FAKE_PATH"; exit 0; fi\nexit 1\n',
-    );
+    // pgrep finds nothing: no lookup goes by a command line. rlx itself is found by LaunchServices
+    // ($FAKE_ID) or by its executable (ps: the decoy below).
+    exec(join(bin, "pgrep"), "#!/bin/sh\nexit 1\n");
+    // The run's work dir in the test's TMPDIR, so the test sees what is left there.
+    workDirMktemp(bin);
 
     // The owner's rlx, running.
     const decoyApp = join(work, "Applications", "rlx.app");
@@ -274,8 +291,8 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: the run, on
         PATH: `${join(work, "bin")}:${process.env.PATH}`,
         HOME: home,
         RLX_INSTALL_DIR: join(work, "Applications"),
+        TMPDIR: join(work, "tmp"),
         FAKE_ID: STOCK_ID,
-        FAKE_PATH: decoy.spawnfile,
         ...extra,
       },
     });
@@ -327,6 +344,7 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: the run, on
     for (const each of runs) expect(alive(each.pid)).toBe(false);
     expect(alive(decoy.pid)).toBe(true);
     expect(readFileSync(owners, "utf8")).toBe('{"version":1,"owner":true}');
+    expect(readdirSync(join(work, "tmp"))).toEqual([]);
     // The sigterm check waits 5 s while the app is hidden.
   }, 30_000);
 
@@ -338,7 +356,52 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: the run, on
     expect(result.stdout).toContain("mac-native-check: FAIL (1)");
     for (const { pid } of appRuns()) expect(alive(pid)).toBe(false);
     expect(alive(decoy.pid)).toBe(true);
+    expect(readdirSync(join(work, "tmp"))).toEqual([]);
   }, 30_000);
+
+  it("doesn't count a change to the owner's data while rlx itself runs, found by its executable in an rlx.app", () => {
+    // Not registered with LaunchServices ($FAKE_ID empty): only the decoy's executable, /bin/sleep
+    // under its rlx.app's path, says rlx runs.
+    const result = run(UI, { NPM_BUILDS: "check", FAKE_ID: "", FAKE_WRITES_OWNERS: "1" });
+    expect({ status: result.status, output: result.status === 0 ? "" : result.stdout + result.stderr }).toEqual({ status: 0, output: "" });
+    expect(result.stdout).toContain(`info  real-data: ${STOCK_ID}'s app data changed while rlx itself ran, so not counted: `);
+    expect(result.stdout).toContain("mac-native-check: PASS");
+    expect(alive(decoy.pid)).toBe(true);
+    expect(readdirSync(join(work, "tmp"))).toEqual([]);
+  }, 30_000);
+
+  it("fails real-data when the owner's data changes while only a process whose arguments name rlx.app's binary runs, under the real pgrep", async () => {
+    // No rlx: neither registered with LaunchServices nor running from an rlx.app (the decoy ended).
+    // Only a process whose arguments name its binary, as a shell or an agent's notes would.
+    decoy.kill("SIGKILL");
+    for (let i = 0; i < 100 && alive(decoy.pid); i++) await new Promise((r) => setTimeout(r, 20));
+    rmSync(join(work, "bin", "pgrep"));
+    const started = [];
+    try {
+      const notes = await naming(started, join(work, "agent", "zsh"), "notes on /Applications/rlx.app/Contents/MacOS/rlxapp");
+      const byCommandLine = spawnSync("/usr/bin/pgrep", ["-f", "/rlx\\.app/Contents/MacOS/"], { encoding: "utf8" }).stdout.split("\n");
+      expect(byCommandLine).toContain(String(notes.pid));
+      const result = run(UI, { NPM_BUILDS: "check", FAKE_ID: "", FAKE_WRITES_OWNERS: "1" });
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain(`FAIL  real-data: ${STOCK_ID}'s app data changed: `);
+      expect(result.stdout).not.toContain("not counted");
+      expect(result.stdout).toContain("mac-native-check: FAIL (1)");
+      expect(alive(notes.pid)).toBe(true);
+      expect(readdirSync(join(work, "tmp"))).toEqual([]);
+    } finally {
+      await stopAll(started);
+    }
+  }, 30_000);
+
+  it("an exit right at the mktemp that made its work dir leaves nothing behind, and no cleanup step fails", () => {
+    // mktemp makes the dir, prints it, and fails: set -e ends the run once the script has its path.
+    workDirMktemp(join(work, "bin"), { then: 'echo "$d"\nexit 1\n' });
+    const result = run(UI, { NPM_BUILDS: "check" });
+    expect({ status: result.status, refused: result.stderr.includes("never rlx itself"), steps: result.stderr.includes("a cleanup step ended") }).toEqual({ status: 1, refused: false, steps: false });
+    expect(readdirSync(join(work, "tmp"))).toEqual([]);
+    expect([marked("npm"), marked("open"), marked("app")]).toEqual([true, false, false]);
+    expect(alive(decoy.pid)).toBe(true);
+  });
 
   it("cut short while the app runs (SIGTERM, as Ctrl-C), ends that app through the lib, and nothing else", async () => {
     // The app ends the script before its first paint, while the script waits for it.
@@ -351,6 +414,7 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: the run, on
     expect(alive(runs[0].pid)).toBe(false);
     expect(alive(decoy.pid)).toBe(true);
     expect(readFileSync(owners, "utf8")).toBe('{"version":1,"owner":true}');
+    expect(readdirSync(join(work, "tmp"))).toEqual([]);
   });
 });
 

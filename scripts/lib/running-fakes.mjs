@@ -2,7 +2,8 @@
 // (check_builds_running, scripts/lib/check-identity.sh): fakes of what it reads, first on PATH,
 // so a test sees only its own processes. Never another session's real check build, nor another
 // test file's fake one (vitest runs the files side by side). And the test's own stand-ins for a
-// running app, which it ends itself.
+// running app, which it ends itself, and a mktemp that puts a run's work dir in the test's own
+// temp folder.
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -52,6 +53,19 @@ export async function naming(started, argv0, text) {
   started.push(child);
   await until(() => comm(child.pid) === argv0);
   return child;
+}
+
+/**
+ * Writes a mktemp into `bin` that makes a run's work dir (mktemp -d -t <prefix>) in $TMPDIR, so
+ * the test sees what is left there: macOS's own mktemp -t puts it in the user's temp folder,
+ * whatever TMPDIR says. It then runs `then` (shell code, with the dir in $d), and prints the dir.
+ * With `made` (a file), a /tmp template (mktemp -d /tmp/rlxapp-<name>.XXXXXX: the private homes
+ * mac-terminal-check.sh's rlxd part needs under /tmp) goes to the real mktemp, and each dir it
+ * makes is added to `made`, so the test can see it gone. Any other call fails.
+ */
+export function workDirMktemp(bin, { then = "", made = "" } = {}) {
+  const inTmp = made ? `if [ "$1" = -d ] && [ $# = 2 ]; then case "$2" in /tmp/rlxapp-*.XXXXXX) d=$(/usr/bin/mktemp -d "$2") || exit 1; echo "$d" >> '${made}'; echo "$d"; exit 0 ;; esac; fi\n` : "";
+  executable(join(bin, "mktemp"), `#!/bin/sh\n${inTmp}[ "$1 $2" = "-d -t" ] && [ $# = 3 ] || exit 1\nd=$(/usr/bin/mktemp -d "$TMPDIR/$3.XXXXXXXX") || exit 1\n${then}echo "$d"\n`);
 }
 
 /** Ends a process the test started, and waits until it is gone. */

@@ -104,25 +104,31 @@ fi
 require_check_app dashboard-idle "$app"
 
 readonly SERVER="rlxapp-test-$RANDOM$RANDOM"
-work=$(mktemp -d -t rlxapp-dashboard-idle)
-notes="$work/notes.txt"
-: >"$notes"
+# What the cleanup reads, each set before it is trapped (set -u); the run's work dir is made only
+# once it is, so no exit leaves it behind.
+work=""
 socket_path=""
 app_pid=""
 server_pid=""
 
 T() { run_test_tool tmux "$TMUX_BIN" -u TMUX -u TMUX_PANE -- -L "$SERVER" -f /dev/null "$@"; }
 
+# The cleanup: each step through cleanup_step (the lib), so one that fails, or that a refusal
+# ends, is reported and the rest still run. A server that never started isn't a failure.
+end_server() { T kill-server 2>/dev/null || true; }
 cleanup() {
   # The app only while its pid still runs it: once it has exited, the pid may be another's.
-  stop_check_app "$app_pid" "$app"
-  T kill-server 2>/dev/null || true
+  cleanup_step stop_check_app "$app_pid" "$app"
+  cleanup_step end_server
   # Only ever this run's own server: its command line names its private socket.
-  end_test_server "$server_pid" "$SERVER"
-  [[ -n "$socket_path" && "$(basename "$socket_path")" == rlxapp-test-* ]] && rm -f "$socket_path"
-  rm -rf "$work"
+  cleanup_step end_test_server "$server_pid" "$SERVER"
+  if [[ -n "$socket_path" && "${socket_path##*/}" == rlxapp-test-* ]]; then cleanup_step rm -f "$socket_path"; fi
+  if [[ -n "$work" ]]; then cleanup_step rm -rf "$work"; fi
 }
 trap cleanup EXIT
+work=$(mktemp -d -t rlxapp-dashboard-idle)
+notes="$work/notes.txt"
+: >"$notes"
 
 # The store: Main with the tiles, already migrated, the timer, stopwatch and pomodoro running from
 # now (or paused, part way).

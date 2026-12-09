@@ -185,8 +185,6 @@ for candidate in $(ls -t "$BUNDLE_DIR"/dmg/rlx_*.dmg 2>/dev/null || true); do
   break
 done
 
-WORK=$(mktemp -d -t rlxapp-budgets)
-
 # The pids that run this exact binary (check_app_pids: a plain string compare on ps's
 # executable path).
 running_pid() {
@@ -203,14 +201,22 @@ quit_app() {
   done
 }
 
-cleanup() {
+# What the cleanup reads, set before it is trapped (set -u); the run's work dir is made only once
+# it is, so no exit leaves it behind. Each step goes through cleanup_step (the lib), so one that
+# fails, or that a refusal ends, is reported and the rest still run.
+WORK=""
+stop_apps() {
   local pid
   for pid in $(check_app_pids "$BIN"); do
     stop_check_app "$pid" "$BIN"
   done
-  rm -rf "$WORK"
+}
+cleanup() {
+  cleanup_step stop_apps
+  if [[ -n "$WORK" ]]; then cleanup_step rm -rf "$WORK"; fi
 }
 trap cleanup EXIT
+WORK=$(mktemp -d -t rlxapp-budgets)
 
 [[ -z $(running_pid) ]] || die "$CHECK_NAME is already running from $APP; quit it first"
 

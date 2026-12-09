@@ -34,27 +34,33 @@ source "$ROOT/scripts/lib/check-identity.sh"
 app=$(cd "$1" && pwd -P)
 out=$2
 require_check_app mac-window-shot "$app"
-bin="$app/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")"
+# The bundle's binary, in capitals as no function's local is: the cleanup reads it, and may run
+# inside a function (check-identity.sh).
+BIN="$app/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")"
 
 refuse_running_check mac-window-shot
 
 echo "mac-window-shot: preflight $(osascript -l JavaScript "$JXA" preflight $$)"
 
 
-work=$(mktemp -d -t rlx-shot)
-probe="$work/probe.txt"
+# What the cleanup reads, each set before it is trapped (set -u); the run's work dir is made only
+# once it is, so no exit leaves it behind. Each step goes through cleanup_step (the lib), so one
+# that fails, or that a refusal ends, is reported and the rest still run.
+work=""
 app_pid=""
 cleanup() {
   # The app only while its pid still runs it: once it has exited, the pid may be another's.
-  stop_check_app "$app_pid" "$bin"
-  rm -rf "$work"
+  cleanup_step stop_check_app "$app_pid" "$BIN"
+  if [[ -n "$work" ]]; then cleanup_step rm -rf "$work"; fi
 }
 trap cleanup EXIT
+work=$(mktemp -d -t rlx-shot)
+probe="$work/probe.txt"
 
 stand_in_rlx "$work/bin"
 open_check_app "$app" -n -F --env "RLXAPP_STARTUP_PROBE=$probe" --env "RLXAPP_TMUX_SOCKET=$work/no-server" --env SHELL= --env "PATH=$work/bin:$PATH"
 for _ in $(seq 1 80); do
-  app_pid=$(check_app_pids "$bin" | head -1)
+  app_pid=$(check_app_pids "$BIN" | head -1)
   [[ -n "$app_pid" ]] && break
   sleep 0.25
 done

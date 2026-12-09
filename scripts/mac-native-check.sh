@@ -218,26 +218,37 @@ fi
 # The fleet the app shows: a private tmux server with one stand-in agent, never rlx's (asq).
 # Without tmux, a socket no server listens on: the app then lists no agents.
 readonly SERVER="rlxapp-test-$RANDOM$RANDOM"
-work=$(mktemp -d -t rlxapp-native-check)
 TMUX_BIN=$(command -v tmux || true)
+# What the cleanup reads, each set before it is trapped (set -u); the run's work dir is made only
+# once it is, so no exit leaves it behind.
+work=""
 socket_path=""
 server_pid=""
 APP_PID=""
 T() { run_test_tool tmux "$TMUX_BIN" -u TMUX -u TMUX_PANE -- -L "$SERVER" -f /dev/null "$@"; }
-cleanup() {
+# The cleanup: each step through cleanup_step (the lib), so one that fails, or that a refusal
+# ends, is reported and the rest still run. A server that never started isn't a failure.
+stop_apps() {
   # The check app only, and each pid only while it still runs the app: once it has exited, the
   # pid may be another's.
   local pid
   for pid in $(app_pids); do
     stop_check_app "$pid" "$EXE"
   done
+}
+end_server() {
   if [[ -n "$TMUX_BIN" ]]; then T kill-server 2>/dev/null || true; fi
+}
+cleanup() {
+  cleanup_step stop_apps
+  cleanup_step end_server
   # Only ever this run's own server: its command line names its private socket.
-  end_test_server "$server_pid" "$SERVER"
-  [[ -n "$socket_path" && "$(basename "$socket_path")" == rlxapp-test-* ]] && rm -f "$socket_path"
-  rm -rf "$work"
+  cleanup_step end_test_server "$server_pid" "$SERVER"
+  if [[ -n "$socket_path" && "${socket_path##*/}" == rlxapp-test-* ]]; then cleanup_step rm -f "$socket_path"; fi
+  if [[ -n "$work" ]]; then cleanup_step rm -rf "$work"; fi
 }
 trap cleanup EXIT
+work=$(mktemp -d -t rlxapp-native-check)
 if [[ -n "$TMUX_BIN" ]]; then
   T new-session -d -s asq-demo -x 100 -y 30 -n agent-1 "bash '$DEMO' 1"
   socket_path=$(T display-message -p '#{socket_path}')
@@ -500,7 +511,8 @@ if ! skipped real-data; then
   if cmp -s "$data_before" "$data_after"; then
     pass real-data "$STOCK_ID's app data unchanged ($places entries, each file by SHA-256, size and time)"
   else
-    changed=$(diff "$data_before" "$data_after" | grep '^[<>]' | head -5 | tr '\n' ';')
+    # diff's status is 1 when they differ, as they do here: not an end of the run (pipefail).
+    changed=$(diff "$data_before" "$data_after" | grep '^[<>]' | head -5 | tr '\n' ';' || true)
     rlx_ran+=$(app_running "$STOCK_ID" rlx)
     if [[ -n "$rlx_ran" ]]; then
       info "real-data: $STOCK_ID's app data changed while rlx itself ran, so not counted: $changed"

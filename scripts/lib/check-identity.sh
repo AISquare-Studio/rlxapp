@@ -11,6 +11,13 @@
 #
 # For scripts only: it traps HUP, INT, TERM and USR1 (a script traps only EXIT), so in an
 # interactive shell Ctrl-C, or a refusal, would end that shell.
+#
+# A script's cleanup (its EXIT trap) runs where the exit came: inside the function that was
+# running then, when a set -e failure, a refusal or a signal ends the run there. Bash's scope is
+# dynamic, so the cleanup then sees that function's locals in place of the script's variables of
+# the same names. So no function here, and none a script defines, has a local named as a variable
+# a script's cleanup reads (check-identity.test.mjs checks each), and each cleanup step goes
+# through cleanup_step, so none ends the cleanup early.
 
 CHECK_CONFIG=src-tauri/tauri.check.conf.json
 CHECK_ID=studio.aisquare.rlx.check
@@ -35,13 +42,20 @@ STOCK_DATA=(
 )
 
 # app_running <bundle id> <product name>: a running app of that identity, by bundle id through
-# lsappinfo, or as any process inside a <product name>.app bundle (the build directory's,
-# /Applications', or another copy). Prints what it found, or nothing. For rlx itself
-# (mac-native-check.sh's --install); a check build, bundled or bare, is check_builds_running's.
+# lsappinfo, or as any process whose executable (ps) lies inside a <product name>.app bundle (the
+# build directory's, /Applications', or another copy). Never by its command line (pgrep -f): a
+# process whose arguments only name such a path (a shell, an agent's notes) isn't one. Prints
+# what it found ("<pid> <executable>" for a process), or nothing. For rlx itself, in
+# mac-native-check.sh: --install refuses while it runs, and the real-data check doesn't count a
+# change to rlx's app data made while it ran. A check build, bundled or bare, is
+# check_builds_running's.
 app_running() {
   local asn procs
   asn=$(lsappinfo find "bundleID=$1" 2>/dev/null || true)
-  procs=$(pgrep -fl "/$2\\.app/Contents/MacOS/" 2>/dev/null || true)
+  procs=$(ps -axo pid=,comm= 2>/dev/null | LC_ALL=C awk -v dir="$2.app/Contents/MacOS/" '{
+    pid = $1; sub(/^ *[0-9]+ /, "")
+    if (index($0, dir) == 1 || index($0, "/" dir) > 0) print pid " " $0
+  }' || true)
   echo "$asn $procs" | tr '\n' ' ' | sed -E 's/  +/ /g; s/^ //; s/ $//'
 }
 
@@ -360,10 +374,11 @@ run_test_tool() {
       AISQUARE_HOME=*) set_home=1 ;;
     esac
   done
-  # A socket's path: no . or .. among its parts, so it stays in the folder.
-  local name='^rlxapp-test-[A-Za-z0-9_-]+$' socket='^/tmp/rlxapp-tmux\.[A-Za-z0-9]+(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)+$'
-  local rlxd_home='^/tmp/rlxapp-rlxd\.[A-Za-z0-9]+$'
-  if [[ "$kind" == tmux ]] && ! [[ ("${1-}" == -L && "${2-}" =~ $name) || ("${1-}" == -S && "${2-}" =~ $socket) ]]; then
+  # A socket's path: no . or .. among its parts, so it stays in the folder. Each pattern's local
+  # ends in _re: mac-terminal-check.sh's cleanup reads $rlxd_home, and may run inside this.
+  local name_re='^rlxapp-test-[A-Za-z0-9_-]+$' socket_re='^/tmp/rlxapp-tmux\.[A-Za-z0-9]+(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)+$'
+  local home_re='^/tmp/rlxapp-rlxd\.[A-Za-z0-9]+$'
+  if [[ "$kind" == tmux ]] && ! [[ ("${1-}" == -L && "${2-}" =~ $name_re) || ("${1-}" == -S && "${2-}" =~ $socket_re) ]]; then
     refuse run_test_tool "tmux reaches only a private server: -L rlxapp-test-<name>, or -S <socket under /tmp/rlxapp-tmux.*>"
   fi
   # tmux takes the last -L or -S it is given, alone or among other flags (-vL asq, -Lasq), so none
@@ -373,7 +388,7 @@ run_test_tool() {
       if [[ "$arg" =~ ^-[A-Za-z0-9]*[LS] ]]; then refuse run_test_tool "tmux takes the last -L or -S, so '$arg' may not follow the private server's"; fi
     done
   fi
-  if [[ "$kind" == rlxd ]] && ! [[ $unset_home == 1 && $set_home == 0 && "$home" =~ $rlxd_home ]]; then
+  if [[ "$kind" == rlxd ]] && ! [[ $unset_home == 1 && $set_home == 0 && "$home" =~ $home_re ]]; then
     refuse run_test_tool "rlxd runs only on a private home: -u AISQUARE_HOME (and no AISQUARE_HOME= after it) and RLX_HOME=/tmp/rlxapp-rlxd.*"
   fi
   env ${ENV_ARGS[@]+"${ENV_ARGS[@]}"} "$bin" "$@"
@@ -387,6 +402,28 @@ end_test_server() {
   if [[ -n "$pid" ]] && ps -o command= -p "$pid" 2>/dev/null | grep -qF -- "-L $name "; then
     kill "$pid" 2>/dev/null || true
   fi
+}
+
+# cleanup_step <command…>: one step of a script's cleanup (its EXIT trap), run in a subshell of
+# its own under set -e. A step that fails, or that a refusal or a die ends, ends only itself: it
+# is reported (its status and command, on stderr), and the cleanup goes on with its next step.
+# A refusal still ends what it refused (the step's subshell), so nothing past it is signalled;
+# only the script isn't ended by it (USR1 is ignored while the step runs). The command is a
+# function of the lib's or the script's, or a tool. A HUP, INT or TERM still ends the cleanup, as
+# it ends any command.
+cleanup_step() {
+  local step_status
+  trap '' USR1
+  set +e
+  (
+    set -e
+    "$@"
+  )
+  step_status=$?
+  set -e
+  # As at the top: mac-native-check.sh goes on after its own cleanup.
+  trap 'exit 2' USR1
+  if ((step_status != 0)); then echo "${0##*/}: a cleanup step ended with status $step_status ($*); the rest of the cleanup still runs." >&2; fi
 }
 
 # pause <seconds>: a long sleep that a HUP, INT or TERM cuts short. The lib's traps act when a
