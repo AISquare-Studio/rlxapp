@@ -256,6 +256,8 @@ describe.skipIf(process.platform !== "darwin")("every check script refuses rlx's
 const definedIn = (file) => [...readFileSync(file, "utf8").matchAll(/^([a-z_]+)\(\) \{/gm)].map((m) => m[1]);
 const MEASURE_FUNCTIONS = new Set(definedIn(resolve(__dirname, "idle-measure.sh")));
 const LIB_FUNCTIONS = new Set([...definedIn(lib), ...MEASURE_FUNCTIONS]);
+// idle-measure.sh's finding for one of its own definitions: the lib defines its functions.
+const own = (finding) => MEASURE_FUNCTIONS.has(finding.replace(/^defines the lib's /, ""));
 const BUILTINS = new Set([":", "true", "false", "echo", "printf", "read", "local", "readonly", "declare", "export", "unset", "set", "shift", "return", "exit", "break", "continue", "cd", "pwd", "wait", "disown", "test", "["]);
 const TOOLS = new Set(["awk", "basename", "cat", "chmod", "cmp", "cp", "diff", "dirname", "footprint", "grep", "head", "ls", "mkdir", "mktemp", "plutil", "rm", "screencapture", "sed", "seq", "sips", "sleep", "sort", "stat", "sw_vers", "sysctl", "tail", "tr", "uname", "uniq", "wc"]);
 const LIBS = ['"$ROOT/scripts/lib/quit-app.sh"', '"$ROOT/scripts/lib/check-identity.sh"'];
@@ -392,7 +394,6 @@ describe("every check script launches, finds, drives and signals the app only th
   it("idle-measure.sh, which check-identity.sh sources: runs nothing else, and no script redefines its functions", () => {
     expect(readFileSync(lib, "utf8")).toMatch(/^source "\$\(dirname "\$\{BASH_SOURCE\[0\]\}"\)\/idle-measure\.sh"$/m);
     // Its own definitions only: none of check-identity.sh's.
-    const own = (finding) => MEASURE_FUNCTIONS.has(finding.replace(/^defines the lib's /, ""));
     expect([...MEASURE_FUNCTIONS].every((name) => name.startsWith("idle_"))).toBe(true);
     expect(outsideTheLib(read("lib/idle-measure.sh")).filter((finding) => !own(finding))).toEqual([]);
     expect(outsideTheLib("idle_cpu() { :; }\n")).toEqual(["defines the lib's idle_cpu"]);
@@ -514,7 +515,10 @@ describe("every check script launches, finds, drives and signals the app only th
     it(`${script}: finds ${what}`, () => {
       const source = read(script);
       expect(source.includes(from)).toBe(true);
-      expect(outsideTheLib(source.replace(from, to))).not.toEqual([]);
+      // The lib's own definitions aside, the original is clean: so the change is what is found.
+      const findings = (src) => outsideTheLib(src).filter((f) => script !== "lib/idle-measure.sh" || !own(f));
+      expect(findings(source)).toEqual([]);
+      expect(findings(source.replace(from, to))).not.toEqual([]);
     });
   }
 });

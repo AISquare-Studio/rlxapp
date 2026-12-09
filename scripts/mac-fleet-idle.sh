@@ -32,6 +32,10 @@
 #                    the window is first hidden (a script can't make the window key again)
 #   --report <file>  also write the report there
 #
+# The test build's driver runs for 20 min at most, so a run that could take longer (up to four
+# states of 10 s + --idle-seconds, 26 s a round of --ab or --ab-focus, and a minute for the start
+# and the moves) is refused before it starts.
+#
 # It never touches the app's real data dir, rlx's fleet server (asq), rlx or ~/.rlx. The app is
 # the check build, rlx-check (studio.aisquare.rlx.check, scripts/lib/check-identity.sh), never
 # rlx itself, and its dashboards store is the run's temp dir (RLXAPP_DASHBOARDS_DIR). It starts
@@ -48,7 +52,10 @@
 # The states come in this order: focused (as launched), with --view terminal focus-out (F12) and
 # the --ab-focus rounds, hidden (the app hidden), background (the app unhidden without being
 # activated; the driver gives the reopened view's terminal focus again), then the --ab rounds.
-# The report says what the page itself saw in each, and which part of the view held focus.
+# The report says what the page itself saw in each, and which part of the view held focus. A state
+# the window is key in must have seen that alone: focused (with agent-1's terminal holding focus
+# when its view is open), and in focus out the view's frame holding it. One that saw anything else
+# is FAILED in the report, and the run fails once the report is written.
 #
 # Measures (scripts/lib/idle-measure.sh; MB = 10^6 bytes):
 #   CPU     ps cputime over the sample, as % of one core: the app, its WebKit processes
@@ -98,6 +105,12 @@ done
 # A plain decimal: bash would read 08 or 010 as octal.
 [[ $ab =~ ^(0|[1-9][0-9]*)$ && $ab_focus =~ ^(0|[1-9][0-9]*)$ ]] || { echo "fleet-idle: --ab and --ab-focus take a number of rounds (0, 1, 2, …)" >&2; exit 2; }
 [[ $ab_focus == 0 || $view == terminal ]] || { echo "fleet-idle: --ab-focus needs --view terminal" >&2; exit 2; }
+[[ $idle =~ ^[1-9][0-9]*$ ]] || { echo "fleet-idle: --idle-seconds takes a whole number of seconds (1, 2, …)" >&2; exit 2; }
+# The test build's driver stops after 20 min (RUN_LIMIT in src-tauri/src/terminal/drive.rs), and
+# the run would then end with no log. Up to four states, each 10 s to settle and its sample, 26 s
+# a paired round (3 s to settle and 10 s, each way), and a minute for the start and the moves.
+run_seconds=$((60 + 4 * (10 + idle) + 26 * (ab + ab_focus)))
+((run_seconds <= 20 * 60)) || { echo "fleet-idle: this run could take up to $(((run_seconds + 59) / 60)) min, past the 20 min the test build's driver runs for: give fewer --idle-seconds, --ab or --ab-focus rounds" >&2; exit 2; }
 
 say() { printf 'fleet-idle: %s\n' "$*"; }
 die() { printf 'fleet-idle: %s\n' "$*" >&2; exit 1; }
@@ -195,16 +208,19 @@ if [[ $view == terminal ]]; then
   say "$IDLE_LINE"
   states+=(focus-out)
   # --ab-focus: the terminal focused, then focus out, 10 s each, N times, the window key all through.
-  focus_from=$(idle_now_ms)
-  for ((round = 1; round <= ab_focus; round++)); do
-    focus_view terminal "r$round"
-    focused=$(idle_ab_half)
-    focus_view frame "r$round"
-    out=$(idle_ab_half)
-    printf '%s\t%s\t%s\n' "$round" "$focused" "$out" >>"$focus_rounds"
-  done
-  focus_to=$(idle_now_ms)
-  ((ab_focus)) && say "A/B: $ab_focus rounds of the terminal focused and focus out"
+  # Their span is timed only when there are some: the report then says what the page saw through it.
+  if ((ab_focus)); then
+    focus_from=$(idle_now_ms)
+    for ((round = 1; round <= ab_focus; round++)); do
+      focus_view terminal "r$round"
+      focused=$(idle_ab_half)
+      focus_view frame "r$round"
+      out=$(idle_ab_half)
+      printf '%s\t%s\t%s\n' "$round" "$focused" "$out" >>"$focus_rounds"
+    done
+    focus_to=$(idle_now_ms)
+    say "A/B: $ab_focus rounds of the terminal focused and focus out"
+  fi
   # The terminal holds focus again, so the view the deck reopens gets it back.
   focus_view terminal back
 fi
@@ -240,12 +256,42 @@ if ((ab)); then
 fi
 
 : >"$notes.report"
-for _ in $(seq 1 120); do grep -qx done "$notes" && break; sleep 0.25; done
+for _ in $(seq 1 120); do
+  grep -qx done "$notes" && break
+  grep -q "^error " "$notes" && die "driver: $(grep '^error ' "$notes" | head -1)"
+  sleep 0.25
+done
 log=$(sed -n 's/^result log //p' "$notes")
 counts=$(sed -n 's/^result counts //p' "$notes")
 [[ -n "$log" && -n "$counts" ]] || die "the driver sent no log"
 rlx_calls=$(sort "$work/bin/rlx-calls" 2>/dev/null | uniq -c | sed -E 's/^ +//' | tr '\n' ';' || true)
 say "rlx calls, each answered by the stand-in (never the real rlx): ${rlx_calls:-none}"
+
+# page_saw <log> <samples> <view>: each state, what the page saw through it (shown or hidden,
+# focused or not, and which part of the view held focus), from the driver's log: its last mark
+# before the sample and each inside it. Then what a state the window is key in must have seen,
+# and nothing else, for its numbers to count: focused, with agent-1's terminal holding focus when
+# its view is open; in focus out, the view's frame holding it.
+page_saw() {
+  node -e '
+    const fs = require("fs");
+    const log = JSON.parse(process.argv[1]);
+    const want = { focused: process.argv[3] === "terminal" ? "focused (terminal)" : "focused", "focus-out": "focused (frame)" };
+    for (const [state, t0, t1] of fs.readFileSync(process.argv[2], "utf8").trim().split("\n").map((l) => l.split("\t"))) {
+      const inside = log.filter((e) => e.at >= Number(t0) && e.at <= Number(t1));
+      const earlier = log.filter((e) => e.at < Number(t0));
+      const before = earlier[earlier.length - 1];
+      const seen = [...new Set([before?.presence, ...inside.map((e) => e.presence)].filter(Boolean))].join(", ");
+      console.log(`${state}\t${seen}\t${want[state] ?? ""}`);
+    }
+  ' "$1" "$2" "$3"
+}
+saw="$work/saw.tsv"
+page_saw "$log" "$work/samples.txt" "$view" >"$saw"
+# Started from a terminal, the app may not come to the front, or something may take focus during a
+# sample: that state's numbers are then not a key window's. The report names it FAILED, and the
+# run fails once the report is written.
+failed=$(awk -F '\t' '$3 != "" && $2 != $3 { printf "%s%s (the page saw %s, not %s alone)", (n++ ? "; " : ""), $1, ($2 == "" ? "nothing" : $2), $3 }' "$saw")
 
 report() {
   if [[ $view == terminal ]]; then
@@ -265,6 +311,8 @@ report() {
     // For each state, its GPU process seconds above the one level of the run (argv[5], MB).
     const above = new Map(fs.readFileSync(process.argv[4], "utf8").split("\n").filter(Boolean).map((l) => l.split("\t")));
     const names = { focused: "focused", "focus-out": "focus out (F12)", hidden: "hidden", background: "background" };
+    // Each state: what the page saw through it, and what it had to see alone (page_saw).
+    const saw = new Map(fs.readFileSync(process.argv[8], "utf8").split("\n").filter(Boolean).map((l) => { const [state, seen, want] = l.split("\t"); return [state, { seen, want }]; }));
     // A count over [t0, t1), per second.
     const rate = (pairs, t0, t1) => {
       const from = Math.floor(t0 / 1000), to = Math.floor(t1 / 1000);
@@ -287,7 +335,9 @@ report() {
       const ipc = inside.filter((e) => e.what.startsWith("ipc ")).length;
       const withWs = (Number(total) + Number(ws)).toFixed(2);
       const traced = above.has(state) ? `${trace}, ${above.get(state)} above ${process.argv[5]} MB` : trace;
-      console.log(`| ${names[state] ?? state} | ${seenIn(t0, t1)} | ${app} | ${content} | ${gpu} | ${other} | ${cli} | ${srv} | ${total} | ${ws} | ${withWs} | ${mem} | ${traced} | ${rate(counts.frames, t0, t1)} | ${rate(counts.draws, t0, t1)} | ${rate(counts.mutations, t0, t1)} | ${reads.length} (${timed.length}) | ${ipc} | ${clients} |`);
+      const { seen = "", want = "" } = saw.get(state) ?? {};
+      const named = want && seen !== want ? `${names[state] ?? state} (FAILED: not "${want}" all through)` : names[state] ?? state;
+      console.log(`| ${named} | ${seen} | ${app} | ${content} | ${gpu} | ${other} | ${cli} | ${srv} | ${total} | ${ws} | ${withWs} | ${mem} | ${traced} | ${rate(counts.frames, t0, t1)} | ${rate(counts.draws, t0, t1)} | ${rate(counts.mutations, t0, t1)} | ${reads.length} (${timed.length}) | ${ipc} | ${clients} |`);
     }
     // The --ab-focus rounds: what the page saw, and its rendering work, through them.
     const [from, to] = [Number(process.argv[6]), Number(process.argv[7])];
@@ -304,7 +354,7 @@ report() {
     console.log("Fleet calls and the changes of state and focus the page saw, from the start of the first sample:");
     console.log("");
     for (const line of calls) console.log(`- ${line}`);
-  ' "$log" "$counts" "$work/samples.txt" "$work/gpu-above.tsv" "${IDLE_GPU_LEVEL-}" "${focus_from-0}" "${focus_to-0}"
+  ' "$log" "$counts" "$work/samples.txt" "$work/gpu-above.tsv" "${IDLE_GPU_LEVEL-}" "${focus_from-0}" "${focus_to-0}" "$saw"
   if ((ab_focus)); then
     idle_ab_report "$focus_rounds" "Terminal focused" "focus out" "what a focused terminal costs over the same view without focus, the window key all through"
   fi
@@ -325,4 +375,7 @@ if [[ -n "$report_file" ]]; then
     cp "$work/gpu.tsv" "$report_file.gpu.tsv"
     say "GPU process series: $report_file.gpu.tsv"
   fi
+fi
+if [[ -n $failed ]]; then
+  die "a state failed: $failed. Its numbers aren't a key window's with focus where the state puts it. Run it again with the app's window in front and nothing taking focus."
 fi
