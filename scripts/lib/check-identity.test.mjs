@@ -277,7 +277,8 @@ function envWords(a, from, end = a.length) {
 
 const FORMS = {
   kill: (a) => a.length === 2 && a[0] === "-0",
-  pgrep: (a) => a.join(" ") === '-P "$app_pid" -x tmux',
+  // The app's own tmux clients, or the screen's compositor (its CPU, read-only, by ps).
+  pgrep: (a) => a.join(" ") === '-P "$app_pid" -x tmux' || a.join(" ") === "-x WindowServer",
   ps: (a) => a.length >= 2 && a.length % 2 === 0 && a.every((w, k) => k % 2 === 1 || w === "-o" || w === "-p") && a.includes("-p"),
   launchctl: (a) => a.join(" ") === 'print "pid/$app_pid"',
   osascript: (a) => a.slice(0, 3).join(" ") === '-l JavaScript "$JXA"',
@@ -326,7 +327,7 @@ const FORMS = {
 const THROUGH_THE_LIB = "launch, find, drive or signal the app through the lib (open_check_app, start_check_app, check_app_pids, is_check_app, stop_check_app, end_check_app, check_app_do, system_events, run_test_tool, end_test_server)";
 const HINTS = {
   kill: "kill takes only -0 here: end the app with stop_check_app or end_check_app, a test server with end_test_server",
-  pgrep: 'pgrep takes only -P "$app_pid" -x tmux: find the app with check_app_pids',
+  pgrep: 'pgrep takes only -P "$app_pid" -x tmux or -x WindowServer: find the app with check_app_pids',
   ps: "ps takes only -o/-p pairs, with -p",
   launchctl: 'launchctl takes only print "pid/$app_pid"',
   osascript: 'osascript takes only -l JavaScript "$JXA": tell System Events through system_events, hide or show the app with check_app_do',
@@ -452,6 +453,9 @@ describe("every check script launches, finds, drives and signals the app only th
     ["a heredoc", "mac-native-check.sh", ...add(FRONT, "  cat <<EOF\nEOF")],
     ["ps -p with -ax", "mac-native-check.sh", ...add(FRONT, "  ps -p 1 -axo pid=,comm=")],
     ["launchctl print gui/", "mac-native-check.sh", ...add(FRONT, '  launchctl print "gui/$UID"')],
+    // WindowServer's CPU is read by its exact name, and nothing else is found that way.
+    ["a lookup of the app by name", "mac-dashboard-idle.sh", "window_server() { pgrep -x WindowServer || true; }", "window_server() { pgrep -x rlxapp || true; }"],
+    ["a WindowServer lookup widened to a command line", "mac-dashboard-idle.sh", "window_server() { pgrep -x WindowServer || true; }", "window_server() { pgrep -fx WindowServer || true; }"],
     ["kill the server's pid itself", "mac-dashboard-idle.sh", '  end_test_server "$server_pid" "$SERVER"\n', '  kill "$server_pid" 2>/dev/null || true\n'],
     ["trap '' SIGUSR1", "mac-native-check.sh", "\nfailures=0\n", "\ntrap '' SIGUSR1\nfailures=0\n"],
     ["trap : usr1", "mac-native-check.sh", "\nfailures=0\n", "\ntrap : usr1\nfailures=0\n"],
