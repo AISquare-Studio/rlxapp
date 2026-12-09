@@ -475,6 +475,7 @@ describe("every check script launches, finds, drives and signals the app only th
     // The measures find the check app's own processes only, from its pid, read-only.
     ["the app's clients found by name", "lib/idle-measure.sh", 'idle_clients() { pgrep -P "$app_pid" -x tmux || true; }', "idle_clients() { pgrep -x tmux || true; }"],
     ["WebKit's processes of every app", "lib/idle-measure.sh", 'launchctl print "pid/$app_pid" | awk', 'launchctl print "gui/$UID" | awk'],
+    ["a ps over every process", "lib/idle-measure.sh", 't=$(ps -o cputime= -p "$p" 2>/dev/null', 't=$(ps -axo cputime= 2>/dev/null'],
     ["a kill of the GPU process", "lib/idle-measure.sh", '  wait "$IDLE_GPU_TRACE" || true\n', '  wait "$IDLE_GPU_TRACE" || true\n  kill "${3-}" || true\n'],
     ["a hide of the app past check_app_do", "lib/idle-measure.sh", "idle_ab_half() {\n", "idle_ab_half() {\n  osascript -e 'tell application \"rlx\" to activate'\n"],
     ["kill the server's pid itself", "mac-dashboard-idle.sh", '  end_test_server "$server_pid" "$SERVER"\n', '  kill "$server_pid" 2>/dev/null || true\n'],
