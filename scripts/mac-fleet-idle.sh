@@ -47,7 +47,8 @@
 # driver (scripts/lib/fleet-idle-drive.js) makes storage writes no-ops, so the run changes no
 # settings on this device, opens and focuses only the check's own stand-in agent-1, and logs the
 # fleet calls the UI made and the page's rendering work in each state. It refuses to run while an
-# rlx-check is running (rlx itself may run: the check build is a separate app).
+# rlx-check is running, bundled or bare, from any tree (rlx itself may run: the check build is a
+# separate app).
 #
 # The states come in this order: focused (as launched), with --view terminal focus-out (F12) and
 # the --ab-focus rounds, hidden (the app hidden), background (the app unhidden without being
@@ -117,10 +118,7 @@ die() { printf 'fleet-idle: %s\n' "$*" >&2; exit 1; }
 
 [[ "$(uname -s)" == Darwin ]] || { echo "fleet-idle: macOS only" >&2; exit 2; }
 TMUX_BIN=$(command -v tmux) || { echo "fleet-idle: tmux not found" >&2; exit 2; }
-if [[ -n "$(app_running "$CHECK_ID" "$CHECK_NAME")" ]]; then
-  echo "fleet-idle: an $CHECK_NAME is running; quit it first (this never touches a running app)" >&2
-  exit 2
-fi
+refuse_running_check fleet-idle
 
 if ((build)); then
   npm run tauri build -- --no-bundle --features terminal-drive --config "$CHECK_CONFIG"

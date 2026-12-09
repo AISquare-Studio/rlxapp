@@ -30,7 +30,8 @@
 # to the stand-in, never to the real rlx and the owner's rlx home. It runs under the startup
 # probe (it opens past setup) and the driver (scripts/lib/terminal-drive.js) turns storage
 # writes into no-ops, so the run changes no settings on this device. It refuses to run while an
-# rlx-check is running (rlx itself may run: the check build is a separate app).
+# rlx-check is running, bundled or bare, from any tree (rlx itself may run: the check build is a
+# separate app).
 #
 # Measures (MB = 10^6 bytes):
 #   CPU     each process's CPU time (ps cputime) over the idle window, as % of one core:
@@ -96,10 +97,7 @@ die() { printf 'terminal-check: %s\n' "$*" >&2; exit 1; }
 
 [[ "$(uname -s)" == Darwin ]] || { echo "terminal-check: macOS only" >&2; exit 2; }
 TMUX_BIN=$(command -v tmux) || { echo "terminal-check: tmux not found" >&2; exit 2; }
-if [[ -n "$(app_running "$CHECK_ID" "$CHECK_NAME")" ]]; then
-  echo "terminal-check: an $CHECK_NAME is running; quit it first (this never touches a running app)" >&2
-  exit 2
-fi
+refuse_running_check terminal-check
 
 if ((build)); then
   npm run tauri build -- --no-bundle --features terminal-drive --config "$CHECK_CONFIG"
@@ -109,9 +107,8 @@ require_check_app terminal-check "$app"
 [[ -z "$rlxd_bin" || -x "$rlxd_bin" ]] || die "no rlxd at $rlxd_bin"
 
 readonly SERVER="rlxapp-test-$RANDOM$RANDOM"
-work=$(mktemp -d -t rlxapp-terminal-check)
-notes="$work/notes.txt"
-: >"$notes"
+# The run's work dir, made once the cleanup is trapped (below), so no exit leaves it behind.
+work=""
 socket_path=""
 app_pid=""
 
@@ -148,9 +145,12 @@ cleanup() {
   # Only ever this run's own server: its command line names its private socket.
   end_test_server "$server_pid" "$SERVER"
   [[ -n "$socket_path" && "$(basename "$socket_path")" == rlxapp-test-* ]] && rm -f "$socket_path"
-  rm -rf "$work"
+  if [[ -n "$work" ]]; then rm -rf "$work"; fi
 }
 trap cleanup EXIT
+work=$(mktemp -d -t rlxapp-terminal-check)
+notes="$work/notes.txt"
+: >"$notes"
 
 T new-session -d -s asq-demo -x 100 -y 30 -n agent-1 "bash '$DEMO' 1"
 for i in 2 3 4 5 6 7 8 9 10; do
