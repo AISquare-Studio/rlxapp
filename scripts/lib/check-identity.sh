@@ -20,6 +20,8 @@ STOCK_ID=studio.aisquare.rlx
 # identifier, its . and - as _>_si.sock). Whichever check build runs listens on it, and a launch
 # that reaches it hands its arguments over and exits at once.
 CHECK_SOCKET=/tmp/studio_aisquare_rlx_check_si.sock
+# The largest file the running-check scan reads (512 MB), far past any build of the app.
+CHECK_SCAN_MAX=536870912
 
 # The owner's app data: every place macOS, WebKit and Tauri keep rlx's (STOCK_ID's).
 STOCK_DATA=(
@@ -93,28 +95,34 @@ check_build() {
 #     identifier is CHECK_ID, wherever it lies. rlx's own app never passes (its bundle is
 #     STOCK_ID's, and nothing rlx is built from names CHECK_ID), and the owner's
 #     /Applications/rlx.app isn't even read; nor is what macOS seals (/System, /usr but
-#     /usr/local, /bin, /sbin), where no build can be.
+#     /usr/local, /bin, /sbin), where no build can be, nor a file over CHECK_SCAN_MAX (grep
+#     could take minutes over a large one with no line breaks).
 #   - the lock: whatever listens on CHECK_SOCKET, however it was started (lsof, by the socket's
 #     path; nothing connects to it, which would wake the app).
 #   - LaunchServices: an app registered as CHECK_ID (lsappinfo), or any process inside a
 #     CHECK_NAME.app bundle (pgrep).
 # It only reads: it never connects to, signals or stops what it finds.
 check_builds_running() {
-  local pids="" procs exe pid asn passed=$'\n'
+  local pids="" procs exe pid asn size passed=$'\n'
   for asn in $(lsappinfo find "bundleID=$CHECK_ID" 2>/dev/null | LC_ALL=C grep -oE 'ASN:0x[0-9A-Fa-f]+-0x[0-9A-Fa-f]+-' || true); do
     pids+=" $(lsappinfo info -only pid "$asn" 2>/dev/null | LC_ALL=C sed -nE 's/^(.*[^A-Za-z_])?pid = ([0-9]+).*$/\2/p' || true)"
   done
   pids+=" $(pgrep -f "/$CHECK_NAME\\.app/Contents/MacOS/" 2>/dev/null || true)"
   pids+=" $(lsof -nP -t -- "$CHECK_SOCKET" 2>/dev/null || true)"
   # Each process's executable, by the path it was started by, outside the sealed system and the
-  # owner's rlx.app; each path vetted once.
+  # owner's rlx.app; each path vetted once. A build started by a relative path (say --app
+  # src-tauri/target/release/rlxapp) is found only through the lock, which is what collides.
   procs=$(ps -axo pid=,comm= | LC_ALL=C awk '{
     pid = $1; sub(/^ *[0-9]+ /, "")
     if ($0 !~ /^\// || $0 ~ /^\/(System|bin|sbin)\// || ($0 ~ /^\/usr\// && $0 !~ /^\/usr\/local\//) || index($0, "/Applications/rlx.app/") == 1) next
     print pid " " $0
   }')
   while IFS= read -r exe; do
-    if [[ -n "$exe" ]] && check_build "$exe"; then passed+="$exe"$'\n'; fi
+    [[ -n "$exe" ]] || continue
+    # Its size as the file it leads to (-L: not a link's own); one stat can't read gives none.
+    size=$(stat -L -f %z -- "$exe" 2>/dev/null || true)
+    if [[ "$size" =~ ^[0-9]+$ ]] && ((size > CHECK_SCAN_MAX)); then continue; fi
+    if check_build "$exe"; then passed+="$exe"$'\n'; fi
   done < <(printf '%s\n' "$procs" | LC_ALL=C sed 's/^[0-9]* //' | LC_ALL=C sort -u)
   while IFS=' ' read -r pid exe; do
     case "$passed" in *$'\n'"$exe"$'\n'*) pids+=" $pid" ;; esac
