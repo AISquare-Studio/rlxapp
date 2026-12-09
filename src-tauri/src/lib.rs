@@ -10,6 +10,7 @@ pub mod mcp;
 mod probe;
 pub mod rlx;
 pub mod session;
+mod signals;
 pub mod terminal;
 
 use std::ffi::OsString;
@@ -23,11 +24,11 @@ use tauri::{AppHandle, Manager, Runtime, WindowEvent};
 /// the crate and repository keep the name `rlxapp`.
 pub const PRODUCT_NAME: &str = "rlx";
 
-/// The bundle identifier in tauri.conf.json. Fixed before the first release: it keys app data and
-/// Keychain items. A build made with another config (a check build's overlay, `--config`) has its
-/// own: the running build's is its compiled [`context`]'s ([`dashboards::identifier`]). Tests only,
-/// so no code can take it for the running build's.
-#[cfg(test)]
+/// rlx's own bundle identifier, tauri.conf.json's (a test holds them equal). Fixed before the first
+/// release: it keys app data and Keychain items. Not the running build's: a build made with another
+/// config (a check build's overlay, `--config`) has its own, its compiled [`context`]'s
+/// ([`dashboards::identifier`]). Code reads it only to tell rlx itself from such a build
+/// (`terminal::reach`).
 pub const BUNDLE_ID: &str = "studio.aisquare.rlx";
 
 /// The app's compiled Tauri context: its config as the build merged it (tauri.conf.json, the
@@ -191,6 +192,7 @@ pub fn run() {
             // The store first: the window's first dashboards_read must find it.
             dashboards::install(app)?;
             chrome::build_main(app)?;
+            quit_on_end_signals(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -239,10 +241,26 @@ pub fn run() {
     app.run(|app, event| on_run_event(app, &event));
 }
 
+/// From here on, a plain SIGTERM or Ctrl-C (SIGINT) quits rlx as its Quit does, so
+/// `RunEvent::Exit` runs ([`signals`]); on Windows, Ctrl-C and closing a console. If they can't
+/// be caught, they end the process at once, as before.
+fn quit_on_end_signals<R: Runtime>(app: &AppHandle<R>) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        match signals::Ends::catch() {
+            Ok(ends) => ends.quit_on_first(|| app.exit(0)).await,
+            Err(error) => {
+                eprintln!("rlx: SIGTERM and SIGINT will end rlx without its Quit: {error}")
+            }
+        }
+    });
+}
+
 /// The app's life events, past setup.
 fn on_run_event<R: Runtime>(app: &AppHandle<R>, event: &tauri::RunEvent) {
     // Quitting, however it's asked for (on macOS, Cmd-Q, the Dock's Quit and a logout all end
-    // here): a dashboards file removed while the window was hidden is put back first.
+    // here, and so do a plain SIGTERM and Ctrl-C: quit_on_end_signals): a dashboards file removed
+    // while the window was hidden is put back first.
     if let tauri::RunEvent::Exit = event {
         dashboards::put_back_on_exit(app);
     }

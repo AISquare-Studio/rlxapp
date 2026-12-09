@@ -44,11 +44,6 @@ pub const SOCKET_VAR: &str = "RLXAPP_TMUX_SOCKET";
 /// environment (the Terminals check's rlxd part). rlx itself ignores it.
 pub const FLEET_VAR: &str = "RLXAPP_TMUX_FLEET";
 
-/// rlx's own bundle identifier, tauri.conf.json's (a test holds them equal). A build under any
-/// other, such as a check build made with `--config`, is a test build: it reaches a fleet only
-/// where it is told ([`reach`]).
-pub(crate) const RLX_ID: &str = "studio.aisquare.rlx";
-
 /// What a test build shows when no private server is named. It then starts no tmux client and
 /// no rlx, so a hand-launched test build never reaches the owner's fleet server (asq), the rlx on
 /// the login shell's PATH or its rlx home.
@@ -93,8 +88,9 @@ pub(crate) enum Reach {
 }
 
 /// [`Reach`] for a build whose identifier is `identifier`, given [`SOCKET_VAR`] and [`FLEET_VAR`].
-/// rlx itself ([`RLX_ID`]) reaches its fleet, or the private server named. Any other build reaches
-/// only a private server named, so with none named it reaches nothing.
+/// rlx itself ([`crate::BUNDLE_ID`]) reaches its fleet, or the private server named. Any other
+/// build, such as a check build made with `--config`, is a test build: it reaches only a private
+/// server named, so with none named it reaches nothing.
 pub(crate) fn reach(identifier: &str, socket: Option<OsString>, fleet: Option<OsString>) -> Reach {
     let private = match private_server(socket) {
         Ok(private) => private,
@@ -106,7 +102,7 @@ pub(crate) fn reach(identifier: &str, socket: Option<OsString>, fleet: Option<Os
         }
     };
     let told_fleet = fleet.as_deref() == Some(std::ffi::OsStr::new("1"));
-    match (identifier == RLX_ID, private) {
+    match (identifier == crate::BUNDLE_ID, private) {
         (true, None) => Reach::Fleet,
         (true, Some(socket)) => Reach::Private(socket),
         (false, None) => Reach::Nothing {
@@ -588,27 +584,26 @@ mod tests {
             quiet: false,
         };
         // rlx itself, as before: its fleet, or the private server named. FLEET_VAR is ignored.
-        assert_eq!(RLX_ID, crate::BUNDLE_ID);
         assert_eq!(
             crate::dashboards::identifier(),
-            RLX_ID,
+            crate::BUNDLE_ID,
             "cargo test builds rlx itself"
         );
-        assert_eq!(reach(RLX_ID, None, None), Reach::Fleet);
-        assert_eq!(reach(RLX_ID, None, var("1")), Reach::Fleet);
+        assert_eq!(reach(crate::BUNDLE_ID, None, None), Reach::Fleet);
+        assert_eq!(reach(crate::BUNDLE_ID, None, var("1")), Reach::Fleet);
         assert_eq!(
-            reach(RLX_ID, var("rlxapp-test-1a"), None),
+            reach(crate::BUNDLE_ID, var("rlxapp-test-1a"), None),
             Reach::Private(private())
         );
         assert_eq!(
-            reach(RLX_ID, var("rlxapp-test-1a"), var("1")),
+            reach(crate::BUNDLE_ID, var("rlxapp-test-1a"), var("1")),
             Reach::Private(private())
         );
-        assert_eq!(reach(RLX_ID, var("x;y"), None), not_a_socket());
+        assert_eq!(reach(crate::BUNDLE_ID, var("x;y"), None), not_a_socket());
         // Any other identifier (the check build's, any other): nothing, unless a private server
         // is named; a fleet only when FLEET_VAR says so, on that server.
         for id in [
-            format!("{RLX_ID}.check"),
+            format!("{}.check", crate::BUNDLE_ID),
             "com.example.rlx".into(),
             String::new(),
         ] {

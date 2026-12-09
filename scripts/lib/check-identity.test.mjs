@@ -6,7 +6,7 @@
 // and fake open, lsappinfo, pgrep, osascript, tmux and npm on PATH. Nothing real is launched,
 // built or read. macOS only, as the scripts are.
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -412,6 +412,10 @@ describe("every check script launches, finds, drives and signals the app only th
     ["a lookup by ps", "mac-native-check.sh", 'app_pids() { check_app_pids "$EXE"; }', "app_pids() { ps -axo pid=,comm= | awk '/rlxapp/ { print $1 }'; }"],
     ["is_app on the cleanup's line", "mac-native-check.sh", '    stop_check_app "$pid" "$EXE"\n', '    stop_check_app "$pid" "$EXE"; is_app "$pid" "$STOCK_BUNDLE""/Contents/MacOS/rlxapp" && kill "$pid"\n'],
     ["kill instead of end_check_app", "mac-native-check.sh", 'end_check_app "$pid" "$EXE" || true', 'kill -TERM "$pid" || true'],
+    // The sigterm check's own launch and SIGTERM: through the lib too.
+    ["kill instead of end_check_app in the sigterm check", "mac-native-check.sh", 'end_check_app "$sig_pid" "$EXE" 100 || ended=$?', 'kill -TERM "$sig_pid" || ended=$?'],
+    ["start_check_app with rlx's binary for env to run", "mac-native-check.sh", ' RLXAPP_STARTUP_PROBE="$sig_probe"\n', ` RLXAPP_STARTUP_PROBE="$sig_probe" ${OWNERS}\n`],
+    ["the sigterm check's app run directly", "mac-native-check.sh", '  sig_pid=$CHECK_APP_PID\n', '  HOME="$sig_home" "$EXE" &\n  sig_pid=$!\n'],
     ["the abort on a refusal undone", "mac-native-check.sh", "\nfailures=0\n", "\ntrap '' USR1\nfailures=0\n"],
     ["run rlx's installed app", "mac-terminal-check.sh", "app_pid=$CHECK_APP_PID\n", `exec ${OWNERS} &\napp_pid=$!\n`],
     ["end_app_pid", "mac-terminal-check.sh", 'end_check_app "$app_pid" "$app" || ended=$?', 'end_app_pid "$app_pid" "$app" || ended=$?'],
@@ -1011,6 +1015,36 @@ kill -TERM "$PPID"
     expect(readFileSync(join(marks, "open"), "utf8")).toMatch(/^-n -F --env RLXAPP_STARTUP_PROBE=\S+ --env RLXAPP_TMUX_SOCKET=\S+ --env SHELL= --env PATH=\S+ /);
     expect(readdirSync(marks).sort()).toEqual(["env", "open"]);
     expect(existsSync(run)).toBe(false);
+  });
+
+  // In a tree of its own (a copy of the script and its lib), where an earlier build left rlx.app
+  // and a DMG made after it: the DMG counts, and the report says when it, that rlx.app and the
+  // check build were made, so one older than the check build shows.
+  it("reports a DMG made after this tree's rlx.app with when it, that rlx.app and the check build were made", () => {
+    const tree = join(work, "tree");
+    cpSync(join(scripts, "measure-budgets.sh"), join(tree, "scripts", "measure-budgets.sh"));
+    cpSync(join(scripts, "lib"), join(tree, "scripts", "lib"), { recursive: true });
+    const bundles = join(tree, "src-tauri", "target", "release", "bundle");
+    mkdirSync(join(bundles, "macos"), { recursive: true });
+    mkdirSync(join(bundles, "dmg"));
+    const at = (path, ...date) => utimesSync(path, new Date(...date), new Date(...date));
+    at(fakeBundle(join(bundles, "macos"), "rlx", STOCK_ID, STOCK_ID).exe, 2026, 0, 2, 3, 4, 5);
+    const dmg = join(bundles, "dmg", "rlx_0.1.0_aarch64.dmg");
+    writeFileSync(dmg, "a dmg");
+    at(dmg, 2026, 0, 2, 3, 10, 0);
+    const check = fakeBundle(work, "rlx-check", CHECK_ID, CHECK_ID);
+    at(check.exe, 2026, 0, 3, 4, 5, 6);
+    const result = spawnSync("bash", [join(tree, "scripts", "measure-budgets.sh"), "--app", check.app, "--runs", "1", "--idle-runs", "1"], {
+      encoding: "utf8",
+      timeout: 60_000,
+      env: { ...process.env, PATH: `${join(work, "bin")}:${process.env.PATH}`, TMPDIR: join(work, "tmp") },
+    });
+    expect(result.stderr).not.toContain(REFUSED);
+    expect({ status: result.status, signal: result.signal }).toEqual({ status: 143, signal: null });
+    expect(result.stdout).toContain(
+      "  rlx_0.1.0_aarch64.dmg  0.00 MB (5 bytes)\n    made 2026-01-02 03:10:00; this tree's rlx.app 2026-01-02 03:04:05; the check build measured 2026-01-03 04:05:06\n",
+    );
+    expect(readdirSync(marks).sort()).toEqual(["env", "open"]);
   });
 });
 

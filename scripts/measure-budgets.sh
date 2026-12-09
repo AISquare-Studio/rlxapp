@@ -40,8 +40,10 @@
 #     - a compressed estimate: the size of `ditto -c -k --keepParent rlx-check.app`
 #       (a zip). The DMG's zlib compression lands close to it.
 #   When a rlx_*.dmg newer than this tree's rlx.app is present (the macOS CI job builds
-#   both, from the same code, before this runs), its byte size is reported too. The budget
-#   is then checked against the DMG; otherwise it is checked against the zip estimate.
+#   both, from the same code, before this runs), its byte size is reported too, with when
+#   it, that rlx.app and the measured check build were made: a DMG from an earlier build
+#   reads older than the check build. The budget is then checked against the DMG; otherwise
+#   it is checked against the zip estimate.
 #
 # Cold start: launch to first window paint
 #   Every run starts with the app not running. The app is launched the way Finder
@@ -240,6 +242,8 @@ wait_for_paint() {
 }
 
 mb() { awk -v b="$1" 'BEGIN { printf "%.2f", b / 1e6 }'; }
+# made <file>: its modification time, local.
+made() { stat -f %Sm -t '%Y-%m-%d %H:%M:%S' "$1"; }
 
 # The summed CPU time of the given pids, in seconds (ps cputime is [[h:]m:]s.cc).
 cpu_of() {
@@ -296,6 +300,9 @@ echo "  zip estimate        $(mb "$zip_bytes") MB ($zip_bytes bytes)"
 if [[ -n $DMG ]]; then
   dmg_bytes=$(stat -f %z "$DMG")
   echo "  $(basename "$DMG")  $(mb "$dmg_bytes") MB ($dmg_bytes bytes)"
+  # When it was made, next to the measured build: a DMG left from an earlier build of rlx.app
+  # (made after it, so it counts) reads older than the check build.
+  echo "    made $(made "$DMG"); this tree's rlx.app $(made "$STOCK_BIN"); the check build measured $(made "$BIN")"
   installer_label="dmg"
   installer_mb=$(mb "$dmg_bytes")
 else

@@ -139,17 +139,35 @@ describe("the oldest WebKit the app allows", () => {
   const minimum = (JSON.parse(tauriMacosConf).bundle?.macOS?.minimumSystemVersion ?? JSON.parse(tauriConf).bundle?.macOS?.minimumSystemVersion) as
     | string
     | undefined;
-  const allowsBefore13 = !minimum || Number(minimum.split(".")[0]) < 13;
+  /** Whether a floor (minimumSystemVersion; none is Tauri's, 10.13) lets a macOS before major.minor run the app. A missing minor is 0: "12" is 12.0. */
+  const allowsBefore = (floor: string | undefined, major: number, minor: number) => {
+    const [floorMajor = 0, floorMinor = 0] = (floor ?? "10.13").split(".").map(Number);
+    return floorMajor < major || (floorMajor === major && floorMinor < minor);
+  };
+  const allowsBefore13 = allowsBefore(minimum, 13, 0);
   // `.at(`, an array's or a string's: ES2022, Safari 15.4.
   const ES2022_AT = /\.\s*at\s*\(/;
-  const [major = 10, minor = 13] = (minimum ?? "10.13").split(".").map(Number);
-  const allowsBefore12_3 = major < 12 || (major === 12 && minor < 3);
-  // A regex lookbehind: Safari 16.4. (Its floor reads a missing minor as 0: "13" is 13.0.)
+  const allowsBefore12_3 = allowsBefore(minimum, 12, 3);
+  // A regex lookbehind: Safari 16.4.
   const LOOKBEHIND = /\(\?<[=!]/;
-  const [floorMajor = 0, floorMinor = 0] = (minimum ?? "0").split(".").map(Number);
-  const allowsBefore13_3 = !minimum || floorMajor < 13 || (floorMajor === 13 && floorMinor < 3);
+  const allowsBefore13_3 = allowsBefore(minimum, 13, 3);
   // The calm lint runs under Node (`npm run lint`) and in vitest, never in the webview.
   const NOT_IN_THE_APP = ["/src/theme/calmLint.ts"];
+
+  it("reads a floor's missing minor as 0, and no floor as Tauri's 10.13", () => {
+    // "12" is 12.0, before 12.3: the .at( rule still applies.
+    expect(allowsBefore("12", 12, 3)).toBe(true);
+    expect(allowsBefore("12.2", 12, 3)).toBe(true);
+    expect(allowsBefore("12.3", 12, 3)).toBe(false);
+    expect(allowsBefore("13", 12, 3)).toBe(false);
+    expect(allowsBefore("13", 13, 0)).toBe(false);
+    expect(allowsBefore("13", 13, 3)).toBe(true);
+    expect(allowsBefore("13.3", 13, 3)).toBe(false);
+    expect(allowsBefore("11", 12, 3)).toBe(true);
+    for (const [major, minor] of [[12, 3], [13, 0], [13, 3]] as const) expect(allowsBefore(undefined, major, minor)).toBe(true);
+    expect(allowsBefore("10.13", 10, 14)).toBe(true);
+    expect(allowsBefore("10.13", 10, 13)).toBe(false);
+  });
 
   it("finds each ES2023 array method, and not its ES2022 form or a comment", () => {
     for (const call of ["a.toReversed()", "a.toSorted((x, y) => x - y)", "a.toSpliced(0, 1)", "a.with(0, 1)", "a?.findLast(f)", "a\n  .findLastIndex(f)"]) {

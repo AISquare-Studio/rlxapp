@@ -135,11 +135,18 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: the run, on
       join(app, "Contents", "Info.plist"),
       `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>${id}</string><key>CFBundleExecutable</key><string>rlxapp</string></dict></plist>\n`,
     );
+    // With a dashboards file in its own data dir under $HOME (the sigterm check's), it keeps what
+    // it read, and a SIGTERM writes that back before it exits, as the app's quit does; unless
+    // FAKE_LOSES_IT, as an app that a SIGTERM ends at once.
     exec(
       join(app, "Contents", "MacOS", "rlxapp"),
-      `#!/bin/bash\n# ${id}\necho "$$ ${id} $RLXAPP_TMUX_SOCKET|$SHELL|\${PATH%%:*}" >> "${marks}/app"\n` +
+      `#!/bin/bash\n# ${id}\necho "$$ ${id} $RLXAPP_TMUX_SOCKET|$SHELL|\${PATH%%:*}|$HOME" >> "${marks}/app"\n` +
         `if [ -n "$CUT_SHORT" ]; then (sleep 0.5; kill -TERM "$SCRIPT_PID") </dev/null >/dev/null 2>&1 &\n` +
-        `elif [ -n "$RLXAPP_STARTUP_PROBE" ]; then echo "first_paint epoch_ms=1 source=fake" >> "$RLXAPP_STARTUP_PROBE"; fi\nexec -a "$0" /bin/sleep 600\n`,
+        `elif [ -n "$RLXAPP_STARTUP_PROBE" ]; then echo "first_paint epoch_ms=1 source=fake" >> "$RLXAPP_STARTUP_PROBE"; fi\n` +
+        `store="$HOME/Library/Application Support/${id}/dashboards.json"\n` +
+        `if [ -f "$store" ] && [ -z "$FAKE_LOSES_IT" ]; then\n` +
+        `  exec -a "$0" /bin/bash -c 'kept=$(cat "$1"); trap '"'"'printf "%s\\n" "$kept" >"$1"; kill $!; exit 0'"'"' TERM; /bin/sleep 600 & wait' "$0" "$store"\n` +
+        `fi\nexec -a "$0" /bin/sleep 600\n`,
     );
   };
   const alive = (pid) => {
@@ -154,8 +161,8 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: the run, on
     existsSync(join(marks, "app"))
       ? readFileSync(join(marks, "app"), "utf8").trim().split("\n").map((line) => {
           const [pid, id, rest] = line.split(" ");
-          const [socket, shell, path] = rest.split("|");
-          return { pid: Number(pid), id, socket, shell, path };
+          const [socket, shell, path, appHome] = rest.split("|");
+          return { pid: Number(pid), id, socket, shell, path, home: appHome };
         })
       : [];
 
@@ -194,6 +201,8 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: the run, on
       `#!/bin/sh\necho "$*" >> "${marks}/osascript"\ncase " $* " in\n` +
         `  *" preflight "*) echo '{"screenRecording":false,"accessibility":false,"responsiblePid":1}' ;;\n` +
         `  *" windows "*) echo '[{"id":7,"layer":0,"name":null,"x":0,"y":0,"width":960,"height":640,"onScreen":true}]' ;;\n` +
+        // check_app_do's hide: NSRunningApplication, no permission needed.
+        `  *NSRunningApplication*) exit 0 ;;\n` +
         `  *) exit 1 ;;\nesac\n`,
     );
     exec(join(bin, "tmux"), `#!/bin/sh\ncase "$*" in *socket_path*) echo "${work}/rlxapp-test-fake" ;; *'#{pid}'*) echo 999999 ;; esac\nexit 0\n`);
@@ -263,24 +272,42 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: the run, on
     expect({ status: result.status, output: result.status === 0 ? "" : result.stdout + result.stderr }).toEqual({ status: 0, output: "" });
     expect(result.stderr).not.toContain("never rlx itself");
     const runs = appRuns();
-    expect(runs.map((r) => r.id)).toEqual([CHECK_ID]);
-    const [app] = runs;
+    // The checks' launch, then the sigterm check's.
+    expect(runs.map((r) => r.id)).toEqual([CHECK_ID, CHECK_ID]);
+    const [app, ended] = runs;
     expect(result.stdout).toContain(`launched ${built} (${CHECK_ID}), pid ${app.pid}\n`);
     expect(result.stdout).toContain("the page painted (first_paint epoch_ms=1 source=fake)");
+    expect(result.stdout).toContain("PASS  sigterm: removed while hidden, put back with Main when SIGTERM ended the app");
     expect(result.stdout).toContain("PASS  real-data");
     expect(result.stdout).toContain("mac-native-check: PASS");
-    // Launched once, by its path, on the private server's socket, with the stand-in rlx first
-    // on its PATH and no login shell.
+    // Launched once through LaunchServices, by its path, on the private server's socket, with the
+    // stand-in rlx first on its PATH and no login shell; the sigterm check's run is the same
+    // binary, the same way, on a temp HOME of the run's own.
     expect(readFileSync(join(marks, "open"), "utf8")).toBe(`${built}\n`);
     expect(marked("open-other")).toBe(false);
-    expect(app.socket).toBe(`${work}/rlxapp-test-fake`);
-    expect(app.shell).toBe("");
-    expect(app.path).toMatch(/rlxapp-native-check.*\/bin$/);
+    for (const each of runs) {
+      expect(each.socket).toBe(`${work}/rlxapp-test-fake`);
+      expect(each.shell).toBe("");
+      expect(each.path).toMatch(/rlxapp-native-check.*\/bin$/);
+    }
+    expect(app.home).toBe(home);
+    expect(ended.home).toMatch(/rlxapp-native-check.*\/sigterm-home$/);
     // Ended; the owner's rlx untouched, and its data.
-    expect(alive(app.pid)).toBe(false);
+    for (const each of runs) expect(alive(each.pid)).toBe(false);
     expect(alive(decoy.pid)).toBe(true);
     expect(readFileSync(owners, "utf8")).toBe('{"version":1,"owner":true}');
-  });
+    // The sigterm check waits 5 s while the app is hidden.
+  }, 30_000);
+
+  it("fails sigterm when a SIGTERM ends the app without putting back the file removed while it was hidden", () => {
+    const result = run(UI, { NPM_BUILDS: "check", FAKE_LOSES_IT: "1" });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain("FAIL  sigterm: SIGTERM ended the app without putting back the file removed while it was hidden");
+    expect(result.stdout).toContain("PASS  real-data");
+    expect(result.stdout).toContain("mac-native-check: FAIL (1)");
+    for (const { pid } of appRuns()) expect(alive(pid)).toBe(false);
+    expect(alive(decoy.pid)).toBe(true);
+  }, 30_000);
 
   it("cut short while the app runs (SIGTERM, as Ctrl-C), ends that app through the lib, and nothing else", async () => {
     // The app ends the script before its first paint, while the script waits for it.
