@@ -341,6 +341,11 @@ if ! declare -F is_app >/dev/null; then
   source "$(dirname "${BASH_SOURCE[0]}")/quit-app.sh"
 fi
 
+# The idle checks' measures (CPU, memory, WindowServer, the GPU process's trace, paired rounds):
+# they find only the check app's own processes, from the pid start_check_app gave.
+# shellcheck source=idle-measure.sh
+source "$(dirname "${BASH_SOURCE[0]}")/idle-measure.sh"
+
 # stand_in_rlx <dir>: an rlx in <dir> that answers every call with a refusal, and logs each to
 # <dir>/rlx-calls. A check launches the app with <dir> first on its PATH and SHELL empty (the app
 # then reads no login shell), next to a private tmux server (RLXAPP_TMUX_SOCKET), so the app never

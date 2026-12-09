@@ -171,162 +171,30 @@ done
 grep -q "^ready idle " "$notes" || die "the dashboard never showed"
 say "Main shows $(sed -n 's/^ready idle //p' "$notes") tiles"
 
-
-seconds() { awk -F: '{ s = 0; for (i = 1; i <= NF; i++) s = s * 60 + $i; printf "%.2f", s }'; }
-cpu_of() {
-  local total=0 p t
-  for p in "$@"; do
-    t=$(ps -o cputime= -p "$p" 2>/dev/null | tr -d ' ' | seconds || echo 0)
-    total=$(awk -v a="$total" -v b="${t:-0}" 'BEGIN { printf "%.2f", a + b }')
-  done
-  echo "$total"
-}
-# helpers [WebContent | GPU | other]: the app's WebKit processes, or those of one kind.
-helpers() {
-  launchctl print "pid/$app_pid" | awk -v kind="${1-}" '
-    /^\tservices = \{/ { inside = 1; next }
-    inside && /^\t\}/ { inside = 0 }
-    inside && $1 > 0 && $3 ~ /^com\.apple\.WebKit\./ {
-      is = $3 ~ /^com\.apple\.WebKit\.WebContent/ ? "WebContent" : $3 ~ /^com\.apple\.WebKit\.GPU/ ? "GPU" : "other"
-      if (kind == "" || kind == is) print $1
-    }'
-}
-# The screen's compositor: the whole session's, not the app's alone.
-window_server() { pgrep -x WindowServer || true; }
-clients() { pgrep -P "$app_pid" -x tmux || true; }
-footprint_of() {
-  local total=0 p fp
-  for p in "$@"; do
-    fp=$(footprint --noCategories -f bytes "$p" 2>/dev/null | awk '/phys_footprint:/ { print $2; exit }' || true)
-    total=$((total + ${fp:-0}))
-  done
-  echo "$total"
-}
-pct() { awk -v a="$1" -v b="$2" -v s="$idle" 'BEGIN { printf "%.2f", (b - a) / s * 100 }'; }
-mb() { awk -v b="$1" 'BEGIN { printf "%.1f", b / 1e6 }'; }
-now_ms() { node -e 'console.log(Date.now())'; }
-
-samples="$work/samples.txt"
-: >"$samples"
-gpu_series="$work/gpu.tsv"
-: >"$gpu_series"
-# gpu_durations STATE: each of its GPU samples as MB, then the seconds it counts for. footprint
-# samples when it can, not every 0.5 s on the dot: each counts for the time until the next one by
-# their stamps (the last, for their mean gap), so the seconds are real.
-gpu_durations() {
-  awk -v state="$1" -F '\t' '
-    $1 == state { if (n++) print v "\t" ($2 - t); else first = $2; t = $2; v = $3 }
-    END { if (n) print v "\t" (n > 1 ? (t - first) / (n - 1) : 0) }' "$gpu_series"
-}
-# gpu_note <what the trace gave>: the GPU process's part of a state's line, or nothing untraced.
-gpu_note() {
-  if [[ $1 == "no GPU process" ]]; then printf ', no GPU process'; elif [[ -n $1 ]]; then printf ', GPU process: %s' "$1"; fi
-}
-sample() {
-  local state=$1 h hc hg ho c ws a0 wc0 wg0 wo0 c0 s0 x0 a1 wc1 wg1 wo1 c1 s1 x1 t0 t1 total mem trace="" gpu=""
-  pause 10 # the change of state settles
-  h=$(helpers | xargs)
-  hc=$(helpers WebContent | xargs)
-  hg=$(helpers GPU | xargs)
-  ho=$(helpers other | xargs)
-  c=$(clients | xargs)
-  ws=$(window_server | head -1)
-  t0=$(now_ms)
-  # shellcheck disable=SC2086
-  { a0=$(cpu_of "$app_pid"); wc0=$(cpu_of $hc); wg0=$(cpu_of $hg); wo0=$(cpu_of $ho); c0=$(cpu_of $c); s0=$(cpu_of "$server_pid"); x0=$(cpu_of $ws); }
-  # On a HUP, INT or TERM the run ends at once and this footprint may go on for up to $idle s: it
-  # only reads the GPU process, its output is a file in $work (gone with it), and it ends on its own.
-  if ((gpu_trace)) && [[ -n "$hg" ]]; then
-    footprint --noCategories -f bytes --sample 0.5 --sample-duration "$idle" ${hg%% *} >"$work/gpu-$state.txt" 2>/dev/null &
-    trace=$!
-  fi
-  pause "$idle"
-  # shellcheck disable=SC2086
-  { a1=$(cpu_of "$app_pid"); wc1=$(cpu_of $hc); wg1=$(cpu_of $hg); wo1=$(cpu_of $ho); c1=$(cpu_of $c); s1=$(cpu_of "$server_pid"); x1=$(cpu_of $ws); }
-  t1=$(now_ms)
-  if [[ -n "$trace" ]]; then
-    wait "$trace" || true
-    # Each sample: its time of day (seconds) and phys_footprint (bytes), as state, s into the sample, MB.
-    # A sample past midnight reads a day on.
-    awk -v state="$state" '
-      /^Time: / { split($3, hms, ":"); t = hms[1] * 3600 + hms[2] * 60 + hms[3]; if (t0 != "" && t < t0) t += 86400; if (t0 == "") t0 = t }
-      /phys_footprint:/ && t0 != "" { printf "%s\t%.1f\t%.1f\n", state, t - t0, $2 / 1e6 }' "$work/gpu-$state.txt" >>"$gpu_series"
-    # Its seconds above the run's level come once every state is in (gpu_level, below).
-    gpu=$(gpu_durations "$state" | sort -n | awk -F '\t' '
-      { v[NR] = $1 }
-      END {
-        if (NR == 0) { print "no samples"; exit }
-        printf "%.1f / %.1f / %.1f MB", v[1], v[int((NR + 1) / 2)], v[NR]
-      }')
-  elif ((gpu_trace)); then
-    gpu="no GPU process"
-  fi
-  total=$(awk -v a="$a0" -v b="$a1" -v c="$wc0" -v d="$wc1" -v e="$wg0" -v f="$wg1" -v g="$wo0" -v k="$wo1" -v m="$c0" -v n="$c1" -v o="$s0" -v q="$s1" -v s="$idle" \
-    'BEGIN { printf "%.2f", ((b - a) + (d - c) + (f - e) + (k - g) + (n - m) + (q - o)) / s * 100 }')
-  # shellcheck disable=SC2086
-  mem=$(footprint_of "$app_pid" $h $(clients | xargs))
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$state" "$t0" "$t1" "$(pct "$a0" "$a1")" "$(pct "$wc0" "$wc1")" \
-    "$(pct "$wg0" "$wg1")" "$(pct "$wo0" "$wo1")" "$(pct "$c0" "$c1")" "$(pct "$s0" "$s1")" "$total" "$(pct "$x0" "$x1")" "$(mb "$mem")" "${gpu:-not traced}" >>"$samples"
-  say "$state: total ${total}% of a core, WindowServer $(pct "$x0" "$x1")%, $(mb "$mem") MB$(gpu_note "$gpu")"
-}
-
+idle_begin
 sleep 5 # start-up work settles
-sample focused
+idle_sample focused
+say "$IDLE_LINE"
 check_app_do "$app_pid" "$app" hide
-sample hidden
+idle_sample hidden
+say "$IDLE_LINE"
 check_app_do "$app_pid" "$app" unhide
-sample background
+idle_sample background
+say "$IDLE_LINE"
 
-# The GPU process's seconds above one level for the whole run, set once every state is in: twice
-# the run's lowest sample, which is the hidden state's floor, where nothing draws. Against each
-# state's own floor, a state the tiles held high all through would read 0 s, as a quiet one does.
-# gpu_above: each state with its seconds above, as "S s of T".
-gpu_above="$work/gpu-above.tsv"
-: >"$gpu_above"
-gpu_level=""
-gpu_low=""
-gpu_low_state=""
-gpu_hidden=0
-gpu_seconds_above() {
-  local state
-  [[ -s $gpu_series ]] || return 0
-  read -r gpu_level gpu_low gpu_low_state gpu_hidden <<<"$(awk -F '\t' '
-    NR == 1 || $3 < low { low = $3; at = $1 }
-    $1 == "hidden" { hidden++ }
-    END { printf "%.1f %.1f %s %d", 2 * low, low, at, hidden }' "$gpu_series")"
-  for state in focused hidden background; do
-    gpu_durations "$state" | awk -F '\t' -v state="$state" -v level="$gpu_level" '
-      { span += $2; if ($1 > level + 0) above += $2 }
-      END { if (NR) printf "%s\t%.1f s of %.1f\n", state, above, span }' >>"$gpu_above"
-  done
-}
 if ((gpu_trace)); then
-  gpu_seconds_above
-  if [[ -n $gpu_level ]]; then
-    gpu_without=""
-    ((gpu_hidden)) || gpu_without="; no hidden sample set it, so it may be too high"
-    say "GPU process above $gpu_level MB (twice the run's lowest sample, $gpu_low MB, $gpu_low_state$gpu_without): $(awk -F '\t' '{ printf "%s%s %s", (NR > 1 ? ", " : ""), $1, $2 }' "$gpu_above")"
-  fi
+  idle_gpu_level focused hidden background
+  [[ -n $IDLE_GPU_LEVEL ]] && say "$(idle_gpu_said)"
 fi
 
 # --ab: shown, then hidden, 10 s each, N times; CPU % of one core in each half.
 rounds="$work/ab.txt"
 : >"$rounds"
-half() {
-  local h ws a0 w0 a1 w1
-  pause 3
-  # shellcheck disable=SC2086
-  { h=$(helpers | xargs); ws=$(window_server | head -1); a0=$(cpu_of "$app_pid" $h); w0=$(cpu_of $ws); }
-  pause 10
-  # shellcheck disable=SC2086
-  { a1=$(cpu_of "$app_pid" $h); w1=$(cpu_of $ws); }
-  printf '%s\t%s' "$(awk -v a="$w0" -v b="$w1" 'BEGIN { printf "%.2f", (b - a) / 10 * 100 }')" "$(awk -v a="$a0" -v b="$a1" 'BEGIN { printf "%.2f", (b - a) / 10 * 100 }')"
-}
 for ((round = 1; round <= ab; round++)); do
   check_app_do "$app_pid" "$app" unhide
-  shown=$(half)
+  shown=$(idle_ab_half)
   check_app_do "$app_pid" "$app" hide
-  hidden=$(half)
+  hidden=$(idle_ab_half)
   printf '%s\t%s\t%s\n' "$round" "$shown" "$hidden" >>"$rounds"
 done
 if ((ab)); then
@@ -356,7 +224,7 @@ page_saw() {
   ' "$1" "$2"
 }
 saw="$work/saw.tsv"
-page_saw "$log" "$samples" >"$saw"
+page_saw "$log" "$work/samples.txt" >"$saw"
 # The focused state counts only if the page had focus all through it: started from a terminal, the
 # app may not come to the front, or something may take focus during the sample. Its numbers are
 # then not a focused window's: the report says so, and the run fails once it is written.
@@ -387,78 +255,12 @@ report() {
       const traced = above.has(state) ? `${trace}, ${above.get(state)} above ${process.argv[4]} MB` : trace;
       console.log(`| ${named} | ${seen} | ${app} | ${content} | ${gpu} | ${other} | ${cli} | ${srv} | ${total} | ${ws} | ${withWs} | ${mem} | ${traced} | ${repaints} | ${ipc.length}${kinds ? ` (${kinds})` : ""} |`);
     }
-  ' "$log" "$samples" "$gpu_above" "$gpu_level" "$saw"
+  ' "$log" "$work/samples.txt" "$work/gpu-above.tsv" "${IDLE_GPU_LEVEL-}" "$saw"
   if ((ab)); then
-    echo
-    echo "Shown minus hidden, $ab rounds of 10 s each way (mean ± standard error, % of one core): what drawing this window costs."
-    echo
-    local stats
-    stats=$(awk -F '\t' '
-      { n++; dw = $2 - $4; da = $3 - $5; sw += dw; sw2 += dw * dw; sa += da; sa2 += da * da; ws += $2; wh += $4 }
-      # The standard error of a mean; rounding can take the variance of equal rounds just below 0.
-      function se(sum2, mean) { var = (sum2 - n * mean * mean) / (n - 1) / n; return var > 0 ? sqrt(var) : 0 }
-      END {
-        if (n < 2) exit
-        mw = sw / n; ma = sa / n
-        printf "%+.2f %.2f %.2f %.2f %+.2f %.2f", mw, se(sw2, mw), ws / n, wh / n, ma, se(sa2, ma)
-      }' "$rounds")
-    if [[ -z "$stats" ]]; then
-      echo "(too few rounds)"
-    else
-      read -r mw ew wsm whm ma ea <<<"$stats"
-      # ps reads CPU time to 10 ms, so a 10 s half steps by 0.1 %: rounds that agree to within
-      # that give an error of 0.00, which is below what ps can tell, not none.
-      if [[ $ew == 0.00 ]]; then ew="<0.1 (below ps resolution)"; fi
-      if [[ $ea == 0.00 ]]; then ea="<0.1 (below ps resolution)"; fi
-      echo "| | Shown − hidden | Shown / hidden (mean) |"
-      echo "|---|---|---|"
-      echo "| WindowServer | $mw ± $ew | $wsm / $whm |"
-      echo "| App + WebKit | $ma ± $ea | |"
-      echo
-      echo "ps reads CPU time to 10 ms, so each half's value steps by 0.1 % of a core."
-    fi
-    echo
-    echo "Each round (% of one core). WindowServer is the whole screen's: a round far from the others is other windows drawing, not this one."
-    echo
-    echo "| Round | WindowServer shown | App + WebKit shown | WindowServer hidden | App + WebKit hidden |"
-    echo "|---|---|---|---|---|"
-    local round ws_shown app_shown ws_hidden app_hidden
-    while read -r round ws_shown app_shown ws_hidden app_hidden; do
-      echo "| $round | $ws_shown | $app_shown | $ws_hidden | $app_hidden |"
-    done <"$rounds"
+    idle_ab_report "$rounds" Shown hidden "what drawing this window costs"
   fi
-  if ((gpu_trace)) && [[ ! -s $gpu_series ]]; then
-    echo
-    echo "GPU process: no samples (no GPU process found in any state, or footprint read none)."
-  elif ((gpu_trace)); then
-    echo
-    echo "GPU process level: $gpu_level MB, twice the run's lowest sample ($gpu_low MB, in the $gpu_low_state state). The table counts each state's seconds above this one level, so a state held high all through counts them all."
-    if ((gpu_hidden == 0)); then
-      echo "No sample came from the hidden state, where nothing draws, so the level may be too high and the seconds above it too few."
-    fi
-    echo
-    echo "GPU process phys_footprint, one mark a second (its highest sample; a space for a second with none), on a fixed scale: ▁ under 19 MB … █ 131 MB and over:"
-    echo
-    echo '```'
-    awk -F '\t' '
-      BEGIN { split("▁ ▂ ▃ ▄ ▅ ▆ ▇ █", bar, " ") }
-      { s = int($2); if (!(($1, s) in mx) || $3 > mx[$1, s]) mx[$1, s] = $3; if (!($1 in last) || s > last[$1]) last[$1] = s
-        if (!($1 in order)) { order[$1] = ++n; names[n] = $1 } }
-      END {
-        for (k = 1; k <= n; k++) {
-          st = names[k]
-          line = sprintf("%-10s ", st)
-          for (s = 0; s <= last[st]; s++) {
-            if (!((st, s) in mx)) { line = line " "; continue }
-            level = int(mx[st, s] / 150 * 8) + 1
-            if (level < 1) level = 1
-            if (level > 8) level = 8
-            line = line bar[level]
-          }
-          print line
-        }
-      }' "$gpu_series"
-    echo '```'
+  if ((gpu_trace)); then
+    idle_gpu_report
   fi
 }
 echo
@@ -468,7 +270,7 @@ if [[ -n "$report_file" ]]; then
   report >"$report_file"
   say "report: $report_file"
   if ((gpu_trace)); then
-    cp "$gpu_series" "$report_file.gpu.tsv"
+    cp "$work/gpu.tsv" "$report_file.gpu.tsv"
     say "GPU process series: $report_file.gpu.tsv"
   fi
 fi

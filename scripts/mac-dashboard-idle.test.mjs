@@ -1,5 +1,6 @@
-// scripts/mac-dashboard-idle.sh's own reading of a run: its functions, as the script has them, on
-// made-up samples. Nothing is launched. macOS only, as the script is.
+// scripts/mac-dashboard-idle.sh's own reading of a run: its functions, as the script and its
+// measures (scripts/lib/idle-measure.sh, which check-identity.sh sources) have them, on made-up
+// samples. Nothing is launched. macOS only, as the script is.
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,13 +8,15 @@ import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const source = readFileSync(resolve(__dirname, "mac-dashboard-idle.sh"), "utf8");
+const measures = readFileSync(resolve(__dirname, "lib", "idle-measure.sh"), "utf8");
 
-/** The script's definition of each function named, as its text. */
+/** The definition of each function named, the script's or else its measures', as its text. */
 function defined(...names) {
   return names
     .map((name) => {
-      const text = source.match(new RegExp(`^${name}\\(\\) \\{\\n[\\s\\S]*?\\n\\}\\n`, "m"))?.[0];
-      if (!text) throw new Error(`no ${name}() in the script`);
+      const definition = new RegExp(`^${name}\\(\\) \\{\\n[\\s\\S]*?\\n\\}\\n`, "m");
+      const text = source.match(definition)?.[0] ?? measures.match(definition)?.[0];
+      if (!text) throw new Error(`no ${name}() in the script or its measures`);
       return text;
     })
     .join("");
@@ -35,7 +38,7 @@ describe.skipIf(process.platform !== "darwin")("mac-dashboard-idle.sh reads a ru
   afterEach(() => rmSync(work, { recursive: true, force: true }));
 
   it("says the GPU process's part of a state's line after a colon, whatever the trace gave", () => {
-    const note = (gpu) => run(["gpu_note"], `gpu_note ${JSON.stringify(gpu)}`);
+    const note = (gpu) => run(["idle_gpu_note"], `idle_gpu_note ${JSON.stringify(gpu)}`);
     expect(note("no samples")).toBe(", GPU process: no samples");
     expect(note("12.0 / 14.0 / 20.0 MB")).toBe(", GPU process: 12.0 / 14.0 / 20.0 MB");
     expect(note("no GPU process")).toBe(", no GPU process");
@@ -47,13 +50,12 @@ describe.skipIf(process.platform !== "darwin")("mac-dashboard-idle.sh reads a ru
     const series = join(work, "gpu.tsv");
     const rows = [0, 0.5, 1].map((t) => `focused\t${t.toFixed(1)}\t50.0`).concat([0, 0.5, 1, 1.5].map((t) => `hidden\t${t.toFixed(1)}\t10.0`));
     writeFileSync(series, `${rows.join("\n")}\n`);
-    const above = join(work, "above.tsv");
     const out = run(
-      ["gpu_durations", "gpu_seconds_above"],
-      `gpu_series=${JSON.stringify(series)}; gpu_above=${JSON.stringify(above)}; : >"$gpu_above"\ngpu_seconds_above\necho "$gpu_level $gpu_low $gpu_low_state $gpu_hidden"`,
+      ["idle_gpu_durations", "idle_gpu_level"],
+      `work=${JSON.stringify(work)}\nidle_gpu_level focused hidden background\necho "$IDLE_GPU_LEVEL $IDLE_GPU_LOW $IDLE_GPU_LOW_STATE $IDLE_GPU_HIDDEN"`,
     );
     expect(out).toBe("20.0 10.0 hidden 4\n");
-    expect(readFileSync(above, "utf8")).toBe("focused\t1.5 s of 1.5\nhidden\t0.0 s of 2.0\n");
+    expect(readFileSync(join(work, "gpu-above.tsv"), "utf8")).toBe("focused\t1.5 s of 1.5\nhidden\t0.0 s of 2.0\n");
   });
 
   it("reads what the page saw through each state, so a focused state that lost focus shows", () => {
@@ -70,19 +72,18 @@ describe.skipIf(process.platform !== "darwin")("mac-dashboard-idle.sh reads a ru
   });
 
   it("names the focused state FAILED in the report's table when the page saw anything but focus through it", () => {
-    // Two states' samples, as the script writes them: state, start and end (ms), then the cells.
+    // Two states' samples, as idle_sample writes them: state, start and end (ms), then the cells.
     const samples = join(work, "samples.txt");
     const cells = ["1.0", "2.0", "0.5", "0.1", "0.1", "0.2", "3.9", "4.0", "300", "no GPU process"];
     writeFileSync(samples, `focused\t1000\t2000\t${cells.join("\t")}\nhidden\t3000\t4000\t${cells.join("\t")}\n`);
     const notes = join(work, "notes");
     writeFileSync(notes, "ready idle 4\n");
-    const above = join(work, "above.tsv");
-    writeFileSync(above, "");
+    writeFileSync(join(work, "gpu-above.tsv"), "");
     const saw = join(work, "saw.tsv");
     const log = [{ at: 1500, what: "repaint", presence: "focused" }];
     const rows = (seen) => {
       writeFileSync(saw, `focused\t${seen}\nhidden\thidden\n`);
-      const vars = { notes, tiles: "4", idle: "10", log: JSON.stringify(log), samples, gpu_above: above, gpu_level: "20.0", saw, ab: "0", gpu_trace: "0" };
+      const vars = { notes, tiles: "4", idle: "10", log: JSON.stringify(log), work, IDLE_GPU_LEVEL: "20.0", saw, ab: "0", gpu_trace: "0" };
       const set = Object.entries(vars).map(([name, value]) => `${name}=${JSON.stringify(value)}`).join("; ");
       return run(["report"], `${set}\nreport`)
         .split("\n")

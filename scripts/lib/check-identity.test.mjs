@@ -252,7 +252,12 @@ describe.skipIf(process.platform !== "darwin")("every check script refuses rlx's
 // A word as written: a quoted or escaped command, a path or a variable is none of them, and nor is
 // a wrapper that would run another command (env, exec, nohup, command, builtin, eval, sh -c,
 // xargs with a command). Some may take only the forms the scripts use (FORMS).
-const LIB_FUNCTIONS = new Set([...readFileSync(lib, "utf8").matchAll(/^([a-z_]+)\(\) \{/gm)].map((m) => m[1]));
+// The idle checks' measures (idle-measure.sh) come with the lib: check-identity.sh sources them.
+const definedIn = (file) => [...readFileSync(file, "utf8").matchAll(/^([a-z_]+)\(\) \{/gm)].map((m) => m[1]);
+const MEASURE_FUNCTIONS = new Set(definedIn(resolve(__dirname, "idle-measure.sh")));
+const LIB_FUNCTIONS = new Set([...definedIn(lib), ...MEASURE_FUNCTIONS]);
+// idle-measure.sh's finding for one of its own definitions: the lib defines its functions.
+const own = (finding) => MEASURE_FUNCTIONS.has(finding.replace(/^defines the lib's /, ""));
 const BUILTINS = new Set([":", "true", "false", "echo", "printf", "read", "local", "readonly", "declare", "export", "unset", "set", "shift", "return", "exit", "break", "continue", "cd", "pwd", "wait", "disown", "test", "["]);
 const TOOLS = new Set(["awk", "basename", "cat", "chmod", "cmp", "cp", "diff", "dirname", "footprint", "grep", "head", "ls", "mkdir", "mktemp", "plutil", "rm", "screencapture", "sed", "seq", "sips", "sleep", "sort", "stat", "sw_vers", "sysctl", "tail", "tr", "uname", "uniq", "wc"]);
 const LIBS = ['"$ROOT/scripts/lib/quit-app.sh"', '"$ROOT/scripts/lib/check-identity.sh"'];
@@ -386,6 +391,14 @@ describe("every check script launches, finds, drives and signals the app only th
     ]);
   });
 
+  it("idle-measure.sh, which check-identity.sh sources: runs nothing else, and no script redefines its functions", () => {
+    expect(readFileSync(lib, "utf8")).toMatch(/^source "\$\(dirname "\$\{BASH_SOURCE\[0\]\}"\)\/idle-measure\.sh"$/m);
+    // Its own definitions only: none of check-identity.sh's.
+    expect([...MEASURE_FUNCTIONS].every((name) => name.startsWith("idle_"))).toBe(true);
+    expect(outsideTheLib(read("lib/idle-measure.sh")).filter((finding) => !own(finding))).toEqual([]);
+    expect(outsideTheLib("idle_cpu() { :; }\n")).toEqual(["defines the lib's idle_cpu"]);
+  });
+
   for (const script of checkScripts) {
     it(`${script}: runs nothing else`, () => {
       expect(outsideTheLib(read(script))).toEqual([]);
@@ -458,8 +471,14 @@ describe("every check script launches, finds, drives and signals the app only th
     ["ps -p with -ax", "mac-native-check.sh", ...add(FRONT, "  ps -p 1 -axo pid=,comm=")],
     ["launchctl print gui/", "mac-native-check.sh", ...add(FRONT, '  launchctl print "gui/$UID"')],
     // WindowServer's CPU is read by its exact name, and nothing else is found that way.
-    ["a lookup of the app by name", "mac-dashboard-idle.sh", "window_server() { pgrep -x WindowServer || true; }", "window_server() { pgrep -x rlxapp || true; }"],
-    ["a WindowServer lookup widened to a command line", "mac-dashboard-idle.sh", "window_server() { pgrep -x WindowServer || true; }", "window_server() { pgrep -fx WindowServer || true; }"],
+    ["a lookup of the app by name", "lib/idle-measure.sh", "idle_window_server() { pgrep -x WindowServer || true; }", "idle_window_server() { pgrep -x rlxapp || true; }"],
+    ["a WindowServer lookup widened to a command line", "lib/idle-measure.sh", "idle_window_server() { pgrep -x WindowServer || true; }", "idle_window_server() { pgrep -fx WindowServer || true; }"],
+    // The measures find the check app's own processes only, from its pid, read-only.
+    ["the app's clients found by name", "lib/idle-measure.sh", 'idle_clients() { pgrep -P "$app_pid" -x tmux || true; }', "idle_clients() { pgrep -x tmux || true; }"],
+    ["WebKit's processes of every app", "lib/idle-measure.sh", 'launchctl print "pid/$app_pid" | awk', 'launchctl print "gui/$UID" | awk'],
+    ["a ps over every process", "lib/idle-measure.sh", 't=$(ps -o cputime= -p "$p" 2>/dev/null', 't=$(ps -axo cputime= 2>/dev/null'],
+    ["a kill of the GPU process", "lib/idle-measure.sh", '  wait "$IDLE_GPU_TRACE" || true\n', '  wait "$IDLE_GPU_TRACE" || true\n  kill "${3-}" || true\n'],
+    ["a hide of the app past check_app_do", "lib/idle-measure.sh", "idle_ab_half() {\n", "idle_ab_half() {\n  osascript -e 'tell application \"rlx\" to activate'\n"],
     ["kill the server's pid itself", "mac-dashboard-idle.sh", '  end_test_server "$server_pid" "$SERVER"\n', '  kill "$server_pid" 2>/dev/null || true\n'],
     ["trap '' SIGUSR1", "mac-native-check.sh", "\nfailures=0\n", "\ntrap '' SIGUSR1\nfailures=0\n"],
     ["trap : usr1", "mac-native-check.sh", "\nfailures=0\n", "\ntrap : usr1\nfailures=0\n"],
@@ -496,7 +515,10 @@ describe("every check script launches, finds, drives and signals the app only th
     it(`${script}: finds ${what}`, () => {
       const source = read(script);
       expect(source.includes(from)).toBe(true);
-      expect(outsideTheLib(source.replace(from, to))).not.toEqual([]);
+      // The lib's own definitions aside, the original is clean: so the change is what is found.
+      const findings = (src) => outsideTheLib(src).filter((f) => script !== "lib/idle-measure.sh" || !own(f));
+      expect(findings(source)).toEqual([]);
+      expect(findings(source.replace(from, to))).not.toEqual([]);
     });
   }
 });
