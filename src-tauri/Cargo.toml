@@ -36,7 +36,9 @@ tauri-plugin-single-instance = "2"
 # stdio only (no HTTP transport, no macros), on a current-thread tokio runtime (tokio is already
 # Tauri's). About +1 MB to the binary, +0.4 MB compressed.
 rmcp = { version = "3.12", default-features = false, features = ["server", "transport-io"] }
-tokio = { version = "1", features = ["rt", "sync"] }
+# signal: SIGTERM and Ctrl-C quit the app as its Quit does (src/signals.rs). Its one dependency,
+# signal-hook-registry, is already in the tree.
+tokio = { version = "1", features = ["rt", "sync", "signal"] }
 # The app's data dir without Tauri, for `rlx mcp` (src/dashboards/mod.rs data_dir): the crate
 # Tauri's own app_data_dir uses, already in the tree.
 dirs = "7"

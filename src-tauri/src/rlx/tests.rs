@@ -4,13 +4,14 @@
 
 use super::actions::{Action, HostSetting};
 use super::*;
+use crate::BUNDLE_ID;
 use crate::terminal::backend::{Host, Input, PaneTarget, Socket};
 use crate::terminal::env::ToolEnv;
 use crate::terminal::rlxd::RlxdBackend;
 use crate::terminal::rlxd::testkit::{LIMIT, TestRlxd};
 use crate::terminal::tmux::TmuxBackend;
 use crate::terminal::tmux::testkit::{Shown, TestServer, eventually, recorder};
-use crate::terminal::{NOT_LISTED, NOT_OPENED, RLX_ID, Reach, TEST_BUILD, home, reach};
+use crate::terminal::{NOT_LISTED, NOT_OPENED, Reach, TEST_BUILD, home, reach};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
 
@@ -1105,8 +1106,10 @@ fn a_test_build_told_of_no_server_runs_no_tmux_and_no_rlx_where_rlx_itself_runs_
 
     // A test build (an identifier not rlx's) with no RLXAPP_TMUX_SOCKET: every way the UI reaches
     // tmux or rlx says why, calmly, and nothing runs.
-    let test_build =
-        Terminals::reaching(reach(&format!("{RLX_ID}.check"), None, None), env.clone());
+    let test_build = Terminals::reaching(
+        reach(&format!("{BUNDLE_ID}.check"), None, None),
+        env.clone(),
+    );
     let quiet = Status::Unavailable {
         reason: TEST_BUILD.into(),
     };
@@ -1159,7 +1162,7 @@ fn a_test_build_told_of_no_server_runs_no_tmux_and_no_rlx_where_rlx_itself_runs_
     assert_eq!(logged(), "", "the test build ran tmux or rlx");
 
     // rlx itself, over the same stand-ins: both run, so the check above would have seen them.
-    let stock = Terminals::reaching(reach(RLX_ID, None, None), env);
+    let stock = Terminals::reaching(reach(BUNDLE_ID, None, None), env);
     let _ = stock.status();
     let _ = Shell::default().host(&stock);
     let seen = logged();

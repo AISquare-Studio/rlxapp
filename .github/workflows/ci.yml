@@ -47,7 +47,7 @@ env:
 #               Linux. Screenshots upload as e2e-screenshots-<os>;
 #             - on macOS, the native checks (scripts/mac-native-check.sh) on the check
 #               build: window, second launch, app menu, no tray or login item, close, reopen,
-#               quit, and rlx's own app data unchanged;
+#               quit, a dashboards file put back on SIGTERM, and rlx's own app data unchanged;
 #             - on macOS, the Terminals check (scripts/mac-terminal-check.sh) on a private
 #               tmux server: idle CPU and memory, keystroke latency, window-only shots and
 #               the quit check. Its report goes to the job summary;
@@ -327,9 +327,10 @@ jobs:
           fi
 
       # The native checks (scripts/mac-native-check.sh) on the same check bundle: window, second
-      # launch, app menu, no tray or login item, close, reopen, quit, and rlx's own app data
-      # unchanged. Any FAIL fails the job. If the runner lacks a permission they need (exit 3),
-      # the job summary says so and the job goes on, as for the capture above.
+      # launch, app menu, no tray or login item, close, reopen, quit, a dashboards file put back on
+      # SIGTERM, and rlx's own app data unchanged. Any FAIL fails the job. If the runner lacks a
+      # permission they need (exit 3), the job summary says so and the job goes on, as for the
+      # capture above.
       - name: macOS native checks
         if: runner.os == 'macOS' && hashFiles('src-tauri/Cargo.toml') != ''
         run: |

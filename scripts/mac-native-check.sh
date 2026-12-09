@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # macOS native checks of the built app: window, second launch, app menu, no tray or login item,
-# close, reopen and quit, and the owner's app data left as it was.
+# close, reopen and quit, a dashboards file put back on SIGTERM, and the owner's app data left as
+# it was.
 #
 #   scripts/mac-native-check.sh [--no-build | --app <rlx-check.app> | --install] [--dry-run] [--skip CHECK]...
 #
@@ -40,10 +41,13 @@
 #   6. closes the main window: the process stays up with no window on screen. Then reopens it
 #      with `open` (as a Dock click does): the window comes back;
 #   7. quits through the app menu (rlx-check → Quit rlx-check) and checks that the process exits;
-#   8. compares the owner's app data (studio.aisquare.rlx's data dir, WebKit storage, caches,
+#   8. launches it once more, on a temp HOME whose store holds the dashboard Main, hides it,
+#      removes the dashboards file, and ends it with a plain SIGTERM: the app must put the file
+#      back, with Main, as it quits (needs no permission);
+#   9. compares the owner's app data (studio.aisquare.rlx's data dir, WebKit storage, caches,
 #      preferences, saved state and logs) with a listing taken before the launch, file by file
 #      with SHA-256: it must be unchanged;
-#   9. with --install, and only when every check passed: builds rlx itself
+#  10. with --install, and only when every check passed: builds rlx itself
 #      (`npm run tauri build -- --bundles app`) and copies it to /Applications/rlx.app, replacing
 #      it. That copy is never launched. It installs only a build this run made, of the tree whose
 #      check build it just checked, so it takes neither --app nor --no-build.
@@ -51,7 +55,8 @@
 # (The widget isolation probe that ran last is kept in deprecated/e2e/native/ with the widget
 # host it measured.)
 #
-# Checks: window, second-launch, menu, no-tray, no-login-item, close, reopen, quit, real-data.
+# Checks: window, second-launch, menu, no-tray, no-login-item, close, reopen, quit, sigterm,
+# real-data.
 # `--skip CHECK` turns one into a SKIP line, for a build that lacks a behaviour so far. Any
 # FAIL exits non-zero.
 #
@@ -61,7 +66,7 @@
 # Permissions. The app that runs this shell (usually your terminal) needs:
 #   - Screen Recording, for `screencapture -l` (window, menu);
 #   - Accessibility, and Automation of "System Events", to read the window, open menus and close
-#     the window (every check but real-data).
+#     the window (every check but sigterm and real-data).
 # The script checks the ones its checks need first, without prompting, and stops with the exact
 # setting to change, rather than hanging on a prompt or capturing a blank window.
 set -euo pipefail
@@ -193,7 +198,7 @@ if any_wanted "${SHOT_CHECKS[@]}"; then
 elif any_wanted "${UI_CHECKS[@]}"; then
   pass permissions "Accessibility and System Events granted to $terminal_name (no shots: window and menu skipped)"
 else
-  info "permissions: none needed (every check but real-data skipped)"
+  info "permissions: none needed (every check but sigterm and real-data skipped)"
 fi
 
 # --- 1. Build the check build -------------------------------------------------------------
@@ -437,14 +442,62 @@ if ! skipped quit; then
   fi
 fi
 # Whatever the checks left running ends now (SIGTERM, then up to 10 s), so the data check below
-# sees everything the app wrote.
+# sees everything the app wrote, and the next launch is a process of its own.
 for pid in $(app_pids); do
   end_check_app "$pid" "$EXE" || true
 done
+
+# --- 8. A plain SIGTERM puts back a dashboards file removed while the window was hidden --------
+# `kill <pid>` (or a service manager stopping the app) quits it as Quit does, so it puts back
+# what it had before it ends. On a store of its own: the check build's data dir under a temp HOME,
+# holding the dashboard "Main" (RLXAPP_DASHBOARDS_DIR, which a debug build would read, unset).
+# The window is hidden first, as ⌘H does (no permission needed): hidden, the app doesn't look at
+# the file, so it can only come back from the quit. SIGKILL still loses it: it can't be caught.
+if ! skipped sigterm; then
+  sig_home="$work/sigterm-home"
+  sig_store="$sig_home/Library/Application Support/$CHECK_ID/dashboards.json"
+  sig_probe="$work/sigterm-probe.txt"
+  mkdir -p "$(dirname "$sig_store")"
+  printf '%s\n' '{"version":1,"migrated":true,"dashboards":[{"id":"d_main234567","name":"Main","created_at":"2026-01-01T00:00:00.000Z","updated_at":"2026-01-01T00:00:00.000Z","placements":[]}],"widgets":[],"pending":[]}' >"$sig_store"
+  start_check_app "$EXE" "$work/sigterm.log" -u TMUX -u TMUX_PANE -u RLXAPP_DASHBOARDS_DIR \
+    HOME="$sig_home" SHELL= PATH="$work/bin:$PATH" RLXAPP_TMUX_SOCKET="$fleet_socket" RLXAPP_STARTUP_PROBE="$sig_probe"
+  sig_pid=$CHECK_APP_PID
+  sig_painted=""
+  for _ in $(seq 1 120); do
+    sig_painted=$(grep -m1 '^first_paint ' "$sig_probe" 2>/dev/null || true)
+    [[ -n "$sig_painted" ]] && break
+    is_check_app "$sig_pid" "$EXE" || break
+    sleep 0.25
+  done
+  if [[ -z "$sig_painted" ]]; then
+    fail sigterm "the app (pid $sig_pid) never painted on its temp HOME (log: $(tail -3 "$work/sigterm.log" | tr '\n' ' '))"
+  elif ! check_app_do "$sig_pid" "$EXE" hide; then
+    fail sigterm "couldn't hide the app (pid $sig_pid)"
+  else
+    pause 2 # the page says it's hidden: the app stops looking at the file
+    rm -f "$sig_store"
+    pause 3 # longer than a look (2 s), had the app still been looking
+    if [[ -e "$sig_store" ]]; then
+      fail sigterm "the app put the file back while hidden, so this can't tell what the SIGTERM did"
+    else
+      ended=0
+      end_check_app "$sig_pid" "$EXE" 100 || ended=$?
+      if [[ $ended != 0 ]]; then
+        fail sigterm "the app (pid $sig_pid) still ran 10 s after SIGTERM"
+      elif [[ ! -e "$sig_store" ]]; then
+        fail sigterm "SIGTERM ended the app without putting back the file removed while it was hidden"
+      elif ! grep -qE '"name": ?"Main"' "$sig_store"; then
+        fail sigterm "the file came back without the dashboard Main"
+      else
+        pass sigterm "removed while hidden, put back with Main when SIGTERM ended the app"
+      fi
+    fi
+  fi
+fi
 rlx_calls=$(sort "$work/bin/rlx-calls" 2>/dev/null | uniq -c | sed -E 's/^ +//' | tr '\n' ';' || true)
 info "rlx calls, each answered by the stand-in (never the real rlx): ${rlx_calls:-none}"
 
-# --- 8. The owner's app data, unchanged ---------------------------------------------------
+# --- 9. The owner's app data, unchanged ---------------------------------------------------
 if ! skipped real-data; then
   data_after="$work/app-data-after.txt"
   app_data_listing >"$data_after"
@@ -468,7 +521,7 @@ if [[ $failures -gt 0 ]]; then
   exit 1
 fi
 
-# --- 9. Install rlx itself (--install), never launched --------------------------------
+# --- 10. Install rlx itself (--install), never launched --------------------------------
 if ((install)); then
   echo "mac-native-check: building rlx.app (npm run tauri build -- --bundles app)"
   npm run tauri build -- --bundles app

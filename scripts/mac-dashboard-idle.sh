@@ -2,7 +2,9 @@
 # A dashboard's idle cost on macOS (docs/architecture.md §5, the CPU rule): the real app showing
 # the dashboard "Main" with a clock, a running timer, stopwatch and pomodoro, measured while its
 # window is focused, hidden (as ⌘H does) and in the background (showing, another app active).
-# Targets: at most 1% of a core while it shows, 0.3% while hidden.
+# Targets: at most 1% of a core while it shows, 0.3% while hidden. The focused state counts only if
+# the page had focus all through it (the report's Page saw column): otherwise the report marks it
+# FAILED and the run ends with 1 once the report is written.
 #
 #   scripts/mac-dashboard-idle.sh [--build] [--app <binary>] [--tiles time|paused|none] [--idle-seconds 120] [--gpu-trace] [--ab N] [--report <file>]
 #
@@ -216,6 +218,10 @@ gpu_durations() {
     $1 == state { if (n++) print v "\t" ($2 - t); else first = $2; t = $2; v = $3 }
     END { if (n) print v "\t" (n > 1 ? (t - first) / (n - 1) : 0) }' "$gpu_series"
 }
+# gpu_note <what the trace gave>: the GPU process's part of a state's line, or nothing untraced.
+gpu_note() {
+  if [[ $1 == "no GPU process" ]]; then printf ', no GPU process'; elif [[ -n $1 ]]; then printf ', GPU process: %s' "$1"; fi
+}
 sample() {
   local state=$1 h hc hg ho c ws a0 wc0 wg0 wo0 c0 s0 x0 a1 wc1 wg1 wo1 c1 s1 x1 t0 t1 total mem trace="" gpu=""
   pause 10 # the change of state settles
@@ -261,9 +267,7 @@ sample() {
   mem=$(footprint_of "$app_pid" $h $(clients | xargs))
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$state" "$t0" "$t1" "$(pct "$a0" "$a1")" "$(pct "$wc0" "$wc1")" \
     "$(pct "$wg0" "$wg1")" "$(pct "$wo0" "$wo1")" "$(pct "$c0" "$c1")" "$(pct "$s0" "$s1")" "$total" "$(pct "$x0" "$x1")" "$(mb "$mem")" "${gpu:-not traced}" >>"$samples"
-  local gpu_note=""
-  if [[ $gpu == "no GPU process" ]]; then gpu_note=", no GPU process"; elif [[ -n "$gpu" ]]; then gpu_note=", GPU process $gpu"; fi
-  say "$state: total ${total}% of a core, WindowServer $(pct "$x0" "$x1")%, $(mb "$mem") MB$gpu_note"
+  say "$state: total ${total}% of a core, WindowServer $(pct "$x0" "$x1")%, $(mb "$mem") MB$(gpu_note "$gpu")"
 }
 
 sleep 5 # start-up work settles
@@ -293,7 +297,7 @@ gpu_seconds_above() {
   for state in focused hidden background; do
     gpu_durations "$state" | awk -F '\t' -v state="$state" -v level="$gpu_level" '
       { span += $2; if ($1 > level + 0) above += $2 }
-      END { if (NR) printf "%s\t%.1f s of %.0f\n", state, above, span }' >>"$gpu_above"
+      END { if (NR) printf "%s\t%.1f s of %.1f\n", state, above, span }' >>"$gpu_above"
   done
 }
 if ((gpu_trace)); then
@@ -337,6 +341,27 @@ log=$(sed -n 's/^result log //p' "$notes")
 rlx_calls=$(sort "$work/bin/rlx-calls" 2>/dev/null | uniq -c | sed -E 's/^ +//' | tr '\n' ';' || true)
 say "rlx calls, each answered by the stand-in (never the real rlx): ${rlx_calls:-none}"
 
+# page_saw <log> <samples>: each state with what the page saw through it (shown or hidden,
+# focused or not), from the driver's log: its last mark before the sample, and each inside it.
+page_saw() {
+  node -e '
+    const fs = require("fs");
+    const log = JSON.parse(process.argv[1]);
+    for (const [state, t0, t1] of fs.readFileSync(process.argv[2], "utf8").trim().split("\n").map((l) => l.split("\t"))) {
+      const inside = log.filter((e) => e.at >= Number(t0) && e.at <= Number(t1));
+      const earlier = log.filter((e) => e.at < Number(t0));
+      const before = earlier[earlier.length - 1];
+      console.log(`${state}\t${[...new Set([before?.presence, ...inside.map((e) => e.presence)].filter(Boolean))].join(", ")}`);
+    }
+  ' "$1" "$2"
+}
+saw="$work/saw.tsv"
+page_saw "$log" "$samples" >"$saw"
+# The focused state counts only if the page had focus all through it: started from a terminal, the
+# app may not come to the front, or something may take focus during the sample. Its numbers are
+# then not a focused window's: the report says so, and the run fails once it is written.
+focused_saw=$(awk -F '\t' '$1 == "focused" { print $2 }' "$saw")
+
 report() {
   echo "Idle on the dashboard Main with $(sed -n 's/^ready idle //p' "$notes") tiles (--tiles $tiles), one quiet stand-in agent on a private server; ${idle} s per state."
   echo "$(sysctl -n machdep.cpu.brand_string), macOS $(sw_vers -productVersion). CPU in % of one core; memory = app + WebKit + clients."
@@ -346,23 +371,23 @@ report() {
     const fs = require("fs");
     const log = JSON.parse(process.argv[1]);
     const rows = fs.readFileSync(process.argv[2], "utf8").trim().split("\n").map((l) => l.split("\t"));
+    const saw = new Map(fs.readFileSync(process.argv[5], "utf8").split("\n").filter(Boolean).map((l) => l.split("\t")));
     // For each state, its GPU process seconds above the one level of the run (argv[4], MB).
     const above = new Map(fs.readFileSync(process.argv[3], "utf8").split("\n").filter(Boolean).map((l) => l.split("\t")));
     console.log("| State | Page saw | App % | WebContent % | GPU % | Other WebKit % | Watcher client % | tmux server % | Total % | WindowServer % | Total + WindowServer % | Memory MB | GPU process floor / median / peak, s above the level | Tile repaints | IPC calls |");
     console.log("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
     for (const [state, t0, t1, app, content, gpu, other, cli, srv, total, ws, mem, trace] of rows) {
       const inside = log.filter((e) => e.at >= Number(t0) && e.at <= Number(t1));
-      const earlier = log.filter((e) => e.at < Number(t0));
-      const before = earlier[earlier.length - 1];
-      const seen = [...new Set([before?.presence, ...inside.map((e) => e.presence)].filter(Boolean))].join(", ");
+      const seen = saw.get(state) ?? "";
+      const named = state === "focused" && seen !== "focused" ? "focused (FAILED: no focus all through)" : state;
       const repaints = inside.filter((e) => e.what === "repaint").length;
       const ipc = inside.filter((e) => e.what.startsWith("ipc "));
       const kinds = [...new Set(ipc.map((e) => e.what.slice(4)))].join(", ");
       const withWs = (Number(total) + Number(ws)).toFixed(2);
       const traced = above.has(state) ? `${trace}, ${above.get(state)} above ${process.argv[4]} MB` : trace;
-      console.log(`| ${state} | ${seen} | ${app} | ${content} | ${gpu} | ${other} | ${cli} | ${srv} | ${total} | ${ws} | ${withWs} | ${mem} | ${traced} | ${repaints} | ${ipc.length}${kinds ? ` (${kinds})` : ""} |`);
+      console.log(`| ${named} | ${seen} | ${app} | ${content} | ${gpu} | ${other} | ${cli} | ${srv} | ${total} | ${ws} | ${withWs} | ${mem} | ${traced} | ${repaints} | ${ipc.length}${kinds ? ` (${kinds})` : ""} |`);
     }
-  ' "$log" "$samples" "$gpu_above" "$gpu_level"
+  ' "$log" "$samples" "$gpu_above" "$gpu_level" "$saw"
   if ((ab)); then
     echo
     echo "Shown minus hidden, $ab rounds of 10 s each way (mean ± standard error, % of one core): what drawing this window costs."
@@ -446,4 +471,7 @@ if [[ -n "$report_file" ]]; then
     cp "$gpu_series" "$report_file.gpu.tsv"
     say "GPU process series: $report_file.gpu.tsv"
   fi
+fi
+if [[ $focused_saw != focused ]]; then
+  die "the focused state failed: the page saw ${focused_saw:-nothing} through it, not focus alone, so its numbers aren't a focused window's. Run it again with the app's window in front and nothing taking focus."
 fi
