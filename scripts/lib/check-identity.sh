@@ -99,15 +99,16 @@ check_build() {
 #     could take minutes over a large one with no line breaks).
 #   - the lock: whatever listens on CHECK_SOCKET, however it was started (lsof, by the socket's
 #     path; nothing connects to it, which would wake the app).
-#   - LaunchServices: an app registered as CHECK_ID (lsappinfo), or any process inside a
-#     CHECK_NAME.app bundle (pgrep).
+#   - LaunchServices: an app registered as CHECK_ID (lsappinfo).
+# Never by its command line (pgrep -f): a process whose arguments only name a check build's path
+# (a shell, an agent's notes) isn't one, and would block every check for as long as it ran. A
+# process inside a CHECK_NAME.app bundle is found by its executable, as any other.
 # It only reads: it never connects to, signals or stops what it finds.
 check_builds_running() {
   local pids="" procs exe pid asn size passed=$'\n'
   for asn in $(lsappinfo find "bundleID=$CHECK_ID" 2>/dev/null | LC_ALL=C grep -oE 'ASN:0x[0-9A-Fa-f]+-0x[0-9A-Fa-f]+-' || true); do
     pids+=" $(lsappinfo info -only pid "$asn" 2>/dev/null | LC_ALL=C sed -nE 's/^(.*[^A-Za-z_])?pid = ([0-9]+).*$/\2/p' || true)"
   done
-  pids+=" $(pgrep -f "/$CHECK_NAME\\.app/Contents/MacOS/" 2>/dev/null || true)"
   pids+=" $(lsof -nP -t -- "$CHECK_SOCKET" 2>/dev/null || true)"
   # Each process's executable, by the path it was started by, outside the sealed system and the
   # owner's rlx.app; each path vetted once. A build started by a relative path (say --app
@@ -135,15 +136,23 @@ check_builds_running() {
 }
 
 # refuse_running_check <who>: ends the script (exit 2) while a check build runs
-# (check_builds_running), naming each one's pid and executable. It never touches one: a check
-# launches next to none, and stops or signals only the app it started.
+# (check_builds_running), naming each one's pid and executable. One started by a relative path
+# (found through the lock alone) is named with its working directory too, so the refusal says
+# which tree (lsof, which only reads). It never touches one: a check launches next to none, and
+# stops or signals only the app it started.
 refuse_running_check() {
-  local found
+  local found pid exe cwd
   if (($# != 1)); then refuse refuse_running_check "it takes only the script's name, and looks for every check build itself"; fi
   found=$(check_builds_running)
   [[ -n "$found" ]] || return 0
   echo "$1: an $CHECK_NAME is running, so a launch now would go to it (the single-instance lock is the check identity's), and this check would test that app, not its own:" >&2
-  printf '%s\n' "$found" | LC_ALL=C sed -E 's/^([0-9]+) /  pid \1: /' >&2
+  while IFS=' ' read -r pid exe; do
+    cwd=""
+    if [[ "$exe" != /* ]]; then
+      cwd=$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | LC_ALL=C awk 'sub(/^n/, "") { print; exit }' || true)
+    fi
+    echo "  pid $pid: $exe${cwd:+ (working directory $cwd)}" >&2
+  done <<<"$found"
   echo "Quit it, or let its run end, first. A check never stops or signals an app it didn't start." >&2
   end_script
 }

@@ -107,9 +107,8 @@ require_check_app terminal-check "$app"
 [[ -z "$rlxd_bin" || -x "$rlxd_bin" ]] || die "no rlxd at $rlxd_bin"
 
 readonly SERVER="rlxapp-test-$RANDOM$RANDOM"
-work=$(mktemp -d -t rlxapp-terminal-check)
-notes="$work/notes.txt"
-: >"$notes"
+# The run's work dir, made once the cleanup is trapped (below), so no exit leaves it behind.
+work=""
 socket_path=""
 app_pid=""
 
@@ -146,9 +145,12 @@ cleanup() {
   # Only ever this run's own server: its command line names its private socket.
   end_test_server "$server_pid" "$SERVER"
   [[ -n "$socket_path" && "$(basename "$socket_path")" == rlxapp-test-* ]] && rm -f "$socket_path"
-  rm -rf "$work"
+  if [[ -n "$work" ]]; then rm -rf "$work"; fi
 }
 trap cleanup EXIT
+work=$(mktemp -d -t rlxapp-terminal-check)
+notes="$work/notes.txt"
+: >"$notes"
 
 T new-session -d -s asq-demo -x 100 -y 30 -n agent-1 "bash '$DEMO' 1"
 for i in 2 3 4 5 6 7 8 9 10; do

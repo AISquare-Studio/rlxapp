@@ -11,11 +11,12 @@ import { join } from "node:path";
  * Writes into `bin`:
  *   - ps: its list of every process (`ps -axo …`) holds only those under `work`, the folder as
  *     the test names the paths it starts; any other ps call is the real one.
- *   - lsof: the lock's holder is the pid in $FAKE_LOCK_HOLDER, or none.
+ *   - lsof: the lock's holder is the pid in $FAKE_LOCK_HOLDER, or none. A pid's working directory
+ *     (-d cwd, which the refusal reads for one started by a relative path) is the real lsof's.
  */
 export function onlyOwnProcesses(bin, work) {
   ownProcessList(bin, work);
-  executable(join(bin, "lsof"), '#!/bin/sh\nif [ -n "$FAKE_LOCK_HOLDER" ]; then echo "$FAKE_LOCK_HOLDER"; exit 0; fi\nexit 1\n');
+  executable(join(bin, "lsof"), '#!/bin/sh\ncase " $* " in *" -d cwd "*) exec /usr/sbin/lsof "$@" ;; esac\nif [ -n "$FAKE_LOCK_HOLDER" ]; then echo "$FAKE_LOCK_HOLDER"; exit 0; fi\nexit 1\n');
 }
 
 /** The ps alone: for a test that reads a lock of its own with the real lsof. */
@@ -33,9 +34,21 @@ export async function until(done) {
   for (let i = 0; i < 100 && !done(); i++) await new Promise((r) => setTimeout(r, 20));
 }
 
-/** A process of the test's own, added to `started`: /bin/sleep under that path (argv[0]), as ps shows an app's executable. */
-export async function sleeper(started, argv0) {
-  const child = spawn("/bin/bash", ["-c", 'exec -a "$0" /bin/sleep 600', argv0], { stdio: "ignore" });
+/** A process of the test's own, added to `started`: /bin/sleep under that path (argv[0]), as ps shows an app's executable; in `cwd`, if given. */
+export async function sleeper(started, argv0, cwd) {
+  const child = spawn("/bin/bash", ["-c", 'exec -a "$0" /bin/sleep 600', argv0], { stdio: "ignore", cwd });
+  started.push(child);
+  await until(() => comm(child.pid) === argv0);
+  return child;
+}
+
+/**
+ * A process of the test's own, added to `started`, whose arguments name `text` and whose argv[0]
+ * is `argv0`: perl, sleeping, as a shell or an agent whose command line names a path. ps shows
+ * `argv0` as its executable; pgrep -f matches `text`.
+ */
+export async function naming(started, argv0, text) {
+  const child = spawn("/bin/bash", ["-c", 'exec -a "$0" /usr/bin/perl -e "sleep 600" -- "$1"', argv0, text], { stdio: "ignore" });
   started.push(child);
   await until(() => comm(child.pid) === argv0);
   return child;

@@ -6,7 +6,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, re
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { onlyOwnProcesses, sleeper, stopAll } from "./lib/running-fakes.mjs";
+import { naming, onlyOwnProcesses, sleeper, stopAll } from "./lib/running-fakes.mjs";
 
 const script = resolve(__dirname, "mac-native-check.sh");
 
@@ -79,7 +79,7 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: a running a
   it("refuses while an rlx-check runs, before building or launching, and names it by pid and path", () => {
     const pid = String(checkRuns.pid);
     for (const args of [[], ["--no-build"], ["--dry-run"], ["--install"]]) {
-      for (const found of [check, { FAKE_ID: check.FAKE_ID }, { FAKE_PATH: check.FAKE_PATH }, { FAKE_LOCK_HOLDER: pid }]) {
+      for (const found of [check, { FAKE_ID: check.FAKE_ID }, { FAKE_LOCK_HOLDER: pid }]) {
         const result = run(args, { ...found, FAKE_PID: pid });
         expect(result.status).toBe(2);
         expect(result.stderr).toContain("rlx-check is running");
@@ -108,6 +108,18 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: a running a
     expect(result.stdout).toContain("no rlx-check is running");
     expect(result.stdout).toContain("would build rlx-check.app (studio.aisquare.rlx.check)");
     expect(result.stdout).toContain("--config src-tauri/tauri.check.conf.json");
+    expect(launched()).toBe(false);
+  });
+
+  it("goes on while a process's arguments only name a check build's binary (a shell, an agent's notes), under the real pgrep", async () => {
+    // The real pgrep, which matches a whole command line, in place of the fake.
+    rmSync(join(work, "bin", "pgrep"));
+    const notes = await naming(started, join(work, "agent", "zsh"), "notes on /x/rlx-check.app/Contents/MacOS/rlxapp");
+    const byCommandLine = spawnSync("/usr/bin/pgrep", ["-f", "/rlx-check\\.app/Contents/MacOS/"], { encoding: "utf8" }).stdout.split("\n");
+    expect(byCommandLine).toContain(String(notes.pid));
+    const result = run(["--dry-run"]);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("dry run: no rlx-check is running");
     expect(launched()).toBe(false);
   });
 
