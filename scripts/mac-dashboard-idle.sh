@@ -17,7 +17,8 @@
 #                    Main, the same app's baseline
 #   --idle-seconds S how long each sample lasts (default 120)
 #   --gpu-trace      also trace WebKit's GPU process (com.apple.WebKit.GPU) through each sample:
-#                    its phys_footprint every 0.5 s (footprint --sample). A rendering update, however
+#                    its phys_footprint about every 0.5 s (footprint --sample, which is best effort:
+#                    the times come from its own Time: stamps). A rendering update, however
 #                    small, wakes it and lifts its footprint for about a second, so the trace shows
 #                    whether the tiles still repaint while they run. The report gives its floor,
 #                    median and peak per state and how many seconds it spent above twice its floor;
@@ -79,7 +80,8 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 [[ $tiles == time || $tiles == paused || $tiles == none ]] || { echo "dashboard-idle: --tiles is time, paused or none" >&2; exit 2; }
-[[ $ab =~ ^[0-9]+$ ]] || { echo "dashboard-idle: --ab takes a number of rounds" >&2; exit 2; }
+# A plain decimal: bash would read 08 or 010 as octal.
+[[ $ab =~ ^(0|[1-9][0-9]*)$ ]] || { echo "dashboard-idle: --ab takes a number of rounds (0, 1, 2, …)" >&2; exit 2; }
 
 say() { printf 'dashboard-idle: %s\n' "$*"; }
 die() { printf 'dashboard-idle: %s\n' "$*" >&2; exit 1; }
@@ -214,6 +216,8 @@ sample() {
   t0=$(now_ms)
   # shellcheck disable=SC2086
   { a0=$(cpu_of "$app_pid"); wc0=$(cpu_of $hc); wg0=$(cpu_of $hg); wo0=$(cpu_of $ho); c0=$(cpu_of $c); s0=$(cpu_of "$server_pid"); x0=$(cpu_of $ws); }
+  # On a HUP, INT or TERM the run ends at once and this footprint may go on for up to $idle s: it
+  # only reads the GPU process, its output is a file in $work (gone with it), and it ends on its own.
   if ((gpu_trace)) && [[ -n "$hg" ]]; then
     footprint --noCategories -f bytes --sample 0.5 --sample-duration "$idle" ${hg%% *} >"$work/gpu-$state.txt" 2>/dev/null &
     trace=$!
@@ -225,17 +229,24 @@ sample() {
   if [[ -n "$trace" ]]; then
     wait "$trace" || true
     # Each sample: its time of day (seconds) and phys_footprint (bytes), as state, s into the sample, MB.
+    # A sample past midnight reads a day on.
     awk -v state="$state" '
-      /^Time: / { split($3, hms, ":"); t = hms[1] * 3600 + hms[2] * 60 + hms[3]; if (t0 == "") t0 = t }
+      /^Time: / { split($3, hms, ":"); t = hms[1] * 3600 + hms[2] * 60 + hms[3]; if (t0 != "" && t < t0) t += 86400; if (t0 == "") t0 = t }
       /phys_footprint:/ && t0 != "" { printf "%s\t%.1f\t%.1f\n", state, t - t0, $2 / 1e6 }' "$work/gpu-$state.txt" >>"$gpu_series"
-    gpu=$(awk -v state="$state" -F '\t' '$1 == state { print $3 }' "$gpu_series" | sort -n | awk '
-      { v[NR] = $1 }
+    # footprint samples when it can, not every 0.5 s on the dot: each sample counts for the time
+    # until the next one by its stamps (the last, for their mean gap), so the seconds are real.
+    gpu=$(awk -v state="$state" -F '\t' '
+      $1 == state { if (n++) print v "\t" ($2 - t); else first = $2; t = $2; v = $3 }
+      END { if (n) print v "\t" (n > 1 ? (t - first) / (n - 1) : 0) }' "$gpu_series" | sort -n | awk -F '\t' '
+      { v[NR] = $1; d[NR] = $2; span += $2 }
       END {
-        if (NR == 0) { print "none"; exit }
+        if (NR == 0) { print "no samples"; exit }
         floor = v[1]; above = 0
-        for (i = 1; i <= NR; i++) if (v[i] > 2 * floor) above++
-        printf "%.1f / %.1f / %.1f MB, %.1f s of %.0f above 2x", floor, v[int((NR + 1) / 2)], v[NR], above / 2, NR / 2
+        for (i = 1; i <= NR; i++) if (v[i] > 2 * floor) above += d[i]
+        printf "%.1f / %.1f / %.1f MB, %.1f s of %.0f above 2x", floor, v[int((NR + 1) / 2)], v[NR], above, span
       }')
+  elif ((gpu_trace)); then
+    gpu="no GPU process"
   fi
   total=$(awk -v a="$a0" -v b="$a1" -v c="$wc0" -v d="$wc1" -v e="$wg0" -v f="$wg1" -v g="$wo0" -v k="$wo1" -v m="$c0" -v n="$c1" -v o="$s0" -v q="$s1" -v s="$idle" \
     'BEGIN { printf "%.2f", ((b - a) + (d - c) + (f - e) + (k - g) + (n - m) + (q - o)) / s * 100 }')
@@ -243,7 +254,9 @@ sample() {
   mem=$(footprint_of "$app_pid" $h $(clients | xargs))
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$state" "$t0" "$t1" "$(pct "$a0" "$a1")" "$(pct "$wc0" "$wc1")" \
     "$(pct "$wg0" "$wg1")" "$(pct "$wo0" "$wo1")" "$(pct "$c0" "$c1")" "$(pct "$s0" "$s1")" "$total" "$(pct "$x0" "$x1")" "$(mb "$mem")" "${gpu:-not traced}" >>"$samples"
-  say "$state: total ${total}% of a core, WindowServer $(pct "$x0" "$x1")%, $(mb "$mem") MB${gpu:+, GPU process $gpu}"
+  local gpu_note=""
+  if [[ $gpu == "no GPU process" ]]; then gpu_note=", no GPU process"; elif [[ -n "$gpu" ]]; then gpu_note=", GPU process $gpu"; fi
+  say "$state: total ${total}% of a core, WindowServer $(pct "$x0" "$x1")%, $(mb "$mem") MB$gpu_note"
 }
 
 sleep 5 # start-up work settles
@@ -315,10 +328,12 @@ report() {
     local stats
     stats=$(awk -F '\t' '
       { n++; dw = $2 - $4; da = $3 - $5; sw += dw; sw2 += dw * dw; sa += da; sa2 += da * da; ws += $2; wh += $4 }
+      # The standard error of a mean; rounding can take the variance of equal rounds just below 0.
+      function se(sum2, mean) { var = (sum2 - n * mean * mean) / (n - 1) / n; return var > 0 ? sqrt(var) : 0 }
       END {
         if (n < 2) exit
         mw = sw / n; ma = sa / n
-        printf "%+.2f %.2f %.2f %.2f %+.2f %.2f", mw, sqrt((sw2 - n * mw * mw) / (n - 1) / n), ws / n, wh / n, ma, sqrt((sa2 - n * ma * ma) / (n - 1) / n)
+        printf "%+.2f %.2f %.2f %.2f %+.2f %.2f", mw, se(sw2, mw), ws / n, wh / n, ma, se(sa2, ma)
       }' "$rounds")
     if [[ -z "$stats" ]]; then
       echo "(too few rounds)"
@@ -330,9 +345,12 @@ report() {
       echo "| App + WebKit | $ma ± $ea | |"
     fi
   fi
-  if ((gpu_trace)); then
+  if ((gpu_trace)) && [[ ! -s $gpu_series ]]; then
     echo
-    echo "GPU process phys_footprint, one mark a second (the higher of its two samples), on a fixed scale: ▁ under 19 MB … █ 131 MB and over:"
+    echo "GPU process: no samples (no GPU process found in any state, or footprint read none)."
+  elif ((gpu_trace)); then
+    echo
+    echo "GPU process phys_footprint, one mark a second (its highest sample; a space for a second with none), on a fixed scale: ▁ under 19 MB … █ 131 MB and over:"
     echo
     echo '```'
     awk -F '\t' '
