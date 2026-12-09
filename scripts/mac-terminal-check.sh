@@ -281,9 +281,10 @@ for shot in dark dark-dom light light-dom; do
 done
 for _ in $(seq 1 40); do grep -qx done "$notes" && break; sleep 0.25; done
 
-# Quit: the app goes (as Cmd+Q or a crash would end it), the server and every pane stay. The
-# SIGTERM goes only while the pid still runs the app (end_check_app): one that already exited may
-# have left its pid to another process.
+# Quit: the app quits as Cmd+Q does (rlx catches the SIGTERM: src-tauri/src/signals.rs); a crash
+# or SIGKILL isn't exercised here. The server and every pane stay. The SIGTERM goes only while the
+# pid still runs the app (end_check_app): one that already exited may have left its pid to another
+# process.
 ended=0
 end_check_app "$app_pid" "$app" || ended=$?
 ((ended != 2)) || die "the app exited before the quit check (log: $(tail -5 "$work/app.log"))"
@@ -406,7 +407,8 @@ rlxd_part() {
   done
   for _ in $(seq 1 40); do grep -qx done "$notes" && break; sleep 0.25; done
 
-  # As the tmux part's quit: the SIGTERM only while the pid still runs the app.
+  # As the tmux part's quit: the app quits as Cmd+Q does (no crash or SIGKILL here), and the
+  # SIGTERM goes only while the pid still runs the app.
   local ended=0
   end_check_app "$app_pid" "$app" || ended=$?
   ((ended != 2)) || die "the app exited before the quit check (log: $(tail -5 "$work/app-rlxd.log"))"

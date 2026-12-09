@@ -328,8 +328,9 @@ jobs:
 
       # The native checks (scripts/mac-native-check.sh) on the same check bundle: window, second
       # launch, app menu, no tray or login item, close, reopen, quit, a dashboards file put back on
-      # SIGTERM, and rlx's own app data unchanged. Any FAIL fails the job. If the runner lacks a permission they need (exit 3),
-      # the job summary says so and the job goes on, as for the capture above.
+      # SIGTERM, and rlx's own app data unchanged. Any FAIL fails the job. If the runner lacks a
+      # permission they need (exit 3), the job summary says so and the job goes on, as for the
+      # capture above.
       - name: macOS native checks
         if: runner.os == 'macOS' && hashFiles('src-tauri/Cargo.toml') != ''
         run: |

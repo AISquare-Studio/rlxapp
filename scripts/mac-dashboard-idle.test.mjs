@@ -69,6 +69,32 @@ describe.skipIf(process.platform !== "darwin")("mac-dashboard-idle.sh reads a ru
     expect(saw([...steady.slice(0, 2), mark(1800, "blur", "background"), ...steady.slice(2)])).toMatch(/^focused\tfocused, background\n/);
   });
 
+  it("names the focused state FAILED in the report's table when the page saw anything but focus through it", () => {
+    // Two states' samples, as the script writes them: state, start and end (ms), then the cells.
+    const samples = join(work, "samples.txt");
+    const cells = ["1.0", "2.0", "0.5", "0.1", "0.1", "0.2", "3.9", "4.0", "300", "no GPU process"];
+    writeFileSync(samples, `focused\t1000\t2000\t${cells.join("\t")}\nhidden\t3000\t4000\t${cells.join("\t")}\n`);
+    const notes = join(work, "notes");
+    writeFileSync(notes, "ready idle 4\n");
+    const above = join(work, "above.tsv");
+    writeFileSync(above, "");
+    const saw = join(work, "saw.tsv");
+    const log = [{ at: 1500, what: "repaint", presence: "focused" }];
+    const rows = (seen) => {
+      writeFileSync(saw, `focused\t${seen}\nhidden\thidden\n`);
+      const vars = { notes, tiles: "4", idle: "10", log: JSON.stringify(log), samples, gpu_above: above, gpu_level: "20.0", saw, ab: "0", gpu_trace: "0" };
+      const set = Object.entries(vars).map(([name, value]) => `${name}=${JSON.stringify(value)}`).join("; ");
+      return run(["report"], `${set}\nreport`)
+        .split("\n")
+        .filter((line) => /^\| (focused|hidden)\b/.test(line));
+    };
+    const [lost, hidden] = rows("focused, background");
+    expect(lost).toMatch(/^\| focused \(FAILED: no focus all through\) \| focused, background \| 1\.0 \| 2\.0 \|/);
+    expect(hidden).toMatch(/^\| hidden \| hidden \| 1\.0 \|/);
+    expect(rows("background")[0]).toMatch(/^\| focused \(FAILED: no focus all through\) \| background \|/);
+    expect(rows("focused")[0]).toMatch(/^\| focused \| focused \| 1\.0 \| 2\.0 \|/);
+  });
+
   it("fails the run, once the report is written, when the focused state had anything but focus", () => {
     const tail = source.slice(source.lastIndexOf("\nreport\n"));
     expect(tail).toMatch(/\nif \[\[ \$focused_saw != focused \]\]; then\n {2}die "the focused state failed: [^"]*"\nfi\n$/);
