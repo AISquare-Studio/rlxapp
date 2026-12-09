@@ -8,8 +8,9 @@
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { comm, onlyOwnProcesses, ownProcessList, sleeper, stop, stopAll, until } from "./running-fakes.mjs";
 import { codeLines, commands, readState, scan } from "./shell-code.mjs";
 
 const root = resolve(__dirname, "..", "..");
@@ -43,6 +44,15 @@ describe("the check build's identity", () => {
     expect(overlay.productName).not.toBe(stock.productName);
     // Only the identity: the app under check is the same app.
     expect(Object.keys(overlay).sort()).toEqual(["$schema", "identifier", "productName"]);
+  });
+
+  it("names the identity's single-instance lock as the plugin makes it, from the identifier", () => {
+    // tauri-plugin-single-instance on macOS: /tmp/<identifier, . and - as _>_si.sock, and the
+    // app's version in it only with the plugin's semver feature, which the app doesn't use.
+    expect(libValue("CHECK_SOCKET")).toBe(`/tmp/${overlay.identifier.replace(/[.-]/g, "_")}_si.sock`);
+    const plugin = readFileSync(join(root, "src-tauri", "Cargo.toml"), "utf8").match(/^tauri-plugin-single-instance\b.*$/m)?.[0];
+    expect(plugin).toBeTruthy();
+    expect(plugin).not.toContain("semver");
   });
 
   it("is named by nothing rlx itself is built from, so a release binary never holds it", () => {
@@ -139,33 +149,136 @@ describe.skipIf(process.platform !== "darwin")("check-identity.sh", () => {
   });
 });
 
+// A running check build, bundled or bare, from any tree and for any session, holds the identity's
+// single-instance lock: a check's launch next to it would go to it. The lib finds each one, by pid
+// and executable, and never rlx's own app; the refusal names them and leaves them running. On
+// fakes in a temp folder: its ps lists only the test's own processes, and lsappinfo and pgrep
+// find only what the test says; the lock is the test's own, read with the real lsof.
+describe.skipIf(process.platform !== "darwin")("check-identity.sh finds a running check build, bundled or bare", () => {
+  let work;
+  let started;
+  let lock;
+  beforeEach(() => {
+    work = realpathSync(mkdtempSync(join(tmpdir(), "rlx-check-running-")));
+    const bin = join(work, "bin");
+    mkdirSync(bin);
+    started = [];
+    lock = join(work, "si.sock");
+    fakeLaunchServices(bin);
+    ownProcessList(bin, work);
+  });
+  afterEach(async () => {
+    await stopAll(started);
+    rmSync(work, { recursive: true, force: true });
+  });
+
+  /** A bash that sources the lib, with the test's lock for the identity's, and runs `body`. */
+  const run = (body, env = {}) =>
+    spawnSync("bash", ["-c", `set -euo pipefail; source "$LIB"; CHECK_SOCKET="$LOCK"; ${body}`], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${join(work, "bin")}:${process.env.PATH}`, LIB: lib, LOCK: lock, FAKE_ID: "", FAKE_PATH: "", FAKE_PID: "", ...env },
+    });
+  const found = (env) => run("check_builds_running", env).stdout;
+  const lines = (...children) =>
+    children
+      .sort((a, b) => a.pid - b.pid)
+      .map((child) => `${child.pid} ${comm(child.pid)}\n`)
+      .join("");
+
+  it("finds a check build running bare from a target folder, or bundled under any name, wherever it lies; never rlx's own, bundled or bare, nor the owner's app", async () => {
+    const bare = await runningBinary(started, join(work, "a tree", "src-tauri", "target", "release", "rlxapp"), `the config: ${CHECK_ID}`);
+    const copy = fakeBundle(join(work, "some where"), "Check Copy", CHECK_ID, CHECK_ID);
+    const bundled = await runningBinary(started, copy.exe, CHECK_ID);
+    // Not check builds: rlx's bare build and its bundle; a bundle labelled the check's whose
+    // binary was built as rlx; and the owner's rlx.app, running, whose binary even names the
+    // check identity (its bundle is rlx's).
+    await runningBinary(started, join(work, "b tree", "src-tauri", "target", "release", "rlxapp"), `the config: ${STOCK_ID}, ${STOCK_ID}.service`);
+    await runningBinary(started, fakeBundle(join(work, "builds"), "rlx", STOCK_ID, STOCK_ID).exe, STOCK_ID);
+    await runningBinary(started, fakeBundle(join(work, "relabelled"), "rlx-check", CHECK_ID, STOCK_ID).exe, STOCK_ID);
+    const owners = fakeBundle(join(work, "Applications"), "rlx", STOCK_ID, STOCK_ID);
+    const owner = await runningBinary(started, owners.exe, `${STOCK_ID} ${CHECK_ID}`);
+
+    expect(found()).toBe(lines(bare, bundled));
+    expect(found()).toContain(` ${join(work, "a tree", "src-tauri", "target", "release", "rlxapp")}\n`);
+    expect(started.every((child) => alive(child.pid))).toBe(true);
+    // Gone, it is no longer found.
+    await stop(bare);
+    expect(found()).toBe(lines(bundled));
+    expect(alive(owner.pid)).toBe(true);
+  });
+
+  it("finds whatever holds the lock, however it was started, and not a lock file left behind", async () => {
+    // A listener on the test's lock, started by node's path: ps names no check build there, and
+    // only the lock leads to it. Nothing connects to it.
+    const holder = spawn(process.execPath, ["-e", "require('net').createServer().listen(process.argv[1])", lock], { stdio: "ignore" });
+    started.push(holder);
+    await until(() => existsSync(lock) && found() !== "");
+    expect(found()).toBe(`${holder.pid} ${comm(holder.pid)}\n`);
+    // Killed, it leaves the socket file: nothing listens on it, so nothing is found.
+    await stop(holder);
+    expect(existsSync(lock)).toBe(true);
+    expect(found()).toBe("");
+  });
+
+  it("finds an app registered as the check identity, or a process inside an rlx-check.app; never rlx itself", async () => {
+    const inBundle = "/x/rlx-check.app/Contents/MacOS/rlxapp";
+    const check = await sleeper(started, inBundle);
+    const owner = await sleeper(started, "/Applications/rlx.app/Contents/MacOS/rlxapp");
+    expect(found({ FAKE_ID: CHECK_ID, FAKE_PID: String(check.pid) })).toBe(`${check.pid} ${inBundle}\n`);
+    expect(found({ FAKE_PATH: inBundle, FAKE_PID: String(check.pid) })).toBe(`${check.pid} ${inBundle}\n`);
+    expect(found({ FAKE_ID: STOCK_ID, FAKE_PATH: "/Applications/rlx.app/Contents/MacOS/rlxapp", FAKE_PID: String(owner.pid) })).toBe("");
+    expect(found()).toBe("");
+  });
+
+  it("refuses while one runs, from inside $( ) too, naming it by pid and path and leaving it running; goes on once none runs", async () => {
+    const path = join(work, "a tree", "src-tauri", "target", "release", "rlxapp");
+    const bare = await runningBinary(started, path, CHECK_ID);
+    for (const body of ["refuse_running_check t; echo went on", "set +e; x=$(refuse_running_check t); echo went on"]) {
+      const result = run(body);
+      expect({ status: result.status, stdout: result.stdout }).toEqual({ status: 2, stdout: "" });
+      expect(result.stderr).toContain("t: an rlx-check is running");
+      expect(result.stderr).toContain(`\n  pid ${bare.pid}: ${path}\n`);
+      expect(result.stderr).toContain("A check never stops or signals an app it didn't start.");
+    }
+    expect(alive(bare.pid)).toBe(true);
+    await stop(bare);
+    expect(run("refuse_running_check t; echo went on").stdout).toBe("went on\n");
+    // It looks for every check build itself: handed anything else, it refuses.
+    const handed = run(`refuse_running_check t "${STOCK_ID}"; echo went on`);
+    expect({ status: handed.status, stdout: handed.stdout, refused: handed.stderr.includes(REFUSED) }).toEqual({ status: 2, stdout: "", refused: true });
+  });
+});
+
 // Each check script, handed rlx itself, refuses (exit 2) before it launches, builds or asks anything.
 describe.skipIf(process.platform !== "darwin")("every check script refuses rlx's own identity", () => {
   let work;
   let marks;
   let stock;
   let bare;
+  let started;
 
   beforeEach(() => {
-    work = mkdtempSync(join(tmpdir(), "rlx-check-scripts-"));
+    work = realpathSync(mkdtempSync(join(tmpdir(), "rlx-check-scripts-")));
     marks = join(work, "marks");
     mkdirSync(marks);
     const bin = join(work, "bin");
     mkdirSync(bin);
+    started = [];
     // Anything that would launch, build or drive leaves a mark. lsappinfo and pgrep find the app
-    // of bundle id $FAKE_ID, from $FAKE_PATH; nothing by default.
+    // of bundle id $FAKE_ID, from $FAKE_PATH, as pid $FAKE_PID; nothing by default. ps lists only
+    // the test's own processes, and lsof finds the lock held by $FAKE_LOCK_HOLDER.
     for (const tool of ["open", "osascript", "tmux", "npm", "screencapture"]) {
       writeExecutable(join(bin, tool), `#!/bin/sh\necho "$0 $*" >> "${marks}/${tool}"\nexit 1\n`);
     }
-    writeExecutable(join(bin, "lsappinfo"), '#!/bin/sh\n[ -n "$FAKE_ID" ] && [ "$2" = "bundleID=$FAKE_ID" ] && echo \'ASN:0x0-0x1-"app":\'\nexit 0\n');
-    writeExecutable(
-      join(bin, "pgrep"),
-      '#!/bin/sh\nif [ -n "$FAKE_PATH" ] && printf "%s\\n" "$FAKE_PATH" | grep -qE -- "$2"; then echo "4242 $FAKE_PATH"; exit 0; fi\nexit 1\n',
-    );
+    fakeLaunchServices(bin);
+    onlyOwnProcesses(bin, work);
     stock = fakeBundle(work, "rlx", STOCK_ID, `${STOCK_ID}\necho ran >> "${marks}/app"`);
     bare = fakeBinary(work, "rlxapp", `${STOCK_ID}\necho ran >> "${marks}/app"`);
   });
-  afterEach(() => rmSync(work, { recursive: true, force: true }));
+  afterEach(async () => {
+    await stopAll(started);
+    rmSync(work, { recursive: true, force: true });
+  });
 
   const env = (running = {}) => ({
     ...process.env,
@@ -173,6 +286,8 @@ describe.skipIf(process.platform !== "darwin")("every check script refuses rlx's
     RLX_INSTALL_DIR: join(work, "Applications"),
     FAKE_ID: "",
     FAKE_PATH: "",
+    FAKE_PID: "",
+    FAKE_LOCK_HOLDER: "",
     ...running,
   });
 
@@ -205,23 +320,58 @@ describe.skipIf(process.platform !== "darwin")("every check script refuses rlx's
     });
   }
 
-  // The test builds' scripts and measure-budgets.sh check for a running rlx-check (it would take
-  // their launch: the single-instance lock is the identity's), never for rlx itself, which they
-  // may run next to.
-  for (const script of ["mac-dashboard-idle.sh", "mac-fleet-idle.sh", "mac-terminal-check.sh", "measure-budgets.sh"]) {
-    it(`${script}: refuses while an rlx-check runs, and goes on while rlx itself runs`, () => {
-      const app = script === "measure-budgets.sh" ? stock.app : bare;
-      const run = (running) => spawnSync("bash", [join(scripts, script), "--app", app], { encoding: "utf8", env: env(running) });
-      const check = { FAKE_ID: CHECK_ID, FAKE_PATH: "/x/rlx-check.app/Contents/MacOS/rlxapp" };
-      for (const found of [check, { FAKE_ID: check.FAKE_ID }, { FAKE_PATH: check.FAKE_PATH }]) {
-        const result = run(found);
-        expect([result.status, result.stderr.includes("rlx-check is running"), result.stderr.includes(REFUSED)]).toEqual([2, true, false]);
-      }
-      // rlx itself running: past the running check, to the identity check (this binary is rlx's).
-      for (const found of [{ FAKE_ID: STOCK_ID, FAKE_PATH: "/Applications/rlx.app/Contents/MacOS/rlxapp" }, {}]) {
+  // Every check script checks for a running rlx-check, bundled or bare, from any tree (it would
+  // take their launch: the single-instance lock is the identity's), never for rlx itself, which
+  // they may run next to. It names what it found by pid and path, and leaves it running.
+  for (const script of checkScripts) {
+    it(`${script}: refuses while an rlx-check runs, bundled or bare, and goes on while rlx itself runs`, async () => {
+      // mac-window-shot.sh vets its bundle first, so it gets a check build's.
+      const args = {
+        "mac-native-check.sh": ["--app", stock.app],
+        "mac-window-shot.sh": [fakeBundle(join(work, "to-shoot"), "rlx-check", CHECK_ID, CHECK_ID).app, join(work, "shot.png")],
+        "measure-budgets.sh": ["--app", stock.app],
+      }[script] ?? ["--app", bare];
+      const run = (running) => spawnSync("bash", [join(scripts, script), ...args], { encoding: "utf8", env: env(running) });
+      const refusedFor = async (child, path, running = {}) => {
+        const result = run(running);
+        expect({ status: result.status, stdout: result.stdout, refused: result.stderr.includes(REFUSED) }).toEqual({ status: 2, stdout: "", refused: false });
+        expect(result.stderr).toContain("an rlx-check is running");
+        expect(result.stderr).toContain(`\n  pid ${child.pid}: ${path}\n`);
+        expect(alive(child.pid)).toBe(true);
+      };
+
+      // Bare, as the test builds' scripts run it, from another tree's target folder; and bundled,
+      // under another name, elsewhere: each found by its executable.
+      const tree = join(work, "other tree", "src-tauri", "target", "release", "rlxapp");
+      const bareCheck = await runningBinary(started, tree, CHECK_ID);
+      await refusedFor(bareCheck, tree);
+      await stop(bareCheck);
+      const copy = fakeBundle(join(work, "elsewhere"), "Some Copy", CHECK_ID, CHECK_ID);
+      const bundled = await runningBinary(started, copy.exe, CHECK_ID);
+      await refusedFor(bundled, copy.exe);
+      await stop(bundled);
+      // By LaunchServices (lsappinfo, or a process inside an rlx-check.app), or as the lock's
+      // holder, however it was started (here by a bare name, which no path leads back to).
+      const inBundle = "/x/rlx-check.app/Contents/MacOS/rlxapp";
+      const registered = await sleeper(started, inBundle);
+      await refusedFor(registered, inBundle, { FAKE_ID: CHECK_ID, FAKE_PID: String(registered.pid) });
+      await refusedFor(registered, inBundle, { FAKE_PATH: inBundle, FAKE_PID: String(registered.pid) });
+      const holder = await sleeper(started, "rlxapp");
+      await refusedFor(holder, "rlxapp", { FAKE_LOCK_HOLDER: String(holder.pid) });
+      expect(readdirSync(marks)).toEqual([]);
+      if (script === "mac-window-shot.sh") return;
+
+      // rlx itself running, by LaunchServices and from its rlx.app (whose binary even names the
+      // check identity), and rlx's bare build: past the running check, to the identity check
+      // (this binary is rlx's).
+      const owners = fakeBundle(join(work, "Applications"), "rlx", STOCK_ID, `${STOCK_ID} ${CHECK_ID}`);
+      const owner = await runningBinary(started, owners.exe, `${STOCK_ID} ${CHECK_ID}`);
+      await runningBinary(started, join(work, "stock tree", "src-tauri", "target", "release", "rlxapp"), STOCK_ID);
+      for (const found of [{ FAKE_ID: STOCK_ID, FAKE_PATH: "/Applications/rlx.app/Contents/MacOS/rlxapp", FAKE_PID: String(owner.pid) }, {}]) {
         const result = run(found);
         expect([result.status, result.stderr.includes("is running"), result.stderr.includes(REFUSED)]).toEqual([2, false, true]);
       }
+      expect(alive(owner.pid)).toBe(true);
       expect(readdirSync(marks)).toEqual([]);
     });
   }
@@ -309,6 +459,8 @@ const FORMS = {
     return a.length >= 1;
   },
   start_check_app: (a) => a.length >= 2 && envWords(a, 2),
+  // The script's name alone: the lib looks for every check build itself.
+  refuse_running_check: (a) => a.length === 1 && /^[a-z][a-z-]*$/.test(a[0]),
   // A private server or home only: tmux -L "$SERVER", or -S with a socket in the run's own
   // "$tmux_dir"; rlxd with AISQUARE_HOME unset and its own RLX_HOME.
   run_test_tool: (a) => {
@@ -329,7 +481,7 @@ const FORMS = {
 };
 
 // What each form takes, and where to go instead, for a finding's message.
-const THROUGH_THE_LIB = "launch, find, drive or signal the app through the lib (open_check_app, start_check_app, check_app_pids, is_check_app, stop_check_app, end_check_app, check_app_do, system_events, run_test_tool, end_test_server)";
+const THROUGH_THE_LIB = "launch, find, drive or signal the app through the lib (open_check_app, start_check_app, check_app_pids, is_check_app, stop_check_app, end_check_app, check_app_do, system_events, run_test_tool, end_test_server, refuse_running_check)";
 const HINTS = {
   kill: "kill takes only -0 here: end the app with stop_check_app or end_check_app, a test server with end_test_server",
   pgrep: 'pgrep takes only -P "$app_pid" -x tmux or -x WindowServer: find the app with check_app_pids',
@@ -348,6 +500,7 @@ const HINTS = {
   awk: "awk takes no system(, getline or pipe",
   open_check_app: "open_check_app takes the bundle, then only -n, -F, --env NAME=value and --t0 <file>",
   start_check_app: "start_check_app takes the binary and its log, then only -u NAME and NAME=value",
+  refuse_running_check: "refuse_running_check takes only the script's name: it looks for every check build itself",
   run_test_tool: 'run_test_tool runs tmux only on -L "$SERVER" or -S "$tmux_dir/…" with no -L or -S after it, and rlxd only with -u AISQUARE_HOME (not set again) and RLX_HOME=',
   system_events: "system_events names a process only as ($SE_PROCESS), and sends no keystroke, click at a point, or key code but 53",
 };
@@ -436,6 +589,14 @@ describe("every check script launches, finds, drives and signals the app only th
     ["kill the app", "mac-dashboard-idle.sh", '  stop_check_app "$app_pid" "$app"\n', '  kill "$app_pid"\n'],
     ["a lookup of rlx", "mac-window-shot.sh", 'app_pid=$(check_app_pids "$bin" | head -1)', "app_pid=$(pgrep -nf rlx.app)"],
     ["open", "mac-window-shot.sh", 'open_check_app "$app" -n -F', 'open -n -F "$app"'],
+    // A running check build is looked for only through the lib (refuse_running_check), which
+    // finds it however it runs, and never wakes it.
+    ["the running-check refusal handed what to look for", "mac-fleet-idle.sh", "refuse_running_check fleet-idle\n", 'refuse_running_check fleet-idle "$app"\n'],
+    ["the running-check refusal handed rlx's identity", "mac-native-check.sh", "  refuse_running_check mac-native-check\n", '  refuse_running_check mac-native-check "$STOCK_ID"\n'],
+    ["a running check looked up by pgrep", "mac-terminal-check.sh", "refuse_running_check terminal-check\n", "pgrep -f /target/release/rlxapp >/dev/null && exit 2\n"],
+    ["a running check looked up by lsappinfo", "mac-window-shot.sh", "refuse_running_check mac-window-shot\n", 'lsappinfo find "bundleID=$CHECK_ID"\n'],
+    ["the lock's holder looked up by lsof", "mac-dashboard-idle.sh", "refuse_running_check dashboard-idle\n", 'lsof -t "/tmp/studio_aisquare_rlx_check_si.sock" && exit 2\n'],
+    ["the lock connected to, which wakes the app that holds it", "measure-budgets.sh", "refuse_running_check measure-budgets\n", "nc -U /tmp/studio_aisquare_rlx_check_si.sock </dev/null || true\n"],
     // Past what the lib passes on: another file or app to open, or a command for env to run.
     ["rlx's build as open_check_app's second file", "mac-native-check.sh", LAUNCH, `${LAUNCH} "$STOCK_BUNDLE"`],
     ["open_check_app -a rlx", "mac-native-check.sh", LAUNCH, `${LAUNCH} -a rlx`],
@@ -521,7 +682,39 @@ describe("every check script launches, finds, drives and signals the app only th
       expect(findings(source.replace(from, to))).not.toEqual([]);
     });
   }
+
+  // Before its first launch, each refuses a running check build, bundled or bare, from any tree:
+  // that launch would go to it.
+  for (const script of checkScripts) {
+    it(`${script}: refuses a running check build before its first launch`, () => {
+      expect(runningCheckBeforeLaunch(read(script))).toEqual([]);
+    });
+  }
+  // [what, script, the change]
+  const orderMutants = [
+    ["no running-check refusal", "mac-fleet-idle.sh", (s) => s.replace("refuse_running_check fleet-idle\n", "")],
+    ["no running-check refusal", "mac-native-check.sh", (s) => s.replace("  refuse_running_check mac-native-check\n", "")],
+    ["the running-check refusal after the launch", "mac-terminal-check.sh", (s) => s.replace("refuse_running_check terminal-check\n", "").replace("app_pid=$CHECK_APP_PID\n", "app_pid=$CHECK_APP_PID\nrefuse_running_check terminal-check\n")],
+  ];
+  for (const [what, script, change] of orderMutants) {
+    it(`${script}: finds ${what}`, () => {
+      const source = read(script);
+      const changed = change(source);
+      expect(changed).not.toBe(source);
+      expect(runningCheckBeforeLaunch(changed)).not.toEqual([]);
+    });
+  }
 });
+
+/** A finding unless the script refuses a running check build (refuse_running_check) on a line before its first launch. */
+function runningCheckBeforeLaunch(source) {
+  const lines = source.split("\n");
+  const at = (re) => lines.findIndex((l) => !/^\s*#/.test(l) && re.test(l));
+  const refused = at(/^\s*refuse_running_check [a-z][a-z-]*$/);
+  const launch = at(/^\s*(open_check_app|start_check_app)\s/);
+  if (refused < 0) return ["no refuse_running_check"];
+  return launch < 0 || refused < launch ? [] : [`refuse_running_check on line ${refused + 1}, after the first launch on line ${launch + 1}`];
+}
 
 // Each launch gives the app a stand-in rlx first on its PATH and no login shell (SHELL empty):
 // the app asks rlx for fleet.host whatever server it shows, and a login shell would put the real
@@ -595,6 +788,25 @@ describe("every check script gives the app a stand-in rlx and no login shell", (
 function fakeApp(path, id, body) {
   writeExecutable(path, `#!/bin/bash\n# ${id}\n${body}\n`);
   return path;
+}
+
+/** A binary at that path whose bytes hold `id`, running: /bin/sleep under its path. */
+async function runningBinary(started, path, id) {
+  mkdirSync(dirname(path), { recursive: true });
+  fakeApp(path, id, 'exec -a "$0" /bin/sleep 600');
+  const child = spawn(path, [], { stdio: "ignore" });
+  started.push(child);
+  await until(() => comm(child.pid) === path);
+  return child;
+}
+
+/** lsappinfo and pgrep that find the app of bundle id $FAKE_ID, or from $FAKE_PATH, as pid $FAKE_PID; nothing by default. */
+function fakeLaunchServices(bin) {
+  writeExecutable(
+    join(bin, "lsappinfo"),
+    '#!/bin/sh\ncase "$1" in\n  find) [ -n "$FAKE_ID" ] && [ "$2" = "bundleID=$FAKE_ID" ] && echo \'ASN:0x0-0x1-"app":\' ;;\n  info) [ -n "$FAKE_ID" ] && echo "    pid = $FAKE_PID token=[pid=$FAKE_PID]" ;;\nesac\nexit 0\n',
+  );
+  writeExecutable(join(bin, "pgrep"), '#!/bin/sh\nif [ -n "$FAKE_PATH" ] && printf "%s\\n" "$FAKE_PATH" | grep -qE -- "$2"; then if [ "$1" = -fl ]; then echo "$FAKE_PID $FAKE_PATH"; else echo "$FAKE_PID"; fi; exit 0; fi\nexit 1\n');
 }
 
 /** Whether the pid is alive. */
@@ -717,11 +929,6 @@ describe.skipIf(process.platform !== "darwin")("check-identity.sh launches, find
     expect(alive(decoy.pid)).toBe(true);
   });
 
-  /** ps's executable path for the pid. */
-  const comm = (pid) => spawnSync("ps", ["-o", "comm=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();
-  const until = async (done) => {
-    for (let i = 0; i < 100 && !done(); i++) await new Promise((r) => setTimeout(r, 20));
-  };
   /** A check build, running: /bin/sleep under its bundle executable's path. */
   async function runningCheck() {
     const check = fakeBundle(work, "rlx-check", CHECK_ID, CHECK_ID);
@@ -934,6 +1141,7 @@ describe.skipIf(process.platform !== "darwin")("the test builds' scripts launch 
     for (const tool of ["open", "osascript", "npm", "screencapture"]) writeExecutable(join(bin, tool), `#!/bin/sh\necho "$*" >> "${marks}/${tool}"\nexit 1\n`);
     writeExecutable(join(bin, "lsappinfo"), "#!/bin/sh\nexit 0\n");
     writeExecutable(join(bin, "pgrep"), "#!/bin/sh\nexit 1\n");
+    onlyOwnProcesses(bin, work);
     // What the app would run as rlx, and what it answers; and whether it would read a login shell.
     check = fakeApp(
       join(work, "rlxapp"),
@@ -990,6 +1198,7 @@ describe.skipIf(process.platform !== "darwin")("measure-budgets.sh launches the 
     for (const tool of ["osascript", "tmux", "npm", "screencapture"]) writeExecutable(join(bin, tool), `#!/bin/sh\necho "$*" >> "${marks}/${tool}"\nexit 1\n`);
     writeExecutable(join(bin, "lsappinfo"), "#!/bin/sh\nexit 0\n");
     writeExecutable(join(bin, "pgrep"), "#!/bin/sh\nexit 1\n");
+    onlyOwnProcesses(bin, work);
     writeExecutable(join(bin, "rlx"), `#!/bin/sh\necho "$*" >> "${marks}/real-rlx"\necho '{"fleet.host": "tmux"}'\n`);
     writeExecutable(
       join(bin, "open"),

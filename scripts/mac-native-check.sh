@@ -19,12 +19,12 @@
 # the app's own windows with `screencapture -l <windowid>`. It never takes a full-screen capture
 # and never builds a DMG (building one opens Finder windows).
 #
-# It never touches a running rlx-check: if one runs (by bundle id through lsappinfo, or as any
-# process inside an rlx-check.app bundle), it refuses and exits 2 before it builds or launches
-# anything. rlx itself may run meanwhile: the check runs next to it and never drives it. With
-# --install it refuses while rlx itself runs too. --dry-run runs only those checks, prints the
-# plan, and exits. RLX_INSTALL_DIR overrides /Applications for --install, for the script's own
-# test.
+# It never touches a running rlx-check: if one runs, bundled or bare, from any tree (whatever
+# holds the check identity: scripts/lib/check-identity.sh, check_builds_running), it refuses with
+# its pid and path and exits 2 before it builds or launches anything. rlx itself may run
+# meanwhile: the check runs next to it and never drives it. With --install it refuses while rlx
+# itself runs too. --dry-run runs only those checks, prints the plan, and exits. RLX_INSTALL_DIR
+# overrides /Applications for --install, for the script's own test.
 #
 # What it does:
 #   1. builds the check build:
@@ -119,12 +119,7 @@ INSTALL_DIR=${RLX_INSTALL_DIR:-/Applications}
 
 refuse_if_running() {
   local found
-  found=$(app_running "$CHECK_ID" "$CHECK_NAME")
-  if [[ -n "$found" ]]; then
-    echo "mac-native-check: $CHECK_NAME is running ($found)." >&2
-    echo "Quit it first. This script never launches next to, or drives, a running $CHECK_NAME." >&2
-    exit 2
-  fi
+  refuse_running_check mac-native-check
   if ((install)); then
     found=$(app_running "$STOCK_ID" rlx)
     if [[ -n "$found" ]]; then

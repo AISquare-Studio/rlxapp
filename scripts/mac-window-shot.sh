@@ -14,8 +14,9 @@
 # with CGWindowList (scripts/lib/mac-windows.js), and captures ONLY that window with
 # `screencapture -l <id>`. It never takes a full-screen capture, and it quits the app after.
 #
-# It never touches a running app of the bundle's identity: if one is running (by bundle id), it
-# exits 2 before launching.
+# It never touches a running app of the bundle's identity: if one is running, bundled or bare,
+# from any tree (scripts/lib/check-identity.sh, check_builds_running), it exits 2 before
+# launching, with its pid and path.
 #
 # Exit codes: 0 the PNG is written; 3 macOS refused the capture (the process lacks Screen
 # Recording; the preflight says which); 1 anything else (no window, no first paint).
@@ -35,10 +36,7 @@ out=$2
 require_check_app mac-window-shot "$app"
 bin="$app/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")"
 
-if [[ -n "$(app_running "$CHECK_ID" "$CHECK_NAME")" ]]; then
-  echo "mac-window-shot: $CHECK_ID is already running; not launching another" >&2
-  exit 2
-fi
+refuse_running_check mac-window-shot
 
 echo "mac-window-shot: preflight $(osascript -l JavaScript "$JXA" preflight $$)"
 

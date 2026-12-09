@@ -7,6 +7,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, w
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { onlyOwnProcesses } from "./lib/running-fakes.mjs";
 
 const script = resolve(__dirname, "mac-fleet-idle.sh");
 const source = readFileSync(script, "utf8");
@@ -133,6 +134,7 @@ describe.skipIf(process.platform !== "darwin")("mac-fleet-idle.sh refuses a run 
     // Nothing is found running, and tmux is a stand-in: the run stops at the missing test build.
     const bin = join(work, "bin");
     mkdirSync(bin);
+    onlyOwnProcesses(bin, work);
     for (const [tool, body] of [
       ["lsappinfo", "exit 0"],
       ["pgrep", "exit 1"],

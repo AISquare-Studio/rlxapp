@@ -46,7 +46,8 @@
 # real rlx and the owner's rlx home. It kills that server and removes its temp dir when it ends,
 # however it ends. The driver (scripts/lib/dashboard-idle-drive.js) opens Main from the sidebar, makes
 # storage writes no-ops, and logs the tiles' repaints and the IPC calls in each state. It refuses
-# to run while an rlx-check is running (rlx itself may run: the check build is a separate app).
+# to run while an rlx-check is running, bundled or bare, from any tree (rlx itself may run: the
+# check build is a separate app).
 #
 # Measures (as scripts/mac-fleet-idle.sh does): CPU as ps cputime over the sample, in % of one
 # core, for the app, its WebKit processes (WebContent, GPU and the rest apart), its tmux control
@@ -94,10 +95,7 @@ die() { printf 'dashboard-idle: %s\n' "$*" >&2; exit 1; }
 
 [[ "$(uname -s)" == Darwin ]] || { echo "dashboard-idle: macOS only" >&2; exit 2; }
 TMUX_BIN=$(command -v tmux) || { echo "dashboard-idle: tmux not found" >&2; exit 2; }
-if [[ -n "$(app_running "$CHECK_ID" "$CHECK_NAME")" ]]; then
-  echo "dashboard-idle: an $CHECK_NAME is running; quit it first (this never touches a running app)" >&2
-  exit 2
-fi
+refuse_running_check dashboard-idle
 
 if ((build)); then
   npm run tauri build -- --no-bundle --features terminal-drive --config "$CHECK_CONFIG"

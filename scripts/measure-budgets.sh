@@ -159,11 +159,9 @@ if [[ -n $given ]]; then
   APP=$(cd "$given" && pwd -P)
 fi
 
-# Never next to a running rlx-check: a launch would go to it (the single-instance lock is the
-# identity's). rlx itself may run: the check build is a separate app.
-if [[ -n "$(app_running "$CHECK_ID" "$CHECK_NAME")" ]]; then
-  die "an $CHECK_NAME is running; quit it first (this never touches a running app)"
-fi
+# Never next to a running rlx-check, bundled or bare, from any tree: a launch would go to it (the
+# single-instance lock is the identity's). rlx itself may run: the check build is a separate app.
+refuse_running_check measure-budgets
 if [[ -n $given ]]; then
   require_check_app measure-budgets "$APP"
 fi

@@ -16,6 +16,10 @@ CHECK_CONFIG=src-tauri/tauri.check.conf.json
 CHECK_ID=studio.aisquare.rlx.check
 CHECK_NAME=rlx-check
 STOCK_ID=studio.aisquare.rlx
+# The check identity's single-instance lock (tauri-plugin-single-instance on macOS: /tmp/<the
+# identifier, its . and - as _>_si.sock). Whichever check build runs listens on it, and a launch
+# that reaches it hands its arguments over and exits at once.
+CHECK_SOCKET=/tmp/studio_aisquare_rlx_check_si.sock
 
 # The owner's app data: every place macOS, WebKit and Tauri keep rlx's (STOCK_ID's).
 STOCK_DATA=(
@@ -30,7 +34,8 @@ STOCK_DATA=(
 
 # app_running <bundle id> <product name>: a running app of that identity, by bundle id through
 # lsappinfo, or as any process inside a <product name>.app bundle (the build directory's,
-# /Applications', or another copy). Prints what it found, or nothing.
+# /Applications', or another copy). Prints what it found, or nothing. For rlx itself
+# (mac-native-check.sh's --install); a check build, bundled or bare, is check_builds_running's.
 app_running() {
   local asn procs
   asn=$(lsappinfo find "bundleID=$1" 2>/dev/null || true)
@@ -52,7 +57,13 @@ bundle_id() {
 # The functions below run it on the exact path they are given, each time, right before they
 # launch, find or signal anything: a script launches, finds and ends the app only through them.
 require_check_app() {
-  local who=$1 target=${2%/} bundle="" bin="" id
+  check_build "$2" || refuse_app "$1" "$CHECK_FAULT"
+}
+# check_build <app.app | binary>: require_check_app's test, without the end: 0 for a check build;
+# otherwise 1, with why in CHECK_FAULT.
+check_build() {
+  local target=${1%/} bundle="" bin="" id
+  CHECK_FAULT=""
   case "$target" in
     *.app) bundle=$target ;;
     *.app/Contents/MacOS/*) bundle=${target%%.app/Contents/MacOS/*}.app bin=$target ;;
@@ -61,13 +72,72 @@ require_check_app() {
   if [[ -n "$bundle" ]]; then
     id=$(bundle_id "$bundle")
     if [[ "$id" != "$CHECK_ID" ]]; then
-      refuse_app "$who" "$bundle is ${id:-no app bundle}, not $CHECK_ID"
+      CHECK_FAULT="$bundle is ${id:-no app bundle}, not $CHECK_ID"
+      return 1
     fi
     [[ -n "$bin" ]] || bin="$bundle/Contents/MacOS/$(plutil -extract CFBundleExecutable raw -o - "$bundle/Contents/Info.plist" 2>/dev/null || true)"
   fi
-  if [[ ! -f "$bin" ]] || ! LC_ALL=C grep -qaF "$CHECK_ID" "$bin"; then
-    refuse_app "$who" "$bin wasn't built as $CHECK_ID"
+  if [[ ! -f "$bin" ]] || ! LC_ALL=C grep -qaF "$CHECK_ID" "$bin" 2>/dev/null; then
+    CHECK_FAULT="$bin wasn't built as $CHECK_ID"
+    return 1
   fi
+}
+
+# check_builds_running: every running check build, bundled or bare, as "<pid> <executable>" lines
+# by pid. A check build that runs, from any tree and for any session, holds the identity's
+# single-instance lock (CHECK_SOCKET): a launch next to it hands its arguments to it (which shows
+# its window) and exits at once, so the check would measure, drive or end that app, not its own.
+# Found by:
+#   - its executable: each process whose executable (ps) passes check_build, as require_check_app
+#     vets a path: a bare binary (target/*/rlxapp) that holds CHECK_ID, or one in a bundle whose
+#     identifier is CHECK_ID, wherever it lies. rlx's own app never passes (its bundle is
+#     STOCK_ID's, and nothing rlx is built from names CHECK_ID), and the owner's
+#     /Applications/rlx.app isn't even read; nor is what macOS seals (/System, /usr but
+#     /usr/local, /bin, /sbin), where no build can be.
+#   - the lock: whatever listens on CHECK_SOCKET, however it was started (lsof, by the socket's
+#     path; nothing connects to it, which would wake the app).
+#   - LaunchServices: an app registered as CHECK_ID (lsappinfo), or any process inside a
+#     CHECK_NAME.app bundle (pgrep).
+# It only reads: it never connects to, signals or stops what it finds.
+check_builds_running() {
+  local pids="" procs exe pid asn passed=$'\n'
+  for asn in $(lsappinfo find "bundleID=$CHECK_ID" 2>/dev/null | LC_ALL=C grep -oE 'ASN:0x[0-9A-Fa-f]+-0x[0-9A-Fa-f]+-' || true); do
+    pids+=" $(lsappinfo info -only pid "$asn" 2>/dev/null | LC_ALL=C sed -nE 's/^(.*[^A-Za-z_])?pid = ([0-9]+).*$/\2/p' || true)"
+  done
+  pids+=" $(pgrep -f "/$CHECK_NAME\\.app/Contents/MacOS/" 2>/dev/null || true)"
+  pids+=" $(lsof -nP -t -- "$CHECK_SOCKET" 2>/dev/null || true)"
+  # Each process's executable, by the path it was started by, outside the sealed system and the
+  # owner's rlx.app; each path vetted once.
+  procs=$(ps -axo pid=,comm= | LC_ALL=C awk '{
+    pid = $1; sub(/^ *[0-9]+ /, "")
+    if ($0 !~ /^\// || $0 ~ /^\/(System|bin|sbin)\// || ($0 ~ /^\/usr\// && $0 !~ /^\/usr\/local\//) || index($0, "/Applications/rlx.app/") == 1) next
+    print pid " " $0
+  }')
+  while IFS= read -r exe; do
+    if [[ -n "$exe" ]] && check_build "$exe"; then passed+="$exe"$'\n'; fi
+  done < <(printf '%s\n' "$procs" | LC_ALL=C sed 's/^[0-9]* //' | LC_ALL=C sort -u)
+  while IFS=' ' read -r pid exe; do
+    case "$passed" in *$'\n'"$exe"$'\n'*) pids+=" $pid" ;; esac
+  done <<<"$procs"
+  # Each once, with its executable now; one that has exited since runs no more.
+  for pid in $(printf '%s\n' $pids | LC_ALL=C grep -E '^[0-9]+$' | sort -un || true); do
+    exe=$(ps -o comm= -p "$pid" 2>/dev/null || true)
+    if [[ -n "$exe" ]]; then echo "$pid $exe"; fi
+  done
+}
+
+# refuse_running_check <who>: ends the script (exit 2) while a check build runs
+# (check_builds_running), naming each one's pid and executable. It never touches one: a check
+# launches next to none, and stops or signals only the app it started.
+refuse_running_check() {
+  local found
+  if (($# != 1)); then refuse refuse_running_check "it takes only the script's name, and looks for every check build itself"; fi
+  found=$(check_builds_running)
+  [[ -n "$found" ]] || return 0
+  echo "$1: an $CHECK_NAME is running, so a launch now would go to it (the single-instance lock is the check identity's), and this check would test that app, not its own:" >&2
+  printf '%s\n' "$found" | LC_ALL=C sed -E 's/^([0-9]+) /  pid \1: /' >&2
+  echo "Quit it, or let its run end, first. A check never stops or signals an app it didn't start." >&2
+  end_script
 }
 refuse_app() {
   echo "$1: $2." >&2
