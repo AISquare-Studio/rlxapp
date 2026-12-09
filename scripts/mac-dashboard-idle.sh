@@ -21,13 +21,17 @@
 #                    the times come from its own Time: stamps). A rendering update, however
 #                    small, wakes it and lifts its footprint for about a second, so the trace shows
 #                    whether the tiles still repaint while they run. The report gives its floor,
-#                    median and peak per state and how many seconds it spent above twice its floor;
-#                    with --report, the series goes to <file>.gpu.tsv
+#                    median and peak per state, and each state's seconds above one level for the
+#                    whole run, set once all three are in: twice the run's lowest sample, which
+#                    the hidden state gives. It prints the level, and says so when no hidden sample
+#                    set it, as the level may then be too high. With --report, the series goes to
+#                    <file>.gpu.tsv
 #   --ab N           then N rounds of the window shown for 10 s and hidden for 10 s (each after 3 s
 #                    to settle), with WindowServer's CPU and the app's (app + WebKit) in each half.
 #                    The screen's other load swings from minute to minute; within a round it
 #                    mostly cancels, so the mean shown-minus-hidden difference, with its standard
-#                    error, is what drawing this window costs WindowServer
+#                    error, is what drawing this window costs WindowServer. The report lists each
+#                    round as well
 #   --report <file>  also write the report there
 #
 # It never touches the app's real data dir, rlx's fleet server (asq), rlx or ~/.rlx. The app is
@@ -204,6 +208,14 @@ samples="$work/samples.txt"
 : >"$samples"
 gpu_series="$work/gpu.tsv"
 : >"$gpu_series"
+# gpu_durations STATE: each of its GPU samples as MB, then the seconds it counts for. footprint
+# samples when it can, not every 0.5 s on the dot: each counts for the time until the next one by
+# their stamps (the last, for their mean gap), so the seconds are real.
+gpu_durations() {
+  awk -v state="$1" -F '\t' '
+    $1 == state { if (n++) print v "\t" ($2 - t); else first = $2; t = $2; v = $3 }
+    END { if (n) print v "\t" (n > 1 ? (t - first) / (n - 1) : 0) }' "$gpu_series"
+}
 sample() {
   local state=$1 h hc hg ho c ws a0 wc0 wg0 wo0 c0 s0 x0 a1 wc1 wg1 wo1 c1 s1 x1 t0 t1 total mem trace="" gpu=""
   pause 10 # the change of state settles
@@ -233,17 +245,12 @@ sample() {
     awk -v state="$state" '
       /^Time: / { split($3, hms, ":"); t = hms[1] * 3600 + hms[2] * 60 + hms[3]; if (t0 != "" && t < t0) t += 86400; if (t0 == "") t0 = t }
       /phys_footprint:/ && t0 != "" { printf "%s\t%.1f\t%.1f\n", state, t - t0, $2 / 1e6 }' "$work/gpu-$state.txt" >>"$gpu_series"
-    # footprint samples when it can, not every 0.5 s on the dot: each sample counts for the time
-    # until the next one by its stamps (the last, for their mean gap), so the seconds are real.
-    gpu=$(awk -v state="$state" -F '\t' '
-      $1 == state { if (n++) print v "\t" ($2 - t); else first = $2; t = $2; v = $3 }
-      END { if (n) print v "\t" (n > 1 ? (t - first) / (n - 1) : 0) }' "$gpu_series" | sort -n | awk -F '\t' '
-      { v[NR] = $1; d[NR] = $2; span += $2 }
+    # Its seconds above the run's level come once every state is in (gpu_level, below).
+    gpu=$(gpu_durations "$state" | sort -n | awk -F '\t' '
+      { v[NR] = $1 }
       END {
         if (NR == 0) { print "no samples"; exit }
-        floor = v[1]; above = 0
-        for (i = 1; i <= NR; i++) if (v[i] > 2 * floor) above += d[i]
-        printf "%.1f / %.1f / %.1f MB, %.1f s of %.0f above 2x", floor, v[int((NR + 1) / 2)], v[NR], above, span
+        printf "%.1f / %.1f / %.1f MB", v[1], v[int((NR + 1) / 2)], v[NR]
       }')
   elif ((gpu_trace)); then
     gpu="no GPU process"
@@ -265,6 +272,38 @@ check_app_do "$app_pid" "$app" hide
 sample hidden
 check_app_do "$app_pid" "$app" unhide
 sample background
+
+# The GPU process's seconds above one level for the whole run, set once every state is in: twice
+# the run's lowest sample, which is the hidden state's floor, where nothing draws. Against each
+# state's own floor, a state the tiles held high all through would read 0 s, as a quiet one does.
+# gpu_above: each state with its seconds above, as "S s of T".
+gpu_above="$work/gpu-above.tsv"
+: >"$gpu_above"
+gpu_level=""
+gpu_low=""
+gpu_low_state=""
+gpu_hidden=0
+gpu_seconds_above() {
+  local state
+  [[ -s $gpu_series ]] || return 0
+  read -r gpu_level gpu_low gpu_low_state gpu_hidden <<<"$(awk -F '\t' '
+    NR == 1 || $3 < low { low = $3; at = $1 }
+    $1 == "hidden" { hidden++ }
+    END { printf "%.1f %.1f %s %d", 2 * low, low, at, hidden }' "$gpu_series")"
+  for state in focused hidden background; do
+    gpu_durations "$state" | awk -F '\t' -v state="$state" -v level="$gpu_level" '
+      { span += $2; if ($1 > level + 0) above += $2 }
+      END { if (NR) printf "%s\t%.1f s of %.0f\n", state, above, span }' >>"$gpu_above"
+  done
+}
+if ((gpu_trace)); then
+  gpu_seconds_above
+  if [[ -n $gpu_level ]]; then
+    gpu_without=""
+    ((gpu_hidden)) || gpu_without="; no hidden sample set it, so it may be too high"
+    say "GPU process above $gpu_level MB (twice the run's lowest sample, $gpu_low MB, $gpu_low_state$gpu_without): $(awk -F '\t' '{ printf "%s%s %s", (NR > 1 ? ", " : ""), $1, $2 }' "$gpu_above")"
+  fi
+fi
 
 # --ab: shown, then hidden, 10 s each, N times; CPU % of one core in each half.
 rounds="$work/ab.txt"
@@ -307,7 +346,9 @@ report() {
     const fs = require("fs");
     const log = JSON.parse(process.argv[1]);
     const rows = fs.readFileSync(process.argv[2], "utf8").trim().split("\n").map((l) => l.split("\t"));
-    console.log("| State | Page saw | App % | WebContent % | GPU % | Other WebKit % | Watcher client % | tmux server % | Total % | WindowServer % | Total + WindowServer % | Memory MB | GPU process floor / median / peak | Tile repaints | IPC calls |");
+    // For each state, its GPU process seconds above the one level of the run (argv[4], MB).
+    const above = new Map(fs.readFileSync(process.argv[3], "utf8").split("\n").filter(Boolean).map((l) => l.split("\t")));
+    console.log("| State | Page saw | App % | WebContent % | GPU % | Other WebKit % | Watcher client % | tmux server % | Total % | WindowServer % | Total + WindowServer % | Memory MB | GPU process floor / median / peak, s above the level | Tile repaints | IPC calls |");
     console.log("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
     for (const [state, t0, t1, app, content, gpu, other, cli, srv, total, ws, mem, trace] of rows) {
       const inside = log.filter((e) => e.at >= Number(t0) && e.at <= Number(t1));
@@ -318,9 +359,10 @@ report() {
       const ipc = inside.filter((e) => e.what.startsWith("ipc "));
       const kinds = [...new Set(ipc.map((e) => e.what.slice(4)))].join(", ");
       const withWs = (Number(total) + Number(ws)).toFixed(2);
-      console.log(`| ${state} | ${seen} | ${app} | ${content} | ${gpu} | ${other} | ${cli} | ${srv} | ${total} | ${ws} | ${withWs} | ${mem} | ${trace} | ${repaints} | ${ipc.length}${kinds ? ` (${kinds})` : ""} |`);
+      const traced = above.has(state) ? `${trace}, ${above.get(state)} above ${process.argv[4]} MB` : trace;
+      console.log(`| ${state} | ${seen} | ${app} | ${content} | ${gpu} | ${other} | ${cli} | ${srv} | ${total} | ${ws} | ${withWs} | ${mem} | ${traced} | ${repaints} | ${ipc.length}${kinds ? ` (${kinds})` : ""} |`);
     }
-  ' "$log" "$samples"
+  ' "$log" "$samples" "$gpu_above" "$gpu_level"
   if ((ab)); then
     echo
     echo "Shown minus hidden, $ab rounds of 10 s each way (mean ± standard error, % of one core): what drawing this window costs."
@@ -339,16 +381,36 @@ report() {
       echo "(too few rounds)"
     else
       read -r mw ew wsm whm ma ea <<<"$stats"
+      # ps reads CPU time to 10 ms, so a 10 s half steps by 0.1 %: rounds that agree to within
+      # that give an error of 0.00, which is below what ps can tell, not none.
+      if [[ $ew == 0.00 ]]; then ew="<0.1 (below ps resolution)"; fi
+      if [[ $ea == 0.00 ]]; then ea="<0.1 (below ps resolution)"; fi
       echo "| | Shown − hidden | Shown / hidden (mean) |"
       echo "|---|---|---|"
       echo "| WindowServer | $mw ± $ew | $wsm / $whm |"
       echo "| App + WebKit | $ma ± $ea | |"
+      echo
+      echo "ps reads CPU time to 10 ms, so each half's value steps by 0.1 % of a core."
     fi
+    echo
+    echo "Each round (% of one core). WindowServer is the whole screen's: a round far from the others is other windows drawing, not this one."
+    echo
+    echo "| Round | WindowServer shown | App + WebKit shown | WindowServer hidden | App + WebKit hidden |"
+    echo "|---|---|---|---|---|"
+    local round ws_shown app_shown ws_hidden app_hidden
+    while read -r round ws_shown app_shown ws_hidden app_hidden; do
+      echo "| $round | $ws_shown | $app_shown | $ws_hidden | $app_hidden |"
+    done <"$rounds"
   fi
   if ((gpu_trace)) && [[ ! -s $gpu_series ]]; then
     echo
     echo "GPU process: no samples (no GPU process found in any state, or footprint read none)."
   elif ((gpu_trace)); then
+    echo
+    echo "GPU process level: $gpu_level MB, twice the run's lowest sample ($gpu_low MB, in the $gpu_low_state state). The table counts each state's seconds above this one level, so a state held high all through counts them all."
+    if ((gpu_hidden == 0)); then
+      echo "No sample came from the hidden state, where nothing draws, so the level may be too high and the seconds above it too few."
+    fi
     echo
     echo "GPU process phys_footprint, one mark a second (its highest sample; a space for a second with none), on a fixed scale: ▁ under 19 MB … █ 131 MB and over:"
     echo
