@@ -1,4 +1,6 @@
-//! The rlx home the engine adapter points rlxd at (its `AISQUARE_HOME`).
+//! The rlx home the engine adapter points rlxd at: its `RLX_HOME`, which rlxd reads first,
+//! with `AISQUARE_HOME` set to the same path ([`engine_env`]), as rlx tells every rlxd it
+//! starts. So neither variable, inherited, can lead rlxd anywhere else.
 //!
 //! The app never reads or writes the owner's real rlx home. Dev builds use a sandbox
 //! (`~/.rlx-sandbox`), and a configured home is refused if it IS the real home, or lies
@@ -7,8 +9,11 @@
 //! rlx's would be found ([`real_homes`]): `~/.rlx`, `~/.aisquare` (from before the rename; one
 //! is often a link to the other), and the home the one resolver gives for the environment
 //! ([`home::resolve`]: `RLX_HOME` or `AISQUARE_HOME` when set), unless that is the app's own
-//! sandbox. The engine adapter must take its home from [`resolve_engine_home`]; the UI's
-//! check (src/engine/adapter/home.ts) is only a friendly first pass.
+//! sandbox. A home the one resolver doesn't read back as itself is refused too: rlx's rule
+//! takes one that names `~/.aisquare` (a link to it while it isn't there) as the default home,
+//! so rlxd told it would open the real one. The engine adapter must take its home from
+//! [`resolve_engine_home`], and its rlxd's environment from [`engine_env`]; the UI's check
+//! (src/engine/adapter/home.ts) is only a friendly first pass.
 
 use crate::terminal::env::ToolEnv;
 use crate::terminal::home;
@@ -153,6 +158,14 @@ pub fn resolve_engine_home(
     }
     let expanded = expand(value, user_home).ok_or(HomeError::NotAbsolute)?;
     let candidate = canonical(&expanded);
+    // rlxd is told the home as both variables ([`engine_env`]) and reads them by the one rule
+    // ([`home::home_of`]), which takes a home that names `~/.aisquare` (a link to it that
+    // `canonical` can't follow because it isn't there, say) as the default home: the real one.
+    // So the home must read back as itself.
+    let told = Some(candidate.as_os_str());
+    if home::home_of(told, told, Some(user_home), None).as_deref() != Some(candidate.as_path()) {
+        return Err(HomeError::RealHome);
+    }
     let candidate_parts = folded(&candidate);
     let inside_real = real_homes(user_home, env)
         .iter()
@@ -162,6 +175,25 @@ pub fn resolve_engine_home(
         return Err(HomeError::RealHome);
     }
     Ok(candidate)
+}
+
+/// The environment the engine adapter starts rlxd with: `env` (the login shell's) with
+/// `RLX_HOME` set to the engine home ([`resolve_engine_home`]), and `AISQUARE_HOME` set to
+/// the same path, as rlx sets both for every rlxd it starts. A command made from it
+/// ([`ToolEnv::command`]) sets both, so whatever either variable says in `env` or in this
+/// process never reaches rlxd: a configured home that is the real one is refused first, and
+/// an inherited value is replaced. (Removing `AISQUARE_HOME` instead would leave an older
+/// reader of it the real `~/.aisquare`.)
+pub fn engine_env(
+    configured: Option<&str>,
+    user_home: &Path,
+    env: &ToolEnv,
+) -> Result<ToolEnv, HomeError> {
+    let home = resolve_engine_home(configured, user_home, env)?.into_os_string();
+    Ok(env
+        .clone()
+        .with(home::HOME_VAR, home.clone())
+        .with(home::LEGACY_HOME_VAR, home))
 }
 
 #[cfg(test)]
@@ -424,5 +456,208 @@ mod tests {
             resolve_engine_home(None, user, &env),
             Err(HomeError::RealHome)
         );
+    }
+
+    /// `path` as a link's target reads back: links and (Windows) short names resolved, without
+    /// Windows' `\\?\`.
+    fn final_path(path: &Path) -> PathBuf {
+        let resolved = path.canonicalize().unwrap();
+        match resolved
+            .to_str()
+            .and_then(|text| text.strip_prefix(r"\\?\"))
+        {
+            Some(plain) if !plain.starts_with("UNC") => PathBuf::from(plain),
+            _ => resolved,
+        }
+    }
+
+    /// A link at `at` to `target`, which need not be there: a symbolic link, or on Windows a
+    /// junction (`mklink /J`, which needs no privilege).
+    fn link(at: &Path, target: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, at).unwrap();
+        #[cfg(windows)]
+        {
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(at)
+                .arg(target)
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "mklink /J: {made:?}");
+        }
+    }
+
+    /// [`engine_env`] for `configured`; when it gives an environment, the engine home it tells
+    /// rlxd, checked: both variables name the home [`resolve_engine_home`] gives, a command made
+    /// from it sets both over whatever this process inherited, and rlxd, reading them by its own
+    /// rule (the pinned rlxd-client), is at that home.
+    fn told_to_rlxd(
+        configured: Option<&str>,
+        user: &Path,
+        env: &ToolEnv,
+    ) -> Result<PathBuf, HomeError> {
+        use std::ffi::OsStr;
+        let told = engine_env(configured, user, env)?;
+        let engine = resolve_engine_home(configured, user, env).unwrap();
+        let why = format!("{configured:?} in {env:?}");
+        let vars = [home::HOME_VAR, home::LEGACY_HOME_VAR];
+        for var in vars {
+            assert_eq!(told.get(var), Some(engine.as_os_str()), "{why}: {var}");
+        }
+        let command = told.command(Path::new("rlxd"));
+        let set: Vec<(&OsStr, Option<&OsStr>)> = command.get_envs().collect();
+        for var in vars {
+            assert!(
+                set.contains(&(OsStr::new(var), Some(engine.as_os_str()))),
+                "{why}: {var} in {set:?}"
+            );
+        }
+        let rlxd = rlxd_client::Home::from_values(
+            told.get(home::HOME_VAR).map(OsStr::to_owned),
+            told.get(home::LEGACY_HOME_VAR).map(OsStr::to_owned),
+            Some(user.to_path_buf()),
+            None,
+        )
+        .unwrap();
+        assert_eq!(rlxd.root(), engine, "{why}");
+        Ok(engine)
+    }
+
+    #[test]
+    fn an_inherited_home_variable_naming_the_real_home_never_reaches_rlxd() {
+        use std::ffi::OsString;
+        let home = FakeHome::new("inherited");
+        let user = &home.0;
+        fs::create_dir_all(user.join(home::HOME_NAME)).unwrap();
+        // The real home, as a login shell may name it: each folder by its path, by `~`, and
+        // (where FakeHome makes it) by a link.
+        let mut real: Vec<OsString> = [home::HOME_NAME, home::OLD_HOME_NAME]
+            .iter()
+            .flat_map(|name| [user.join(name).into_os_string(), format!("~/{name}").into()])
+            .collect();
+        if cfg!(unix) {
+            real.push(user.join("alias").into_os_string());
+        }
+        // By either variable, or both (the second naming the other folder).
+        let mut inherited = Vec::new();
+        for value in &real {
+            for var in [home::HOME_VAR, home::LEGACY_HOME_VAR] {
+                inherited.push(no_vars().with(var, value.clone()));
+            }
+            for other in &real {
+                inherited.push(
+                    no_vars()
+                        .with(home::HOME_VAR, value.clone())
+                        .with(home::LEGACY_HOME_VAR, other.clone()),
+                );
+            }
+        }
+        // Engine homes that aren't the real one: the sandbox, by default and by name, and other
+        // folders of the user's.
+        let elsewhere = user.join("projects").join("engine").display().to_string();
+        let allowed = [
+            None,
+            Some("~/.rlx-sandbox"),
+            Some("~/rlx-dev"),
+            Some(elsewhere.as_str()),
+        ];
+        for env in &inherited {
+            // Named as the engine home, it is refused before any environment is made.
+            for value in &real {
+                let value = value.to_str().unwrap();
+                assert_eq!(
+                    told_to_rlxd(Some(value), user, env),
+                    Err(HomeError::RealHome),
+                    "{env:?}: {value}"
+                );
+            }
+            // Any other is told to rlxd by both names, over what the shell said, and rlxd is
+            // there ([`told_to_rlxd`]).
+            for configured in allowed {
+                let engine = told_to_rlxd(configured, user, env);
+                assert!(engine.is_ok(), "{env:?}: {configured:?}: {engine:?}");
+            }
+            let sandbox = told_to_rlxd(None, user, env).unwrap();
+            assert!(sandbox.ends_with(".rlx-sandbox"), "{env:?}: {sandbox:?}");
+        }
+    }
+
+    /// rlx's rule (the app's [`home::home_of`] and rlxd-client's alike, the table's case) reads
+    /// a home that is a link to a `~/.aisquare` that isn't there as `~/.aisquare`, the default
+    /// home, which is `~/.rlx` here. `canonical` can't follow a link to nothing, so the link
+    /// looks like a folder of its own; it is the real home all the same, as the engine home
+    /// named or as the sandbox, whatever the shell says.
+    #[test]
+    fn a_link_to_a_missing_old_home_is_the_real_home() {
+        use std::ffi::OsStr;
+        let home = FakeHome::new("gone");
+        let user = final_path(&home.0);
+        let old = user.join(home::OLD_HOME_NAME);
+        fs::remove_dir_all(&old).unwrap();
+        let default = user.join(home::HOME_NAME);
+        fs::create_dir_all(&default).unwrap();
+        // FakeHome's ~/alias (a symbolic link to ~/.aisquare, made on unix); on Windows a
+        // junction, made here.
+        let alias = user.join("alias");
+        #[cfg(windows)]
+        link(&alias, &old);
+        let reads = |path: &Path| {
+            let told = Some(path.as_os_str());
+            let rlxd = rlxd_client::Home::from_values(
+                told.map(OsStr::to_owned),
+                told.map(OsStr::to_owned),
+                Some(user.clone()),
+                None,
+            )
+            .map(|home| home.root().to_path_buf());
+            (home::home_of(told, told, Some(&user), None), rlxd)
+        };
+        assert_eq!(reads(&alias), (Some(default.clone()), Ok(default.clone())));
+
+        let named = |var: &str, path: &Path| no_vars().with(var, path.as_os_str().to_owned());
+        let shells = [
+            no_vars(),
+            named(home::HOME_VAR, &alias),
+            named(home::LEGACY_HOME_VAR, &alias),
+        ];
+        let by_path = alias.display().to_string();
+        for env in &shells {
+            for configured in ["~/alias", "~/alias/", by_path.as_str()] {
+                assert_eq!(
+                    told_to_rlxd(Some(configured), &user, env),
+                    Err(HomeError::RealHome),
+                    "{env:?}: {configured}"
+                );
+            }
+            // The sandbox is still the default, and rlxd is told it.
+            let sandbox = told_to_rlxd(None, &user, env).unwrap();
+            assert!(sandbox.ends_with(".rlx-sandbox"), "{env:?}: {sandbox:?}");
+        }
+
+        // The sandbox as such a link is the real home too: refused by default and by name, and
+        // a shell that names it doesn't make it the sandbox. Another folder is still allowed.
+        let sandbox = user.join(".rlx-sandbox");
+        link(&sandbox, &old);
+        assert_eq!(
+            reads(&sandbox),
+            (Some(default.clone()), Ok(default.clone()))
+        );
+        let shells = [
+            no_vars(),
+            named(home::HOME_VAR, &sandbox),
+            named(home::HOME_VAR, &alias),
+        ];
+        for env in &shells {
+            for configured in [None, Some("~/.rlx-sandbox")] {
+                assert_eq!(
+                    told_to_rlxd(configured, &user, env),
+                    Err(HomeError::RealHome),
+                    "{env:?}: {configured:?}"
+                );
+            }
+            let allowed = told_to_rlxd(Some("~/rlx-dev"), &user, env);
+            assert!(allowed.is_ok_and(|p| p.ends_with("rlx-dev")), "{env:?}");
+        }
     }
 }

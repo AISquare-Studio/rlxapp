@@ -1,7 +1,7 @@
 /**
- * The rlx home the engine adapter points rlxd at (its AISQUARE_HOME). The app never reads or
- * writes the owner's real rlx home: dev builds default to a sandbox, and a configured home that
- * is the real one is refused.
+ * The rlx home the engine adapter points rlxd at (its RLX_HOME, with AISQUARE_HOME set to the same
+ * path: src-tauri/src/engine_home.rs engine_env). The app never reads or writes the owner's real
+ * rlx home: dev builds default to a sandbox, and a configured home that is the real one is refused.
  */
 
 /** The sandboxed rlx 0.11.0 home ws2 builds for app development. */
