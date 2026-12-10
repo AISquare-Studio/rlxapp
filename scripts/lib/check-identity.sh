@@ -296,6 +296,26 @@ is_check_app() {
   is_app "$1" "$2"
 }
 
+# await_check_app <pid> <binary> [tenths]: the pid start_check_app gave runs this shell's fork,
+# then env, until env has exec'd the app, so is_check_app is false for a moment after the start
+# (longer under load). This waits up to <tenths> tenths of a second (default 100, 10 s) for the pid
+# to run the binary: 0 once it does; 1 the pid ended first (or isn't one); 2 it still runs
+# something else.
+await_check_app() {
+  local pid=$1 bin=$2 tenths=${3:-100}
+  require_check_app await_check_app "$bin"
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+  [[ "$tenths" =~ ^[1-9][0-9]*$ ]] || refuse await_check_app "'$tenths' isn't a count of tenths of a second"
+  for _ in $(seq 1 "$tenths"); do
+    is_app "$pid" "$bin" && return 0
+    kill -0 "$pid" 2>/dev/null || return 1
+    sleep 0.1
+  done
+  is_app "$pid" "$bin" && return 0
+  kill -0 "$pid" 2>/dev/null || return 1
+  return 2
+}
+
 # stop_check_app <pid> <binary>: SIGTERM, only while the pid runs the binary; no wait (a cleanup).
 stop_check_app() {
   if is_check_app "$1" "$2"; then kill "$1" 2>/dev/null || true; fi
@@ -528,9 +548,10 @@ pause() {
 
 # with_timeout <seconds> <command…>: runs the command with a time limit, so a permission prompt or
 # a stuck menu can't hang the run. At the limit the command gets SIGTERM, and 2 s later SIGKILL if
-# it still runs (one that ignores SIGTERM can't outlive the limit). Its status is the command's,
-# or 124 once the limit came: whatever it did then (ended on the TERM, the KILL, or even exited 0
-# on its own trap), it didn't end in time.
+# it still runs: one that ignores SIGTERM can't outlive the limit plus that 2 s grace. Only the
+# command's own process is signalled, not a child it started, which may run on. Its status is the
+# command's, or 124 once the limit came: whatever it did then (ended on the TERM, the KILL, or even
+# exited 0 on its own trap), it didn't end in time.
 with_timeout() {
   local seconds=$1; shift
   "$@" &
@@ -544,15 +565,16 @@ with_timeout() {
   # Signalled only while that pid is still that process: once reaped, its pid may be another's.
   # The watchdog keeps none of the caller's output open: its sleep, left behind when the command
   # ends first, would hold a $( ) open until the limit. Before the limit, the TERM sent below ends
-  # it at once (its sleep is a plain one); once it has signalled, it ends with 3, also on that TERM
-  # (its grace's sleep is waited for, so the trap runs at once), and that 3 is how this knows.
+  # it at once (its sleep is a plain one); once it has signalled, it ends with 3, also on that TERM,
+  # and that 3 is how this knows. Its grace is 20 short sleeps in the foreground: bash runs the trap
+  # as soon as the one under way ends, so that TERM ends it within 0.1 s. (A `sleep 2 & wait` isn't
+  # cut short by a TERM that comes before the wait begins: the call would end 2 s late.)
   (
     sleep "$seconds"
     [[ -n "$started" && "$(ps -o ppid=,lstart= -p "$job" 2>/dev/null)" == "$started" ]] || exit 0
     trap 'exit 3' TERM
     kill -TERM "$job" 2>/dev/null
-    sleep 2 &
-    wait "$!"
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do sleep 0.1; done
     if [[ "$(ps -o ppid=,lstart= -p "$job" 2>/dev/null)" == "$started" ]]; then kill -KILL "$job" 2>/dev/null; fi
     exit 3
   ) </dev/null >/dev/null 2>&1 &

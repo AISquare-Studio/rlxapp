@@ -596,7 +596,7 @@ function known(word, state) {
 }
 
 // What each form takes, and where to go instead, for a finding's message.
-const THROUGH_THE_LIB = "launch, find, drive or signal the app through the lib (open_check_app, start_check_app, check_app_pids, is_check_app, stop_check_app, end_check_app, check_app_do, system_events, run_test_tool, end_test_server, refuse_running_check)";
+const THROUGH_THE_LIB = "launch, find, drive or signal the app through the lib (open_check_app, start_check_app, check_app_pids, is_check_app, await_check_app, stop_check_app, end_check_app, check_app_do, system_events, run_test_tool, end_test_server, refuse_running_check)";
 const HINTS = {
   kill: "kill takes only -0 here: end the app with stop_check_app or end_check_app, a test server with end_test_server",
   pgrep: 'pgrep takes only -P "$app_pid" -x tmux or -x WindowServer: find the app with check_app_pids',
@@ -1520,14 +1520,17 @@ describe.skipIf(process.platform !== "darwin")("a check's cleanup removes only t
     expect(source.includes(from)).toBe(true);
     const rlxd = join(t, "tools", "rlxd");
     mkdirSync(dirname(rlxd), { recursive: true });
-    writeExecutable(rlxd, `#!/bin/sh\ncase "$1" in stop) echo "$" > "${marks}/stop"; ${ignore ? "trap '' TERM; " : ""}exec /bin/sleep 6 ;; esac\n`);
+    writeExecutable(rlxd, `#!/bin/sh\ncase "$1" in stop) echo "$$" > "${marks}/stop"; ${ignore ? "trap '' TERM; " : ""}exec /bin/sleep 6 ;; esac\n`);
     const harness = join(t, "stop-rlxd.sh");
     const defs = definitionsText(source).replace(from, "TEST_TOOL_SECONDS=1 R stop");
     writeFileSync(harness, ["set -euo pipefail", 'source "$LIB"', defs, `rlxd_bin='${rlxd}'`, "rlxd_home=/tmp/rlxapp-rlxd.none", "cleanup_step stop_rlxd", 'echo "failed: $CLEANUP_FAILED"', ""].join("\n"));
     const started = Date.now();
     const r = spawnSync("bash", [harness], { encoding: "utf8", cwd: t, env: env({ LIB: libFile }), timeout: 60_000 });
     const ms = Date.now() - started;
-    return { out: r.stdout, said: r.stderr.includes("rlxd's stop on /tmp/rlxapp-rlxd.none didn't end within"), ms, running: alive(Number(read("stop")[0])) };
+    // The stop's own pid (it execs its sleep), so `running` looks at that process.
+    const stopPid = read("stop")[0];
+    expect(stopPid).toMatch(/^[1-9][0-9]*$/);
+    return { out: r.stdout, said: r.stderr.includes("rlxd's stop on /tmp/rlxapp-rlxd.none didn't end within"), ms, running: alive(Number(stopPid)) };
   };
 
   it("mac-terminal-check.sh: an rlxd stop that ignores SIGTERM is killed 2 s past the limit, and its cleanup step fails", () => {
@@ -1670,6 +1673,7 @@ describe.skipIf(process.platform !== "darwin")("check-identity.sh launches, find
       ["start_check_app", stockBare, join(work, "log"), "A=1"],
       ["check_app_pids", decoyExe],
       ["is_check_app", String(decoy.pid), decoyExe],
+      ["await_check_app", String(decoy.pid), decoyExe],
       ["stop_check_app", String(decoy.pid), decoyExe],
       ["end_check_app", String(decoy.pid), decoyExe, "5"],
     ];
@@ -1725,6 +1729,35 @@ describe.skipIf(process.platform !== "darwin")("check-identity.sh launches, find
     expect(readFileSync(`${exe}.env`, "utf8")).toBe("2\n\n");
     expect(alive(decoy.pid)).toBe(true);
   });
+
+  it("await_check_app waits for the start's pid to run the check build: 0 once it does, 1 when it ended first, 2 while it still runs something else", () => {
+    // Each stays a shell first, as when env's exec comes late under load: then runs as the check
+    // build, ends, or runs /bin/sleep under its own name.
+    const late = fakeApp(join(work, "late-rlxapp"), CHECK_ID, 'sleep 1\nexec -a "$0" /bin/sleep 600');
+    const ends = fakeApp(join(work, "ends-rlxapp"), CHECK_ID, "sleep 1\nexit 3");
+    const other = fakeApp(join(work, "other-rlxapp"), CHECK_ID, "exec /bin/sleep 600");
+    const result = run(
+      `for bin in "$1" "$2" "$3"; do
+        start_check_app "$bin" "$4"
+        pid=$CHECK_APP_PID
+        now=0; is_check_app "$pid" "$bin" || now=$?
+        awaited=0; await_check_app "$pid" "$bin" 15 || awaited=$?
+        then=0; is_check_app "$pid" "$bin" || then=$?
+        echo "\${bin##*/}: at once $now, awaited $awaited, then $then"
+        if ((awaited == 0)); then end_check_app "$pid" "$bin" 50; fi
+        if ((awaited == 2)); then kill "$pid"; fi
+      done
+      s=0; await_check_app 12x "$1" || s=$?; echo "not a pid: $s"
+      await_check_app "$$" "$1" 0; echo went on`,
+      [late, ends, other, join(work, "log")],
+    );
+    expect({ status: result.status, out: result.stdout }).toEqual({
+      status: 2,
+      out: "late-rlxapp: at once 1, awaited 0, then 0\nends-rlxapp: at once 1, awaited 1, then 1\nother-rlxapp: at once 1, awaited 2, then 1\nnot a pid: 1\n",
+    });
+    expect(result.stderr).toContain("await_check_app: '0' isn't a count of tenths of a second.");
+    expect(alive(decoy.pid)).toBe(true);
+  }, 30_000);
 
   /** A check build, running: /bin/sleep under its bundle executable's path. */
   async function runningCheck() {

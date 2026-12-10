@@ -475,13 +475,23 @@ if ! skipped sigterm; then
     HOME="$sig_home" SHELL= PATH="$work/bin:$PATH" RLXAPP_TMUX_SOCKET="$fleet_socket" RLXAPP_STARTUP_PROBE="$sig_probe"
   sig_pid=$CHECK_APP_PID
   sig_painted=""
-  for _ in $(seq 1 120); do
-    sig_painted=$(grep -m1 '^first_paint ' "$sig_probe" 2>/dev/null || true)
-    [[ -n "$sig_painted" ]] && break
-    is_check_app "$sig_pid" "$EXE" || break
-    sleep 0.25
-  done
-  if [[ -z "$sig_painted" ]]; then
+  # The app first: until env has exec'd it, its pid runs something else, and is_check_app below
+  # would end the paint wait before the app had begun.
+  sig_ran=0
+  await_check_app "$sig_pid" "$EXE" 100 || sig_ran=$?
+  if ((sig_ran == 0)); then
+    for _ in $(seq 1 120); do
+      sig_painted=$(grep -m1 '^first_paint ' "$sig_probe" 2>/dev/null || true)
+      [[ -n "$sig_painted" ]] && break
+      is_check_app "$sig_pid" "$EXE" || break
+      sleep 0.25
+    done
+  fi
+  if ((sig_ran == 1)); then
+    fail sigterm "pid $sig_pid ended before it ran the app (log: $(tail -3 "$work/sigterm.log" | tr '\n' ' '))"
+  elif ((sig_ran != 0)); then
+    fail sigterm "pid $sig_pid didn't run the app within 10 s of its start (log: $(tail -3 "$work/sigterm.log" | tr '\n' ' '))"
+  elif [[ -z "$sig_painted" ]]; then
     fail sigterm "the app (pid $sig_pid) never painted on its temp HOME (log: $(tail -3 "$work/sigterm.log" | tr '\n' ' '))"
   elif ! check_app_do "$sig_pid" "$EXE" hide; then
     fail sigterm "couldn't hide the app (pid $sig_pid)"
