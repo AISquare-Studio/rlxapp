@@ -3,14 +3,14 @@
 // (studio.aisquare.rlx.check), never rlx itself (studio.aisquare.rlx), whose identifier keys the
 // owner's app data, and gives the app a stand-in rlx and no login shell. These run the lib and each script on throwaway fakes
 // in a temp folder: a fake rlx bundle and binary that would leave a mark if anything ran them,
-// and fake open, lsappinfo, pgrep, osascript, tmux and npm on PATH. Nothing real is launched,
+// and fake open, lsappinfo, pgrep, osascript, tmux, rlxd and npm on PATH. Nothing real is launched,
 // built or read. macOS only, as the scripts are.
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { comm, naming, onlyOwnProcesses, ownProcessList, sleeper, stop, stopAll, until } from "./running-fakes.mjs";
+import { comm, naming, onlyOwnProcesses, ownProcessList, sleeper, stop, stopAll, until, workDirMktemp } from "./running-fakes.mjs";
 import { codeLines, commands, readState, scan } from "./shell-code.mjs";
 
 const root = resolve(__dirname, "..", "..");
@@ -177,7 +177,7 @@ describe.skipIf(process.platform !== "darwin")("check-identity.sh finds a runnin
   const run = (body, env = {}) =>
     spawnSync("bash", ["-c", `set -euo pipefail; source "$LIB"; CHECK_SOCKET="$LOCK"; ${body}`], {
       encoding: "utf8",
-      env: { ...process.env, PATH: `${join(work, "bin")}:${process.env.PATH}`, LIB: lib, LOCK: lock, FAKE_ID: "", FAKE_PATH: "", FAKE_PID: "", ...env },
+      env: { ...process.env, PATH: `${join(work, "bin")}:${process.env.PATH}`, LIB: lib, LOCK: lock, FAKE_ID: "", FAKE_PID: "", ...env },
     });
   const found = (env) => run("check_builds_running", env).stdout;
   const lines = (...children) =>
@@ -300,6 +300,33 @@ describe.skipIf(process.platform !== "darwin")("check-identity.sh finds a runnin
     expect(alive(notes.pid)).toBe(true);
   });
 
+  // rlx itself, for mac-native-check.sh: --install refuses while it runs, and a change to its app
+  // data while it ran isn't counted as the check's. Found by LaunchServices, or by a process's
+  // executable inside an rlx.app; never by a command line, which would turn a real-data failure
+  // into "not counted" for as long as any shell or agent named the path.
+  it("app_running finds rlx itself by LaunchServices or by an executable inside an rlx.app, never by a process's arguments, under the real pgrep", async () => {
+    rmSync(join(work, "bin", "pgrep"));
+    const named = "/x/rlx.app/Contents/MacOS/rlxapp";
+    const notes = await naming(started, join(work, "agent", "zsh"), `notes on ${named}`);
+    const byCommandLine = spawnSync("/usr/bin/pgrep", ["-f", "/rlx\\.app/Contents/MacOS/"], { encoding: "utf8" }).stdout.split("\n");
+    expect(byCommandLine).toContain(String(notes.pid));
+    const running = (env) => run('app_running "$STOCK_ID" rlx', env).stdout.trim();
+    expect(running()).toBe("");
+    // A process whose executable (argv[0]) is that path, which ps lists: found, by pid and path.
+    // Not a check build's (rlx-check.app), nor one in a bundle that only ends in rlx.app.
+    const owner = await sleeper(started, named);
+    const check = await sleeper(started, "/x/rlx-check.app/Contents/MacOS/rlxapp");
+    const other = await sleeper(started, "/x/myrlx.app/Contents/MacOS/rlxapp");
+    listedToo(join(work, "bin"), work, owner.pid, check.pid, other.pid);
+    expect(running()).toBe(`${owner.pid} ${named}`);
+    await stop(owner);
+    expect(running()).toBe("");
+    // Registered with LaunchServices as rlx's identifier.
+    expect(running({ FAKE_ID: STOCK_ID, FAKE_PID: "1" })).toBe('ASN:0x0-0x1-"app":');
+    expect(running({ FAKE_ID: CHECK_ID, FAKE_PID: "1" })).toBe("");
+    expect(alive(notes.pid)).toBe(true);
+  });
+
   it("refuses while one runs, from inside $( ) too, naming it by pid and path and leaving it running; goes on once none runs", async () => {
     const path = join(work, "a tree", "src-tauri", "target", "release", "rlxapp");
     const bare = await runningBinary(started, path, CHECK_ID);
@@ -334,8 +361,8 @@ describe.skipIf(process.platform !== "darwin")("every check script refuses rlx's
     const bin = join(work, "bin");
     mkdirSync(bin);
     started = [];
-    // Anything that would launch, build or drive leaves a mark. lsappinfo and pgrep find the app
-    // of bundle id $FAKE_ID, from $FAKE_PATH, as pid $FAKE_PID; nothing by default. ps lists only
+    // Anything that would launch, build or drive leaves a mark. lsappinfo finds the app of bundle
+    // id $FAKE_ID as pid $FAKE_PID; nothing by default. ps lists only
     // the test's own processes, and lsof finds the lock held by $FAKE_LOCK_HOLDER.
     for (const tool of ["open", "osascript", "tmux", "npm", "screencapture"]) {
       writeExecutable(join(bin, tool), `#!/bin/sh\necho "$0 $*" >> "${marks}/${tool}"\nexit 1\n`);
@@ -355,7 +382,6 @@ describe.skipIf(process.platform !== "darwin")("every check script refuses rlx's
     PATH: `${join(work, "bin")}:${process.env.PATH}`,
     RLX_INSTALL_DIR: join(work, "Applications"),
     FAKE_ID: "",
-    FAKE_PATH: "",
     FAKE_PID: "",
     FAKE_LOCK_HOLDER: "",
     ...running,
@@ -436,7 +462,7 @@ describe.skipIf(process.platform !== "darwin")("every check script refuses rlx's
       const owners = fakeBundle(join(work, "Applications"), "rlx", STOCK_ID, `${STOCK_ID} ${CHECK_ID}`);
       const owner = await runningBinary(started, owners.exe, `${STOCK_ID} ${CHECK_ID}`);
       await runningBinary(started, join(work, "stock tree", "src-tauri", "target", "release", "rlxapp"), STOCK_ID);
-      for (const found of [{ FAKE_ID: STOCK_ID, FAKE_PATH: "/Applications/rlx.app/Contents/MacOS/rlxapp", FAKE_PID: String(owner.pid) }, {}]) {
+      for (const found of [{ FAKE_ID: STOCK_ID, FAKE_PID: String(owner.pid) }, {}]) {
         const result = run(found);
         expect([result.status, result.stderr.includes("is running"), result.stderr.includes(REFUSED)]).toEqual([2, false, true]);
       }
@@ -552,7 +578,19 @@ const FORMS = {
     if (text !== "count processes" && NAMES_ANOTHER.test(text.replaceAll("($SE_PROCESS)", ""))) return false;
     return text === "key code 53" || !FRONTMOST_INPUT.test(text);
   },
+  // A cleanup step runs its command: one the script may run itself, in its form, read as such.
+  // Not through with_timeout or another cleanup_step, which would hide the command they run.
+  cleanup_step: (a, state) => a.length >= 1 && a[0] !== "with_timeout" && a[0] !== "cleanup_step" && permitted(a, state),
 };
+
+/** Whether a script may run the command (its words): a builtin, a tool, a lib function or one it defines, in its form if it has one. */
+function permitted([word, ...args], state) {
+  const form = Object.hasOwn(FORMS, word) ? FORMS[word] : null;
+  return known(word, state) && (!form || form(args, state));
+}
+function known(word, state) {
+  return Object.hasOwn(FORMS, word) || BUILTINS.has(word) || TOOLS.has(word) || LIB_FUNCTIONS.has(word) || state.defined.has(word) || /^(\[\[|\(\()/.test(word);
+}
 
 // What each form takes, and where to go instead, for a finding's message.
 const THROUGH_THE_LIB = "launch, find, drive or signal the app through the lib (open_check_app, start_check_app, check_app_pids, is_check_app, stop_check_app, end_check_app, check_app_do, system_events, run_test_tool, end_test_server, refuse_running_check)";
@@ -579,6 +617,7 @@ const HINTS = {
   check_build: "check_build is the lib's own: vet a path with require_check_app, which ends the run when it isn't a check build",
   run_test_tool: 'run_test_tool runs tmux only on -L "$SERVER" or -S "$tmux_dir/…" with no -L or -S after it, and rlxd only with -u AISQUARE_HOME (not set again) and RLX_HOME=',
   system_events: "system_events names a process only as ($SE_PROCESS), and sends no keystroke, click at a point, or key code but 53",
+  cleanup_step: "cleanup_step runs one command the script may run itself, in its form, and not through with_timeout or another cleanup_step",
 };
 
 /** Each command of a script's source outside what it may run, as `line: command (what to do instead)`. */
@@ -595,10 +634,8 @@ function outsideTheLib(source) {
   for (const name of state.defined) if (LIB_FUNCTIONS.has(name)) out.push(`defines the lib's ${name}`);
   for (const [n, [word, ...args]] of found) {
     if (args.length === 0 && ASSIGNMENT.test(word)) continue;
-    const form = Object.hasOwn(FORMS, word) ? FORMS[word] : null;
-    const known = form || BUILTINS.has(word) || TOOLS.has(word) || LIB_FUNCTIONS.has(word) || state.defined.has(word) || /^(\[\[|\(\()/.test(word);
-    const hint = !known ? `not on the allow-list: ${THROUGH_THE_LIB}, or add a tool that can't reach an app to TOOLS` : HINTS[word];
-    if (!known || (form && !form(args, state))) out.push(`${n}: ${[word, ...args].join(" ").replace(/\s+/g, " ").slice(0, 160)} (${hint})`);
+    const hint = !known(word, state) ? `not on the allow-list: ${THROUGH_THE_LIB}, or add a tool that can't reach an app to TOOLS` : HINTS[word];
+    if (!permitted([word, ...args], state)) out.push(`${n}: ${[word, ...args].join(" ").replace(/\s+/g, " ").slice(0, 160)} (${hint})`);
   }
   return out;
 }
@@ -632,7 +669,8 @@ describe("every check script launches, finds, drives and signals the app only th
     it(`${script}: runs nothing else`, () => {
       expect(outsideTheLib(read(script))).toEqual([]);
       const state = readState();
-      const code = codeLines(read(script)).flatMap(([, text]) => commands(text, state).map(([word]) => word));
+      // A cleanup step's command as the command it runs.
+      const code = codeLines(read(script)).flatMap(([, text]) => commands(text, state).map(([word, ...args]) => (word === "cleanup_step" ? args[0] : word)));
       expect(code.filter((word) => word === "open_check_app" || word === "start_check_app").length).toBeGreaterThan(0);
       expect(code.filter((word) => word === "stop_check_app" || word === "end_check_app").length).toBeGreaterThan(0);
     });
@@ -662,8 +700,8 @@ describe("every check script launches, finds, drives and signals the app only th
     ["run rlx's installed app", "mac-terminal-check.sh", "app_pid=$CHECK_APP_PID\n", `exec ${OWNERS} &\napp_pid=$!\n`],
     ["end_app_pid", "mac-terminal-check.sh", 'end_check_app "$app_pid" "$app" || ended=$?', 'end_app_pid "$app_pid" "$app" || ended=$?'],
     ["pkill inside $( )", "mac-fleet-idle.sh", "app_pid=$CHECK_APP_PID\n", "app_pid=$CHECK_APP_PID\ngone=$(pkill -f rlxapp)\n"],
-    ["kill the app", "mac-dashboard-idle.sh", '  stop_check_app "$app_pid" "$app"\n', '  kill "$app_pid"\n'],
-    ["a lookup of rlx", "mac-window-shot.sh", 'app_pid=$(check_app_pids "$bin" | head -1)', "app_pid=$(pgrep -nf rlx.app)"],
+    ["kill the app", "mac-dashboard-idle.sh", '  cleanup_step stop_check_app "$app_pid" "$app"\n', '  kill "$app_pid"\n'],
+    ["a lookup of rlx", "mac-window-shot.sh", 'app_pid=$(check_app_pids "$BIN" | head -1)', "app_pid=$(pgrep -nf rlx.app)"],
     ["open", "mac-window-shot.sh", 'open_check_app "$app" -n -F', 'open -n -F "$app"'],
     // A running check build is looked for only through the lib (refuse_running_check), which
     // finds it however it runs, and never wakes it.
@@ -720,7 +758,18 @@ describe("every check script launches, finds, drives and signals the app only th
     ["a ps over every process", "lib/idle-measure.sh", 't=$(ps -o cputime= -p "$p" 2>/dev/null', 't=$(ps -axo cputime= 2>/dev/null'],
     ["a kill of the GPU process", "lib/idle-measure.sh", '  wait "$IDLE_GPU_TRACE" || true\n', '  wait "$IDLE_GPU_TRACE" || true\n  kill "${3-}" || true\n'],
     ["a hide of the app past check_app_do", "lib/idle-measure.sh", "idle_ab_half() {\n", "idle_ab_half() {\n  osascript -e 'tell application \"rlx\" to activate'\n"],
-    ["kill the server's pid itself", "mac-dashboard-idle.sh", '  end_test_server "$server_pid" "$SERVER"\n', '  kill "$server_pid" 2>/dev/null || true\n'],
+    ["kill the server's pid itself", "mac-dashboard-idle.sh", '  cleanup_step end_test_server "$server_pid" "$SERVER"\n', '  kill "$server_pid" 2>/dev/null || true\n'],
+    // A cleanup step's command is read as the command it runs.
+    ["kill the app as a cleanup step", "mac-fleet-idle.sh", '  cleanup_step stop_check_app "$app_pid" "$app"\n', '  cleanup_step kill "$app_pid"\n'],
+    ["kill the server's pid as a cleanup step", "mac-terminal-check.sh", '  cleanup_step end_test_server "$server_pid" "$SERVER"\n', '  cleanup_step kill -TERM "$server_pid"\n'],
+    ["a pkill as a cleanup step", "measure-budgets.sh", "  cleanup_step stop_apps\n", "  cleanup_step pkill -x rlxapp\n"],
+    ["an open as a cleanup step", "mac-window-shot.sh", '  cleanup_step stop_check_app "$app_pid" "$BIN"\n', "  cleanup_step open -a rlx\n"],
+    ["an open through with_timeout as a cleanup step", "mac-native-check.sh", "  cleanup_step end_server\n", "  cleanup_step with_timeout 5 open -a rlx\n"],
+    ["a cleanup step inside a cleanup step", "mac-native-check.sh", "  cleanup_step end_server\n", "  cleanup_step cleanup_step open -a rlx\n"],
+    ["env as a cleanup step", "mac-dashboard-idle.sh", "  cleanup_step end_server\n", '  cleanup_step env "$app"\n'],
+    ["a command in a variable as a cleanup step", "mac-dashboard-idle.sh", "  cleanup_step end_server\n", '  cleanup_step "$step"\n'],
+    ["asq's tmux server ended as a cleanup step", "mac-terminal-check.sh", "  cleanup_step end_server\n", '  cleanup_step run_test_tool tmux "$TMUX_BIN" -u TMUX -- -L asq kill-server\n'],
+    ["rlxd on the owner's home as a cleanup step", "mac-terminal-check.sh", "    cleanup_step stop_rlxd\n", '    cleanup_step run_test_tool rlxd "$rlxd_bin" RLX_HOME="$HOME/.rlx" -- stop\n'],
     ["trap '' SIGUSR1", "mac-native-check.sh", "\nfailures=0\n", "\ntrap '' SIGUSR1\nfailures=0\n"],
     ["trap : usr1", "mac-native-check.sh", "\nfailures=0\n", "\ntrap : usr1\nfailures=0\n"],
     ["trap '' 30", "mac-native-check.sh", "\nfailures=0\n", "\ntrap '' 30\nfailures=0\n"],
@@ -864,6 +913,230 @@ describe("every check script gives the app a stand-in rlx and no login shell", (
   }
 });
 
+// A script's cleanup (its EXIT trap) runs inside whichever function was running when the run
+// ended there (a set -e failure, a refusal, a signal), and bash's scope is dynamic: the cleanup
+// then reads that function's local in place of the script's variable of the same name. In
+// mac-terminal-check.sh, run_test_tool's pattern for an rlxd home, read as the home, made the
+// rlxd stop refuse, which ended the cleanup before the servers' end and the work dir's removal.
+// So no function, the lib's or the script's, has a local named as a variable the cleanup reads,
+// itself or through a function it calls. And each of its commands is a cleanup step
+// (cleanup_step), so a step that fails or is refused ends only itself.
+/** Each function `source` defines (`name() {` at the start of a line): its body, up to the line `}`, or on that line. */
+function definitions(source) {
+  const out = new Map();
+  const lines = source.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^([A-Za-z_][A-Za-z0-9_]*)\(\) \{(.*)$/.exec(lines[i]);
+    if (!m) continue;
+    if (/\}\s*$/.test(m[2])) {
+      out.set(m[1], m[2]);
+      continue;
+    }
+    const body = [];
+    for (i++; i < lines.length && lines[i] !== "}"; i++) body.push(lines[i]);
+    out.set(m[1], body.join("\n"));
+  }
+  return out;
+}
+/** The simple commands of a body, as the shell splits them (shell-code.mjs). */
+const commandsOf = (body) => {
+  const state = readState();
+  return codeLines(body).flatMap(([, text]) => commands(text, state));
+};
+/**
+ * The names a body declares local: by local, and by declare or typeset, which in a function make a
+ * local too (bash 3.2 has no -g). Their options are skipped. declare -f, -F or -p only prints,
+ * and -g (a later bash's) makes a global: none of those declares one.
+ */
+const localsOf = (body) =>
+  new Set(
+    commandsOf(body).flatMap(([word, ...args]) => {
+      if (!["local", "declare", "typeset"].includes(word)) return [];
+      const options = args.filter((w) => /^[-+]/.test(w));
+      if (word !== "local" && options.some((o) => /[fFpg]/.test(o))) return [];
+      return args.filter((w) => !/^[-+]/.test(w)).map((w) => /^[A-Za-z_][A-Za-z0-9_]*/.exec(w)?.[0]).filter(Boolean);
+    }),
+  );
+/** The names a body reads ($name, ${name…}). */
+const readsOf = (body) => new Set([...codeLines(body).map(([, text]) => text).join("\n").matchAll(/\$\{?([A-Za-z_][A-Za-z0-9_]*)/g)].map((m) => m[1]));
+const LIB_FILES = ["lib/check-identity.sh", "lib/quit-app.sh", "lib/idle-measure.sh"];
+
+/**
+ * For a script's source (and the lib's, by file): each name its cleanup reads, itself or through
+ * a function it calls (a cleanup step's command too), that a function's local shadows, as
+ * "<name> (a local in <function>)".
+ */
+function shadowedInCleanup(source, libs = {}) {
+  const { all } = reachedFromCleanup(source, libs);
+  const read = cleanupReads(source, libs);
+  const out = [];
+  for (const [name, body] of all) if (name !== "cleanup") for (const l of localsOf(body)) if (read.has(l)) out.push(`${l} (a local in ${name})`);
+  return out;
+}
+
+/** Every function the lib and a script define (the script's over the lib's), and those its cleanup reaches: itself, each it calls, a cleanup step's command too. */
+function reachedFromCleanup(source, libs = {}) {
+  const libSource = (file) => libs[file] ?? readFileSync(join(scripts, file), "utf8");
+  const all = new Map([...LIB_FILES.flatMap((file) => [...definitions(libSource(file))]), ...definitions(source)]);
+  const reached = new Set(["cleanup"]);
+  for (const name of reached) {
+    for (const [word, ...args] of commandsOf(all.get(name) ?? "")) {
+      for (const called of word === "cleanup_step" ? [word, args[0]] : [word]) if (all.has(called)) reached.add(called);
+    }
+  }
+  return { all, reached };
+}
+
+/** Each name a script's cleanup reads, itself or through a function it reaches, but as that function's own local. */
+function cleanupReads(source, libs = {}) {
+  const { all, reached } = reachedFromCleanup(source, libs);
+  const read = new Set();
+  for (const name of reached) {
+    const itsOwn = localsOf(all.get(name));
+    for (const r of readsOf(all.get(name))) if (!itsOwn.has(r)) read.add(r);
+  }
+  return read;
+}
+
+/** Each command of a script's cleanup that isn't a cleanup step, a test, its status's local first or end_cleanup last. */
+function outsideCleanupSteps(source) {
+  const all = commandsOf(definitions(source).get("cleanup") ?? "");
+  return all
+    .filter((words, k) => !(k === 0 && isRunStatus(words)) && !(k === all.length - 1 && isEndCleanup(words)))
+    .filter(([word]) => word !== "cleanup_step" && !/^(\[\[|\(\()/.test(word))
+    .map((words) => words.join(" "));
+}
+// The run's status, as the EXIT trap came (or as given, for a cleanup a script also runs mid-run).
+const isRunStatus = (words) => words.length === 2 && words[0] === "local" && /^run_status=(\$\?|\$\{1-\$\?\})$/.test(words[1]);
+const isEndCleanup = (words) => words.join(" ") === 'end_cleanup "$run_status"';
+/** Whether a script's cleanup reads the run's status first and ends with end_cleanup on it: a step that fails can't hide behind a pass. */
+function endsOnItsStatus(source) {
+  const all = commandsOf(definitions(source).get("cleanup") ?? "");
+  return all.length >= 2 && isRunStatus(all[0]) && isEndCleanup(all.at(-1));
+}
+
+// The lib's removers: each checks the path in the removal's own step, so a wrong value removes
+// nothing. A cleanup removes only through them.
+const REMOVERS = new Set(["remove_private_dir", "remove_test_socket"]);
+/** Each rm a script's cleanup runs, itself or through a function it reaches (a cleanup step's command too), but in the lib's removers: as "<function>: <command>". */
+function removalsOutsideRemovers(source, libs = {}) {
+  const { all, reached } = reachedFromCleanup(source, libs);
+  const out = [];
+  for (const name of reached) {
+    if (REMOVERS.has(name)) continue;
+    for (const words of commandsOf(all.get(name) ?? "")) {
+      const run = words[0] === "cleanup_step" ? words.slice(1) : words;
+      if (run[0] === "rm") out.push(`${name}: ${words.join(" ")}`);
+    }
+  }
+  return out.sort();
+}
+
+describe("every check script's cleanup runs whole, wherever the run ended", () => {
+  const read = (script) => readFileSync(join(scripts, script), "utf8");
+
+  it("reads each function's body as the shell defines it", () => {
+    for (const file of [...LIB_FILES, ...checkScripts]) {
+      const state = readState();
+      for (const [, text] of codeLines(read(file))) commands(text, state);
+      expect({ file, defined: [...definitions(read(file)).keys()].sort() }).toEqual({ file, defined: [...state.defined].sort() });
+    }
+    expect(definitions("a() { b; }\nc() {\n  local x=1 y='p q'\n  d \"$x\" \"${e:-}\"\n}\n")).toEqual(new Map([["a", " b; }"], ["c", "  local x=1 y='p q'\n  d \"$x\" \"${e:-}\""]]));
+    expect([...localsOf("  local x=1 y='p q' z\n  d")]).toEqual(["x", "y", "z"]);
+    expect([...localsOf("  declare -a xs=() y\n  typeset -i n=1\n  local -r q=1\n  declare -F f\n  declare -p z\n  typeset -f g\n  declare -g h=1")]).toEqual(["xs", "y", "n", "q"]);
+    expect([...readsOf('  d "$x" "${e:-}" $1 ${@:2}')]).toEqual(["x", "e"]);
+  });
+
+  for (const script of checkScripts) {
+    it(`${script}: no function's local is named as a variable its cleanup reads`, () => {
+      expect(definitions(read(script)).has("cleanup")).toBe(true);
+      expect(shadowedInCleanup(read(script))).toEqual([]);
+    });
+    it(`${script}: its cleanup runs each command as a cleanup step, and ends on the run's status`, () => {
+      expect(outsideCleanupSteps(read(script))).toEqual([]);
+      expect(endsOnItsStatus(read(script))).toBe(true);
+    });
+    it(`${script}: its cleanup removes only through the lib's removers`, () => {
+      expect(removalsOutsideRemovers(read(script))).toEqual([]);
+    });
+  }
+
+  // Each is found. [what, the script whose cleanup is read, the file changed, the text it replaces, the text it puts there]
+  const shadowMutants = [
+    ["run_test_tool's pattern for an rlxd home named as the home", "mac-terminal-check.sh", "lib/check-identity.sh", "  local home_re='", "  local rlxd_home='"],
+    ["a cleanup step's own local named as the work dir", "mac-dashboard-idle.sh", "lib/check-identity.sh", "  local step_status\n", "  local step_status work\n"],
+    ["a measure's local named as the app's pid", "mac-fleet-idle.sh", "lib/idle-measure.sh", "  local total=0 p t\n", "  local total=0 p t app_pid\n"],
+    ["a script's own function with a local named as the work dir", "mac-fleet-idle.sh", "mac-fleet-idle.sh", '  local name="go-$1-$2"\n', '  local work="go-$1-$2"\n'],
+    ["a script's own function that declares the work dir (a local too)", "mac-fleet-idle.sh", "mac-fleet-idle.sh", '  local name="go-$1-$2"\n', '  local name="go-$1-$2"\n  declare work="x"\n'],
+    ["a lib function that typesets the socket's path (a local too)", "mac-dashboard-idle.sh", "lib/check-identity.sh", "  local kind=$1 bin=$2\n", "  local kind=$1 bin=$2\n  typeset -r socket_path=$2\n"],
+  ];
+  for (const [what, script, file, from, to] of shadowMutants) {
+    it(`${script}: finds ${what}`, () => {
+      expect(read(file).includes(from)).toBe(true);
+      const changed = read(file).replace(from, to);
+      const found = file === script ? shadowedInCleanup(changed) : shadowedInCleanup(read(script), { [file]: changed });
+      expect(found).not.toEqual([]);
+    });
+  }
+  it("mac-window-shot.sh: finds its binary's variable named as the lib's locals are (bin)", () => {
+    const source = read("mac-window-shot.sh");
+    expect(source).toContain('\nBIN="$app/Contents/MacOS/');
+    expect(shadowedInCleanup(source.replace('\nBIN="', '\nbin="').replaceAll('"$BIN"', '"$bin"'))).toContain("bin (a local in check_build)");
+  });
+  it("mac-terminal-check.sh: finds run_test_tool's old local for the rlxd home pattern, as the cleanup reads it", () => {
+    const libSource = read("lib/check-identity.sh");
+    const old = libSource.replace("  local home_re='", "  local rlxd_home='").replace('"$home" =~ $home_re', '"$home" =~ $rlxd_home');
+    expect(shadowedInCleanup(read("mac-terminal-check.sh"), { "lib/check-identity.sh": old })).toEqual(["rlxd_home (a local in run_test_tool)"]);
+  });
+
+  const stepMutants = [
+    ["the rlxd home's removal, not a cleanup step", "mac-terminal-check.sh", '    cleanup_step remove_private_dir "$rlxd_home"\n', '    remove_private_dir "$rlxd_home"\n'],
+    ["the private server's end, not a cleanup step", "mac-dashboard-idle.sh", "  cleanup_step end_server\n", "  end_server\n"],
+    ["the work dir's removal, not a cleanup step", "mac-window-shot.sh", '  cleanup_step remove_private_dir "$work"\n', '  [[ -z "$work" ]] || remove_private_dir "$work"\n'],
+    ["end_cleanup before the last step", "mac-window-shot.sh", '  cleanup_step remove_private_dir "$work"\n  end_cleanup "$run_status"\n', '  end_cleanup "$run_status"\n  cleanup_step remove_private_dir "$work"\n'],
+    ["the app's stop in a loop of its own", "mac-native-check.sh", "  cleanup_step stop_apps\n", '  for pid in $(app_pids); do cleanup_step stop_check_app "$pid" "$EXE"; done\n'],
+    ["a lookup inside a test", "measure-budgets.sh", "  cleanup_step stop_apps\n", '  if [[ -n "$(check_app_pids "$BIN")" ]]; then cleanup_step stop_apps; fi\n'],
+  ];
+  for (const [what, script, from, to] of stepMutants) {
+    it(`${script}: finds ${what}`, () => {
+      const source = read(script);
+      expect(source.includes(from)).toBe(true);
+      expect(outsideCleanupSteps(source.replace(from, to))).not.toEqual([]);
+    });
+  }
+
+  // Each is found: a cleanup that doesn't end on the run's status. [what, script, from, to]
+  const statusMutants = [
+    ["no end_cleanup", "mac-fleet-idle.sh", '  end_cleanup "$run_status"\n}', "}"],
+    ["end_cleanup on 0, whatever the run's status", "measure-budgets.sh", '  end_cleanup "$run_status"\n', "  end_cleanup 0\n"],
+    ["the status read after a step", "mac-terminal-check.sh", "  local run_status=$?\n  # The app only", "  cleanup_step end_server\n  local run_status=$?\n  # The app only"],
+  ];
+  for (const [what, script, from, to] of statusMutants) {
+    it(`${script}: finds ${what}`, () => {
+      const source = read(script);
+      expect(source.includes(from)).toBe(true);
+      expect(endsOnItsStatus(source.replace(from, to))).toBe(false);
+    });
+  }
+
+  // Each is found: an rm a cleanup runs outside the removers. [what, script, file changed, from, to, the function it is in]
+  const removalMutants = [
+    ["the rlxd home's removal back on rm -rf, as a cleanup step", "mac-terminal-check.sh", "mac-terminal-check.sh", '    cleanup_step remove_private_dir "$rlxd_home"\n', '    cleanup_step rm -rf "$rlxd_home"\n', "cleanup"],
+    ["the socket's removal back on rm -f", "mac-native-check.sh", "mac-native-check.sh", '  cleanup_step remove_test_socket "$socket_path"\n', '  cleanup_step rm -f "$socket_path"\n', "cleanup"],
+    ["an rm in a step's own function", "mac-terminal-check.sh", "mac-terminal-check.sh", "end_fleet_server() { T2 kill-server 2>/dev/null || true; }", 'end_fleet_server() { T2 kill-server 2>/dev/null || true; rm -rf "$tmux_dir"; }', "end_fleet_server"],
+    ["an rm in a lib function a step runs", "mac-dashboard-idle.sh", "lib/check-identity.sh", "  local pid=$1 name=$2\n", '  local pid=$1 name=$2\n  rm -f "/tmp/$name"\n', "end_test_server"],
+    ["an rm inside a $( ) of a function a step reaches", "mac-window-shot.sh", "lib/quit-app.sh", '[[ "$(ps -o comm= -p "$1" 2>/dev/null)" == "$2" ]]', '[[ "$(ps -o comm= -p "$1" 2>/dev/null; rm -rf "$2")" == "$2" ]]', "is_app"],
+  ];
+  for (const [what, script, file, from, to, fn] of removalMutants) {
+    it(`${script}: finds ${what}`, () => {
+      expect(read(file).includes(from)).toBe(true);
+      const changed = read(file).replace(from, to);
+      const removals = file === script ? removalsOutsideRemovers(changed) : removalsOutsideRemovers(read(script), { [file]: changed });
+      expect(removals.filter((r) => r.startsWith(`${fn}: `) && /(^|\s)rm\s/.test(r.slice(fn.length + 2)))).toHaveLength(1);
+    });
+  }
+});
+
 /** A fake app's executable: a bash script whose bytes hold `id`; once started it runs `body`. */
 function fakeApp(path, id, body) {
   writeExecutable(path, `#!/bin/bash\n# ${id}\n${body}\n`);
@@ -881,18 +1154,18 @@ async function runningBinary(started, path, id, size) {
   return child;
 }
 
-/** lsappinfo and pgrep that find the app of bundle id $FAKE_ID, or from $FAKE_PATH, as pid $FAKE_PID; nothing by default. */
+/** lsappinfo that finds the app of bundle id $FAKE_ID as pid $FAKE_PID (nothing by default), and a pgrep that finds nothing: no lookup of an app goes by a command line. */
 function fakeLaunchServices(bin) {
   writeExecutable(
     join(bin, "lsappinfo"),
     '#!/bin/sh\ncase "$1" in\n  find) [ -n "$FAKE_ID" ] && [ "$2" = "bundleID=$FAKE_ID" ] && echo \'ASN:0x0-0x1-"app":\' ;;\n  info) [ -n "$FAKE_ID" ] && echo "    pid = $FAKE_PID token=[pid=$FAKE_PID]" ;;\nesac\nexit 0\n',
   );
-  writeExecutable(join(bin, "pgrep"), '#!/bin/sh\nif [ -n "$FAKE_PATH" ] && printf "%s\\n" "$FAKE_PATH" | grep -qE -- "$2"; then if [ "$1" = -fl ]; then echo "$FAKE_PID $FAKE_PATH"; else echo "$FAKE_PID"; fi; exit 0; fi\nexit 1\n');
+  writeExecutable(join(bin, "pgrep"), "#!/bin/sh\nexit 1\n");
 }
 
-/** The ps of ownProcessList (running-fakes.mjs), whose list of every process also holds `pid`'s. */
-function listedToo(bin, work, pid) {
-  writeExecutable(join(bin, "ps"), `#!/bin/sh\nif [ "$1" = -axo ]; then /bin/ps "$@" | /usr/bin/awk -v work=" ${work}/" -v pid="${pid}" 'index($0, work) || $1 == pid'; exit 0; fi\nexec /bin/ps "$@"\n`);
+/** The ps of ownProcessList (running-fakes.mjs), whose list of every process also holds each of `pids`. */
+function listedToo(bin, work, ...pids) {
+  writeExecutable(join(bin, "ps"), `#!/bin/sh\nif [ "$1" = -axo ]; then /bin/ps "$@" | /usr/bin/awk -v work=" ${work}/" -v pids=" ${pids.join(" ")} " 'index($0, work) || index(pids, " " $1 " ")'; exit 0; fi\nexec /bin/ps "$@"\n`);
 }
 
 /** grep, plutil and stat, first on PATH, that log each call's arguments to `log`, then run the real one: but for a path under /Applications/rlx.app, which they don't read (status 1). */
@@ -916,6 +1189,218 @@ function alive(pid) {
 // and passes on only the words listed. rlx's bundle, its binary or a running rlx's executable, an
 // option or a text that reaches another app, and a tool that is an app's binary are refused: the
 // whole script ends with 2, from inside $( ) too, and nothing is launched, found, told or signalled.
+/** A script's function definitions alone, as written (each as definitions() reads it): none of its other code. */
+function definitionsText(source) {
+  const lines = source.split("\n");
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^([A-Za-z_][A-Za-z0-9_]*)\(\) \{(.*)$/.exec(lines[i]);
+    if (!m) continue;
+    const start = i;
+    if (!/\}\s*$/.test(m[2])) while (i < lines.length && lines[i] !== "}") i++;
+    out.push(lines.slice(start, i + 1).join("\n"));
+  }
+  return out.join("\n");
+}
+
+// A cleanup may read a wrong value (a function's local of the same name, or any other way): each
+// removal checks the path in its own step (remove_private_dir, remove_test_socket), and removes
+// nothing but the run's own folders and socket. These run the lib's removers, and each script's
+// own cleanup (its function definitions alone, on the lib), with an rm first on PATH that logs
+// each call and runs only inside the test's folder, next to guard tools that log and do nothing.
+describe.skipIf(process.platform !== "darwin")("a check's cleanup removes only the run's own folders", () => {
+  let t;
+  let home;
+  let marks;
+  let bin;
+  const made = [];
+  const uid = process.getuid?.();
+
+  beforeEach(() => {
+    t = realpathSync(mkdtempSync(join(tmpdir(), "rlx-check-remove-")));
+    home = join(t, "fake-home");
+    marks = join(t, "marks");
+    bin = join(t, "bin");
+    for (const dir of [home, marks, bin, join(t, "tmp")]) mkdirSync(dir);
+    writeExecutable(join(bin, "rm"), `#!/bin/sh\necho "$*" >> "${marks}/rm"\nfor a; do case "$a" in -*) ;; "${t}"/*|/tmp/rlxapp-rlxd.*|/tmp/rlxapp-tmux.*) ;; *) exit 1 ;; esac; done\nexec /bin/rm "$@"\n`);
+    for (const tool of ["open", "osascript", "pkill", "killall", "kill", "tmux", "screencapture", "rlxd", "rlx", "lsappinfo"]) {
+      writeExecutable(join(bin, tool), `#!/bin/sh\necho "$*" >> "${marks}/${tool}"\nexit 1\n`);
+    }
+  });
+  afterEach(() => {
+    for (const dir of made.splice(0)) if (/^\/tmp\/rlxapp-(rlxd|tmux)\.[A-Za-z0-9]+$/.test(dir)) rmSync(dir, { recursive: true, force: true });
+    rmSync(t, { recursive: true, force: true });
+  });
+
+  const read = (name) => (existsSync(join(marks, name)) ? readFileSync(join(marks, name), "utf8").trim().split("\n") : []);
+  const env = (more = {}) => ({ ...process.env, PATH: `${bin}:${process.env.PATH}`, TMPDIR: join(t, "tmp"), LIB: lib, ...more });
+  /** A bash that sources the lib (or $LIB) and runs `body`, with "$@" the args, in `cwd`. */
+  const run = (body, args = [], more = {}, cwd = t) =>
+    spawnSync("bash", ["-c", `set -euo pipefail; source "$LIB"; ${body}`, "bash", ...args], { encoding: "utf8", cwd, env: env(more), timeout: 30_000 });
+  /** Each path's status from `remover`, one a line. */
+  const statuses = (remover, paths, cwd) => run(`for p in "$@"; do s=0; ${remover} "$p" || s=$?; echo "$s"; done`, paths, {}, cwd);
+  const keep = (path, dir = true) => {
+    if (dir) {
+      mkdirSync(path, { recursive: true });
+      writeFileSync(join(path, "keep"), "kept");
+    } else {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, "kept");
+    }
+    return path;
+  };
+
+  it("remove_private_dir removes an rlxd home, a tmux folder or a work dir right in the temp folder, and refuses any other path, with no rm", () => {
+    const pattern = "^/tmp/rlxapp-rlxd\\.[A-Za-z0-9]+$";
+    const ours = [mkdtempSync("/tmp/rlxapp-rlxd."), mkdtempSync("/tmp/rlxapp-tmux.")];
+    made.push(...ours);
+    const wrong = [
+      keep(join(home, ".rlx")),
+      keep(join(home, "rlxapp-budgets.Ab12Cd34")),
+      keep(join(home, "rlxapp-tmux.Ab12Cd34")),
+      `${t}/tmp/../fake-home/rlxapp-budgets.Ab12Cd34`,
+      keep(join(t, "tmp", "rlxapp-other.Ab12Cd34")),
+      keep(join(t, "tmp", "rlxapp-budgets.Ab12Cd34", "sub")),
+      `${ours[0]}/..`,
+      // run_test_tool's old local, read as the rlxd home: a path relative to where the cleanup ran.
+      pattern,
+    ];
+    keep(join(home, pattern));
+    const r = statuses("remove_private_dir", wrong, home);
+    expect(r.stdout.trim().split("\n")).toEqual(wrong.map(() => "2"));
+    for (const p of wrong) expect(r.stderr).toContain(`not removing '${p}'`);
+    expect(read("rm")).toEqual([]);
+    for (const p of [join(home, ".rlx", "keep"), join(home, "rlxapp-budgets.Ab12Cd34", "keep"), join(home, "rlxapp-tmux.Ab12Cd34", "keep"), join(home, pattern, "keep"), join(t, "tmp", "rlxapp-other.Ab12Cd34", "keep"), join(t, "tmp", "rlxapp-budgets.Ab12Cd34", "sub", "keep"), ours[0], ours[1]]) {
+      expect(existsSync(p)).toBe(true);
+    }
+
+    const work = [keep(join(t, "tmp", "rlxapp-terminal-check.Zz9")), keep(join(t, "tmp", "rlx-shot.Q1w2E3r4")), keep(join(t, "tmp", "rlxapp-budgets.Ab12Cd34"))];
+    const ok = statuses("remove_private_dir", ["", ...ours, ...work]);
+    expect({ out: ok.stdout.trim().split("\n"), err: ok.stderr }).toEqual({ out: ["0", "0", "0", "0", "0", "0"], err: "" });
+    expect([...ours, ...work].filter((p) => existsSync(p))).toEqual([]);
+    expect(read("rm")).toHaveLength(5);
+  });
+
+  it("remove_test_socket removes a private server's socket in this user's tmux folder, and refuses any other path, with no rm", () => {
+    const sockets = join(t, "s", `tmux-${uid}`);
+    const wrong = [
+      keep(join(home, "rlxapp-test-1"), false),
+      keep(join(t, "s", `tmux-${uid + 1}`, "rlxapp-test-1"), false),
+      keep(join(sockets, "rlxapp-test-dir")),
+      keep(join(sockets, "default"), false),
+      `${sockets}/../tmux-${uid}/rlxapp-test-2`,
+      `tmux-${uid}/rlxapp-test-2`,
+    ];
+    keep(join(sockets, "rlxapp-test-2"), false);
+    const r = statuses("remove_test_socket", wrong);
+    expect(r.stdout.trim().split("\n")).toEqual(wrong.map(() => "2"));
+    for (const p of wrong) expect(r.stderr).toContain(`not removing '${p}'`);
+    expect(read("rm")).toEqual([]);
+    for (const p of [join(home, "rlxapp-test-1"), join(t, "s", `tmux-${uid + 1}`, "rlxapp-test-1"), join(sockets, "rlxapp-test-dir", "keep"), join(sockets, "default"), join(sockets, "rlxapp-test-2")]) {
+      expect(existsSync(p)).toBe(true);
+    }
+    const ok = statuses("remove_test_socket", ["", join(sockets, "rlxapp-test-2"), join(sockets, "rlxapp-test-gone")]);
+    expect({ out: ok.stdout.trim().split("\n"), err: ok.stderr }).toEqual({ out: ["0", "0", "0"], err: "" });
+    expect(existsSync(join(sockets, "rlxapp-test-2"))).toBe(false);
+  });
+
+  it("end_cleanup turns a pass whose cleanup had a failed step into 1, naming the step; any other status stands", () => {
+    const go = (status, steps) => run(`cleanup() { local run_status=$?; ${steps.map((s) => `cleanup_step ${s}; `).join("")}end_cleanup "$run_status"; }; trap cleanup EXIT; exit ${status}`);
+    const failed = go(0, ["true", "false", 'refuse step "a refusal"', "true"]);
+    expect(failed.status).toBe(1);
+    expect(failed.stderr).toContain("the run passed, but its cleanup didn't: false (status 1); refuse step a refusal (status 2). It ends with status 1");
+    expect(go(3, ["false"]).status).toBe(3);
+    expect(go(2, ["false"]).status).toBe(2);
+    const passed = go(0, ["true", "true"]);
+    expect({ status: passed.status, err: passed.stderr }).toEqual({ status: 0, err: "" });
+  });
+
+  it("run_test_tool gives a tool TEST_TOOL_SECONDS once its checks pass, and a refusal still ends the caller", () => {
+    const rlxd = join(t, "tools", "rlxd");
+    mkdirSync(dirname(rlxd));
+    writeExecutable(rlxd, '#!/bin/sh\ncase "$1" in stop) exec /bin/sleep 30 ;; esac\necho "ran $1"\n');
+    const call = (seconds, rlxHome, args) => run(`s=0; TEST_TOOL_SECONDS=${seconds} run_test_tool rlxd "$1" -u AISQUARE_HOME RLX_HOME=${rlxHome} -- ${args} || s=$?; echo "went on $s"`, [rlxd]);
+    const started = Date.now();
+    const blocked = call(1, "/tmp/rlxapp-rlxd.none", "stop");
+    expect(blocked.stdout.trim()).toBe("went on 143");
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(call("''", "/tmp/rlxapp-rlxd.none", "status").stdout.trim()).toBe("ran status\nwent on 0");
+    for (const [seconds, rlxHome] of [[1, join(home, ".rlx")], ["x", "/tmp/rlxapp-rlxd.none"]]) {
+      const refused = call(seconds, rlxHome, "stop");
+      expect({ status: refused.status, out: refused.stdout }).toEqual({ status: 2, out: "" });
+    }
+  });
+
+  /**
+   * A script's cleanup, on the lib: its function definitions, every name the cleanup reads set
+   * (empty, but for the lib's own), then `values`; it exits 0, so its trap runs the cleanup.
+   */
+  const cleanupOf = (script, values, libFile = lib) => {
+    const source = readFileSync(join(scripts, script), "utf8");
+    const defaults = [...cleanupReads(source)].filter((n) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(n)).map((n) => `[[ -n "\${${n}+x}" ]] || ${n}=""`);
+    const set = Object.entries(values).map(([n, v]) => `${n}='${v}'`);
+    const harness = join(t, script);
+    writeFileSync(harness, ["set -euo pipefail", 'source "$LIB"', definitionsText(source), ...defaults, ...set, "trap cleanup EXIT", "exit 0", ""].join("\n"));
+    return spawnSync("bash", [harness], { encoding: "utf8", cwd: home, env: env({ LIB: libFile }), timeout: 60_000 });
+  };
+  const prefixOf = (script) => /mktemp -d -t ([A-Za-z0-9-]+)\)\n/.exec(readFileSync(join(scripts, script), "utf8"))?.[1];
+  const valuesFor = (script) => {
+    const reads = cleanupReads(readFileSync(join(scripts, script), "utf8"));
+    const values = {};
+    // Named as its own would be, in a folder that isn't the temp folder.
+    if (reads.has("work")) values.work = keep(join(home, `${prefixOf(script)}.Ab12Cd34`));
+    if (reads.has("WORK")) values.WORK = keep(join(home, `${prefixOf(script)}.Ab12Cd34`));
+    // Named as the private server's is, out of a tmux folder.
+    if (reads.has("socket_path")) values.socket_path = keep(join(home, "rlxapp-test-1"), false);
+    if (reads.has("rlxd_home")) values.rlxd_home = keep(join(home, ".rlx"));
+    if (reads.has("tmux_dir")) values.tmux_dir = keep(join(home, "rlxapp-tmux.Ab12Cd34"));
+    return values;
+  };
+
+  for (const script of checkScripts) {
+    it(`${script}: its cleanup, with each path it removes not the run's own, removes nothing, says so, and a pass ends with 1`, () => {
+      const values = valuesFor(script);
+      // Its work dir as its own is named (rlxapp-<check>.* or rlx-shot.*), in another folder.
+      expect(prefixOf(script)).toMatch(/^(rlxapp-[a-z-]+|rlx-shot)$/);
+      expect(Object.keys(values).some((n) => /^work$/i.test(n))).toBe(true);
+      const r = cleanupOf(script, values);
+      expect(r.status).toBe(1);
+      for (const value of Object.values(values)) {
+        expect(r.stderr).toContain(`not removing '${value}'`);
+        expect(existsSync(value)).toBe(true);
+      }
+      expect(r.stderr).toContain(`${script}: the run passed, but its cleanup didn't: `);
+      expect(read("rm")).toEqual([]);
+      for (const tool of ["open", "osascript", "pkill", "killall", "kill", "tmux", "screencapture", "rlxd", "rlx"]) expect({ tool, calls: read(tool) }).toEqual({ tool, calls: [] });
+      // A refusal inside a stop step's lookup (no check build to look for here) ends that step, and is reported.
+      const stopsApps = /^stop_apps\(\)/m.test(readFileSync(join(scripts, script), "utf8"));
+      expect({ stopsApps, reported: r.stderr.includes("a cleanup step ended with status 2 (stop_apps)") }).toEqual({ stopsApps, reported: stopsApps });
+    });
+  }
+
+  it("mac-terminal-check.sh: its cleanup, with run_test_tool's old pattern read as the rlxd home, removes nothing", () => {
+    const pattern = "^/tmp/rlxapp-rlxd\\.[A-Za-z0-9]+$";
+    keep(join(home, pattern));
+    const values = { ...valuesFor("mac-terminal-check.sh"), rlxd_home: pattern, work: keep(join(home, ".rlx")) };
+    const r = cleanupOf("mac-terminal-check.sh", values);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(`not removing '${pattern}'`);
+    expect([existsSync(join(home, pattern, "keep")), existsSync(join(home, ".rlx", "keep")), read("rm")]).toEqual([true, true, []]);
+  });
+
+  it("mac-terminal-check.sh: with a remover that checks only for a value, the same cleanup removes them (the check above would fail)", () => {
+    const copy = join(t, "lib");
+    cpSync(dirname(lib), copy, { recursive: true });
+    const libCopy = join(copy, "check-identity.sh");
+    const from = '  if [[ "$target" =~ $private_re ]]; then\n';
+    expect(readFileSync(libCopy, "utf8").includes(from)).toBe(true);
+    writeFileSync(libCopy, readFileSync(libCopy, "utf8").replace(from, '  if [[ -n "$target" ]]; then\n'));
+    const values = valuesFor("mac-terminal-check.sh");
+    cleanupOf("mac-terminal-check.sh", values, libCopy);
+    expect([values.rlxd_home, values.tmux_dir, values.work].map((p) => existsSync(p))).toEqual([false, false, false]);
+  });
+});
+
 describe.skipIf(process.platform !== "darwin")("check-identity.sh launches, finds, drives and signals only a check build", () => {
   let work;
   let marks;
@@ -1220,9 +1705,6 @@ describe.skipIf(process.platform !== "darwin")("the test builds' scripts launch 
   let work;
   let marks;
   let check;
-  /** mktemp -d -t <prefix>, in $TMPDIR; then `then`, with the dir in $d. */
-  const mktemp = (then = "") => `#!/bin/sh\n[ "$1 $2" = "-d -t" ] && [ $# = 3 ] || exit 1\nd=$(/usr/bin/mktemp -d "$TMPDIR/$3.XXXXXXXX") || exit 1\n${then}echo "$d"\n`;
-  const MKTEMP = mktemp();
 
   beforeEach(() => {
     work = realpathSync(mkdtempSync(join(tmpdir(), "rlx-check-launch-")));
@@ -1232,15 +1714,14 @@ describe.skipIf(process.platform !== "darwin")("the test builds' scripts launch 
     // A private tmux server that is only a socket path and a pid; nothing else runs or answers.
     writeExecutable(
       join(bin, "tmux"),
-      `#!/bin/sh\ncase "$*" in *socket_path*) echo "${work}/rlxapp-test-fake" ;; *'#{pid}'*) echo 999999 ;; *list-panes*) echo "%1 1 0" ;; esac\nexit 0\n`,
+      `#!/bin/sh\ncase "$*" in *socket_path*) echo "${work}/tmux-${process.getuid?.()}/rlxapp-test-fake" ;; *'#{pid}'*) echo 999999 ;; *list-panes*) echo "%1 1 0" ;; esac\nexit 0\n`,
     );
     for (const tool of ["open", "osascript", "npm", "screencapture"]) writeExecutable(join(bin, tool), `#!/bin/sh\necho "$*" >> "${marks}/${tool}"\nexit 1\n`);
     writeExecutable(join(bin, "lsappinfo"), "#!/bin/sh\nexit 0\n");
     writeExecutable(join(bin, "pgrep"), "#!/bin/sh\nexit 1\n");
     onlyOwnProcesses(bin, work);
-    // A run's work dir in the test's TMPDIR, so the test sees what is left there: macOS's own
-    // mktemp -t puts it in the user's temp folder, whatever TMPDIR says.
-    writeExecutable(join(bin, "mktemp"), MKTEMP);
+    // A run's work dir in the test's TMPDIR, so the test sees what is left there.
+    workDirMktemp(bin);
     // What the app would run as rlx, and what it answers; and whether it would read a login shell.
     check = fakeApp(
       join(work, "rlxapp"),
@@ -1271,7 +1752,7 @@ describe.skipIf(process.platform !== "darwin")("the test builds' scripts launch 
       expect(result.stderr).not.toContain(REFUSED);
       const name = script.replace(/^mac-/, "rlxapp-").replace(/\.sh$/, "");
       const { run, ...saw } = appSaw();
-      expect(saw).toEqual({ socket: `${work}/rlxapp-test-fake`, shell: "shell=[]", rlx: `rlx=<${name}>/bin/rlx`, answer: `answer=${STAND_IN}` });
+      expect(saw).toEqual({ socket: `${work}/tmux-${process.getuid?.()}/rlxapp-test-fake`, shell: "shell=[]", rlx: `rlx=<${name}>/bin/rlx`, answer: `answer=${STAND_IN}` });
       expect(existsSync(join(marks, "real-rlx"))).toBe(false);
       // The stand-in went with the run's temp folder.
       expect(run && existsSync(run)).toBe(false);
@@ -1284,7 +1765,7 @@ describe.skipIf(process.platform !== "darwin")("the test builds' scripts launch 
 
   it("mac-terminal-check.sh: an exit right after it makes its work dir leaves none behind: the cleanup is trapped first", () => {
     // mktemp makes the dir read-only, so the script's first write into it fails and ends the run.
-    writeExecutable(join(work, "bin", "mktemp"), mktemp('chmod 555 "$d"\n'));
+    workDirMktemp(join(work, "bin"), { then: 'chmod 555 "$d"\n' });
     const result = spawnSync("bash", [join(scripts, "mac-terminal-check.sh"), "--app", check], {
       encoding: "utf8",
       timeout: 60_000,
@@ -1293,6 +1774,143 @@ describe.skipIf(process.platform !== "darwin")("the test builds' scripts launch 
     expect({ status: result.status, denied: result.stderr.includes("notes.txt: Permission denied") }).toEqual({ status: 1, denied: true });
     expect(readdirSync(join(work, "tmp"))).toEqual([]);
     expect(existsSync(join(marks, "app"))).toBe(false);
+  });
+
+  // mktemp makes the dir, prints it, and fails: set -e ends the run at the line that made it, once
+  // the script has its path. Trapped only after it, the dir would stay. (mac-native-check.sh's
+  // and measure-budgets.sh's: in their own tests.)
+  const earlyExits = {
+    "mac-dashboard-idle.sh": () => ["--app", check],
+    "mac-fleet-idle.sh": () => ["--app", check],
+    "mac-terminal-check.sh": () => ["--app", check],
+    "mac-window-shot.sh": () => [fakeBundle(work, "rlx-check", CHECK_ID, CHECK_ID).app, join(work, "shot.png")],
+  };
+  for (const [script, args] of Object.entries(earlyExits)) {
+    it(`${script}: an exit right at the mktemp that made its work dir leaves nothing behind, and no cleanup step fails`, () => {
+      workDirMktemp(join(work, "bin"), { then: 'echo "$d"\nexit 1\n' });
+      const result = spawnSync("bash", [join(scripts, script), ...args()], {
+        encoding: "utf8",
+        timeout: 60_000,
+        env: { ...process.env, PATH: `${join(work, "bin")}:${process.env.PATH}`, TMPDIR: join(work, "tmp") },
+      });
+      expect({ status: result.status, refused: result.stderr.includes(REFUSED), steps: result.stderr.includes("a cleanup step ended") }).toEqual({ status: 1, refused: false, steps: false });
+      expect(readdirSync(join(work, "tmp"))).toEqual([]);
+      expect([existsSync(join(marks, "app")), existsSync(join(marks, "open")), existsSync(join(work, "shot.png"))]).toEqual([false, false, false]);
+    });
+  }
+});
+
+// mac-terminal-check.sh, ended early by a stand-in tool that fails, first on PATH: its cleanup
+// still runs whole. It stops the private rlxd and ends the private tmux servers, and removes the
+// rlxd's home, the tmux folder and its work dir, whichever function the run ended in. The fake
+// app plays the driver (each "ready" note at once), so the run gets through the tmux part
+// (--no-measure) to the rlxd part (--rlxd, a stand-in rlxd). That part's homes must lie under
+// /tmp (rlxapp-rlxd.*, rlxapp-tmux.*), so the real mktemp makes them there; the test checks each
+// is gone, and removes any left by its path.
+describe.skipIf(process.platform !== "darwin")("mac-terminal-check.sh's cleanup runs whole after an early exit", () => {
+  let work;
+  let marks;
+  let check;
+  let rlxd;
+  const uid = process.getuid?.();
+
+  beforeEach(() => {
+    work = realpathSync(mkdtempSync(join(tmpdir(), "rlx-check-cleanup-")));
+    marks = join(work, "marks");
+    const bin = join(work, "bin");
+    for (const dir of [marks, bin, join(work, "tmp"), join(work, "tools")]) mkdirSync(dir);
+    // The private servers' tmux: each call logged; $FAIL_TMUX=all fails every one, =fleet only the
+    // start of the rlxd part's own server (-S); otherwise a server that is only a socket path and a pid.
+    writeExecutable(
+      join(bin, "tmux"),
+      `#!/bin/sh\necho "$*" >> "${marks}/tmux"\n[ "$FAIL_TMUX" = all ] && exit 1\ncase "$FAIL_TMUX $*" in "fleet -S "*new-session*) exit 1 ;; esac\n` +
+        `case "$*" in *socket_path*) echo "${work}/tmux-${process.getuid?.()}/rlxapp-test-fake" ;; *'#{pid}'*) echo 999999 ;; *list-panes*) echo "%1 1 0" ;; esac\nexit 0\n`,
+    );
+    // The rlxd stand-in: each call logged with its homes; $FAIL_RLXD=serve fails to serve, =gone
+    // also removes itself first, so the cleanup's rlxd stop is refused.
+    rlxd = join(work, "tools", "rlxd");
+    writeExecutable(
+      rlxd,
+      `#!/bin/sh\necho "$* RLX_HOME=$RLX_HOME AISQUARE_HOME=\${AISQUARE_HOME-unset}" >> "${marks}/rlxd"\n` +
+        `case "$1" in\n  serve) [ "$FAIL_RLXD" = gone ] && rm -f "$0"; [ -n "$FAIL_RLXD" ] && exit 1 ;;\n` +
+        `  status) echo '{"data":{"pid":4242,"clients":{"tui":0}}}' ;;\n  call) echo '{"data":{"pty_id":"pty_1","ptys":[]}}' ;;\nesac\nexit 0\n`,
+    );
+    writeExecutable(join(bin, "osascript"), `#!/bin/sh\necho "$*" >> "${marks}/osascript"\ncase "$*" in *preflight*) echo '{"screenRecording":false}' ;; *) exit 1 ;; esac\n`);
+    for (const tool of ["open", "npm", "screencapture"]) writeExecutable(join(bin, tool), `#!/bin/sh\necho "$*" >> "${marks}/${tool}"\nexit 1\n`);
+    writeExecutable(join(bin, "lsappinfo"), "#!/bin/sh\nexit 0\n");
+    writeExecutable(join(bin, "pgrep"), "#!/bin/sh\nexit 1\n");
+    onlyOwnProcesses(bin, work);
+    workDirMktemp(bin, { made: join(marks, "made") });
+    // The app: the driver's notes at once, then /bin/sleep under its own path, as ps names the app.
+    check = fakeApp(
+      join(work, "rlxapp"),
+      CHECK_ID,
+      `{ for s in views-0 views-1 views-10 views-10-unfocused shot-dark shot-dark-dom shot-light shot-light-dom; do echo "ready $s"; done; echo done; } >> "$RLXAPP_TERMINAL_DRIVE_OUT"\n` +
+        `echo "$$" >> "${marks}/app"\nexec -a "$0" /bin/sleep 600`,
+    );
+  });
+
+  const read = (name) => (existsSync(join(marks, name)) ? readFileSync(join(marks, name), "utf8").trim().split("\n") : []);
+  afterEach(() => {
+    for (const pid of read("app").map(Number)) if (alive(pid) && comm(pid) === check) process.kill(pid, "SIGKILL");
+    for (const dir of read("made")) if (/^\/tmp\/rlxapp-(rlxd|tmux)\.[A-Za-z0-9]+$/.test(dir)) rmSync(dir, { recursive: true, force: true });
+    rmSync(work, { recursive: true, force: true });
+  });
+
+  const run = (env) =>
+    spawnSync("bash", [join(scripts, "mac-terminal-check.sh"), "--app", check, "--no-measure", "--rlxd", rlxd, "--shots", join(work, "shots")], {
+      encoding: "utf8",
+      timeout: 60_000,
+      env: { ...process.env, PATH: `${join(work, "bin")}:${process.env.PATH}`, TMPDIR: join(work, "tmp"), FAIL_TMUX: "", FAIL_RLXD: "", ...env },
+    });
+  /** What the run left and what its cleanup did: the private server's name, the rlxd part's two homes. */
+  const after = (result) => {
+    const tmux = read("tmux");
+    const server = /^-L (rlxapp-test-[0-9]+) -f \/dev\/null new-session /.exec(tmux[0] ?? "")?.[1];
+    const [home, tmuxDir] = [read("made").find((d) => d.startsWith("/tmp/rlxapp-rlxd.")), read("made").find((d) => d.startsWith("/tmp/rlxapp-tmux."))];
+    return { result, tmux, server, home, tmuxDir, rlxd: read("rlxd") };
+  };
+  const ended = (r) => r.tmux.includes(`-L ${r.server} -f /dev/null kill-server`);
+  const fleetEnded = (r) => r.tmux.includes(`-S ${r.tmuxDir}/tmux-${uid}/asq -f /dev/null kill-server`);
+
+  it("a tmux that fails at the first private-server call (inside run_test_tool): the server's end runs, the work dir goes, and no step fails", () => {
+    const r = after(run({ FAIL_TMUX: "all" }));
+    expect({ status: r.result.status, steps: r.result.stderr.includes("a cleanup step ended"), refused: r.result.stderr.includes(REFUSED) }).toEqual({ status: 1, steps: false, refused: false });
+    expect(r.server).toMatch(/^rlxapp-test-/);
+    expect(ended(r)).toBe(true);
+    // Its run ended before the app and the rlxd part: none of them started, and no rlxd stop ran
+    // (run_test_tool's own pattern for an rlxd home, read as the home, would have tried one).
+    expect([read("app"), read("made"), r.rlxd]).toEqual([[], [], []]);
+    expect(readdirSync(join(work, "tmp"))).toEqual([]);
+  });
+
+  for (const [what, env, said] of [
+    ["rlxd fails to serve on its temp home", { FAIL_RLXD: "serve" }, "rlxd serve on its temp home failed"],
+    ["the rlxd part's own tmux server fails to start (inside run_test_tool)", { FAIL_TMUX: "fleet" }, ""],
+  ]) {
+    it(`${what}: rlxd is stopped on its home, both servers are ended, and the homes and the work dir go`, () => {
+      const r = after(run(env));
+      expect({ status: r.result.status, said: r.result.stderr.includes(said), steps: r.result.stderr.includes("a cleanup step ended") }).toEqual({ status: 1, said: true, steps: false });
+      expect(r.home).toMatch(/^\/tmp\/rlxapp-rlxd\.[A-Za-z0-9]+$/);
+      expect(r.tmuxDir).toMatch(/^\/tmp\/rlxapp-tmux\.[A-Za-z0-9]+$/);
+      expect(r.rlxd[0]).toBe(`serve --detach RLX_HOME=${r.home} AISQUARE_HOME=unset`);
+      expect(r.rlxd.at(-1)).toBe(`stop RLX_HOME=${r.home} AISQUARE_HOME=unset`);
+      expect([ended(r), fleetEnded(r)]).toEqual([true, true]);
+      expect([existsSync(r.home), existsSync(r.tmuxDir)]).toEqual([false, false]);
+      expect(readdirSync(join(work, "tmp"))).toEqual([]);
+      // The app ran (the tmux part) and was ended.
+      expect(read("app").map((pid) => alive(Number(pid)))).toEqual([false]);
+    });
+  }
+
+  it("a cleanup step that is refused (its rlxd is gone) is reported, and the rest still run", () => {
+    const r = after(run({ FAIL_RLXD: "gone" }));
+    expect(existsSync(rlxd)).toBe(false);
+    expect({ status: r.result.status, said: r.result.stderr.includes("rlxd serve on its temp home failed") }).toEqual({ status: 1, said: true });
+    expect(r.result.stderr.match(/a cleanup step ended .*/g)).toEqual(["a cleanup step ended with status 2 (stop_rlxd); the rest of the cleanup still runs."]);
+    expect([ended(r), fleetEnded(r)]).toEqual([true, true]);
+    expect([existsSync(r.home), existsSync(r.tmuxDir)]).toEqual([false, false]);
+    expect(readdirSync(join(work, "tmp"))).toEqual([]);
   });
 });
 
@@ -1311,6 +1929,8 @@ describe.skipIf(process.platform !== "darwin")("measure-budgets.sh launches the 
     writeExecutable(join(bin, "lsappinfo"), "#!/bin/sh\nexit 0\n");
     writeExecutable(join(bin, "pgrep"), "#!/bin/sh\nexit 1\n");
     onlyOwnProcesses(bin, work);
+    // The run's work dir in the test's TMPDIR, so the test sees what is left there.
+    workDirMktemp(bin);
     writeExecutable(join(bin, "rlx"), `#!/bin/sh\necho "$*" >> "${marks}/real-rlx"\necho '{"fleet.host": "tmux"}'\n`);
     writeExecutable(
       join(bin, "open"),
@@ -1358,6 +1978,21 @@ kill -TERM "$PPID"
     expect(readFileSync(join(marks, "open"), "utf8")).toMatch(/^-n -F --env RLXAPP_STARTUP_PROBE=\S+ --env RLXAPP_TMUX_SOCKET=\S+ --env SHELL= --env PATH=\S+ /);
     expect(readdirSync(marks).sort()).toEqual(["env", "open"]);
     expect(existsSync(run)).toBe(false);
+    expect(readdirSync(join(work, "tmp"))).toEqual([]);
+  });
+
+  it("an exit right at the mktemp that made its work dir leaves nothing behind, and no cleanup step fails", () => {
+    // mktemp makes the dir, prints it, and fails: set -e ends the run once the script has its path.
+    workDirMktemp(join(work, "bin"), { then: 'echo "$d"\nexit 1\n' });
+    const check = fakeBundle(work, "rlx-check", CHECK_ID, CHECK_ID);
+    const result = spawnSync("bash", [join(scripts, "measure-budgets.sh"), "--app", check.app, "--runs", "1", "--idle-runs", "1"], {
+      encoding: "utf8",
+      timeout: 60_000,
+      env: { ...process.env, PATH: `${join(work, "bin")}:${process.env.PATH}`, TMPDIR: join(work, "tmp") },
+    });
+    expect({ status: result.status, refused: result.stderr.includes(REFUSED), steps: result.stderr.includes("a cleanup step ended") }).toEqual({ status: 1, refused: false, steps: false });
+    expect(readdirSync(join(work, "tmp"))).toEqual([]);
+    expect(readdirSync(marks)).toEqual([]);
   });
 
   // In a tree of its own (a copy of the script and its lib), where an earlier build left rlx.app
@@ -1388,6 +2023,7 @@ kill -TERM "$PPID"
       "  rlx_0.1.0_aarch64.dmg  0.00 MB (5 bytes)\n    made 2026-01-02 03:10:00; this tree's rlx.app 2026-01-02 03:04:05; the check build measured 2026-01-03 04:05:06\n",
     );
     expect(readdirSync(marks).sort()).toEqual(["env", "open"]);
+    expect(readdirSync(join(work, "tmp"))).toEqual([]);
   });
 });
 
