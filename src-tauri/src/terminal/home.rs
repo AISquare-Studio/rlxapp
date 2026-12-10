@@ -143,12 +143,12 @@ fn expand_user(path: &Path, user_home: Option<&Path>) -> PathBuf {
 /// Whether `named` is `base`'s `~/.aisquare`: the same folder, links followed (so a link to
 /// it, a trailing slash or a `..` spelling is it, and so is `~/.rlx` once `~/.aisquare` is a
 /// link to it); or, when either isn't there, the same path with every link that is there
-/// resolved (`os.path.realpath`).
+/// resolved (`os.path.realpath`), spelled alike, as rlxd-client compares them.
 fn names_the_old_default(named: &Path, base: &Path) -> bool {
     let old = base.join(OLD_HOME_NAME);
     match (std::fs::metadata(named), std::fs::metadata(&old)) {
         (Ok(one), Ok(other)) => same_file(named, &one, &old, &other),
-        _ => realpath(named) == realpath(&old),
+        _ => realpath(named).as_os_str() == realpath(&old).as_os_str(),
     }
 }
 

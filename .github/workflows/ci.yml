@@ -183,18 +183,25 @@ jobs:
           esac
 
       # The app's home resolver is held to rlx's table of where the home is (src-tauri/src/
-      # terminal/home.rs's tests); that copy must be rlx's own at RLXD_REV, so a re-pin copies
-      # it again.
+      # terminal/home.rs's tests); that copy must be rlx's own at RLXD_REV, and the README
+      # beside it must name that rev, so a re-pin copies it again and says so.
       - name: Home-rule table (rlx's at RLXD_REV)
         if: hashFiles('src-tauri/src/terminal/fixtures/home-rule.json') != ''
         shell: bash
         run: |
           table=src-tauri/src/terminal/fixtures/home-rule.json
+          readme=src-tauri/src/terminal/fixtures/README.md
           url="https://raw.githubusercontent.com/AISquare-Studio/rlx/$RLXD_REV/rlxd/tests/fixtures/home-rule.json"
           if curl -fsSL --retry 3 "$url" | cmp -s - "$table"; then
             echo "$table is rlx's at $RLXD_REV"
           else
             echo "::error::$table isn't rlx's rlxd/tests/fixtures/home-rule.json at RLXD_REV ($RLXD_REV): copy it from there"
+            exit 1
+          fi
+          if grep -qF "$RLXD_REV" "$readme"; then
+            echo "$readme names $RLXD_REV"
+          else
+            echo "::error::$readme doesn't name RLXD_REV ($RLXD_REV), the rev its table is copied from"
             exit 1
           fi
 
