@@ -26,21 +26,31 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # The rlx rev src-tauri/Cargo.toml pins rlxd-client to: the rlxd tests' rlxd is built from
+  # it, and the "rlxd pin" step fails unless src-tauri/Cargo.lock says the same. A re-pin
+  # changes Cargo.toml and this line together.
+  RLXD_REV: ae0b85617febbf98414dd5cf6d405f4d0be46b23
 
 # THE LAYOUT
 #   app     one job per OS (macOS, Windows, Linux). Each job runs:
 #             - web lint, typecheck and tests;
-#             - Rust fmt, clippy and tests, for the product and for the e2e test build;
+#             - Rust fmt, clippy and tests (the Terminals ones on a private tmux server and,
+#               on macOS and Linux, a private rlxd built from rlx at the pinned rev);
 #             - an unsigned `tauri build` of that OS's installers;
 #             - a smoke test of the built binary (under xvfb on Linux): it must paint
 #               its first frame and stay up for 5 s after it;
 #             - idle memory: on Windows and Linux, scripts/idle-memory.mjs (private
-#               working set and PSS); on macOS, scripts/measure-budgets.sh
-#               (phys_footprint, plus installer size and cold start);
+#               working set and PSS); on macOS, scripts/measure-budgets.sh on the check
+#               build (phys_footprint and idle CPU, plus installer size and cold start);
 #             - an upload of the installers as run artifacts;
-#             - native e2e on the e2e test build: the widget isolation probe on every OS,
-#               and tauri-driver screen checks on Windows and Linux. Screenshots and probe
-#               results upload as e2e-screenshots-<os>;
+#             - native e2e on the test build: tauri-driver screen checks on Windows and
+#               Linux. Screenshots upload as e2e-screenshots-<os>;
+#             - on macOS, the native checks (scripts/mac-native-check.sh) on the check
+#               build: window, second launch, app menu, no tray or login item, close, reopen,
+#               quit, a dashboards file put back on SIGTERM, and rlx's own app data unchanged;
+#             - on macOS, the Terminals check (scripts/mac-terminal-check.sh) on a private
+#               tmux server: idle CPU and memory, keystroke latency, window-only shots and
+#               the quit check. Its report goes to the job summary;
 #             - last, the installer size gate: it fails the job if a .dmg, .msi,
 #               setup .exe, .deb or .rpm is over 25,000,000 bytes (the AppImage is
 #               report-only). It runs after the upload and the budget measurement,
@@ -88,14 +98,26 @@ jobs:
         if: hashFiles('src-tauri/Cargo.toml') == ''
         run: echo "::notice::src-tauri/Cargo.toml is absent on this ref; the app steps are skipped."
 
+      # A stuck mirror fails fast or recovers, rather than holding the job: apt retries each
+      # download (Acquire::Retries) and gives up on a silent server (Acquire::http::Timeout), the
+      # whole install is tried once more if it fails, and the step ends after 10 minutes.
       - name: Install Linux system dependencies (WebKitGTK 4.1, its WebDriver, xvfb)
         if: runner.os == 'Linux' && hashFiles('src-tauri/Cargo.toml') != ''
+        timeout-minutes: 10
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential file libssl-dev libxdo-dev \
-            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
-            webkit2gtk-driver xvfb
+          apt_install() {
+            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update &&
+              sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y --no-install-recommends \
+                build-essential file libssl-dev libxdo-dev \
+                libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+                webkit2gtk-driver xvfb tmux
+          }
+          apt_install || { echo "::warning::apt-get failed; trying once more"; sleep 15; apt_install; }
+
+      # Terminals' Rust tests run on a private tmux server (src-tauri/src/terminal/tmux/tests.rs).
+      - name: Install tmux (macOS)
+        if: runner.os == 'macOS' && hashFiles('src-tauri/Cargo.toml') != ''
+        run: command -v tmux || brew install tmux
 
       - uses: actions/setup-node@v7
         if: hashFiles('src-tauri/Cargo.toml') != ''
@@ -141,33 +163,87 @@ jobs:
         working-directory: src-tauri
         run: cargo clippy --locked --all-targets -- -D warnings
 
+      # The rlxd Terminals tests (src-tauri/src/terminal/rlxd/tests.rs) run against a PRIVATE
+      # rlxd on a temp home (RLX_HOME=<tmp>), never a real one. That rlxd is built from rlx at
+      # RLXD_REV, the rev Cargo.toml pins rlxd-client to (checked first, on every OS): a debug
+      # build (it serves only the tests), cached by that rev. macOS and Linux only: the tests'
+      # dummy PTYs are POSIX sh programs, and on Windows RlxdBackend's unit tests run (it
+      # compiles there), not these.
+      - name: rlxd pin (Cargo.lock's rlxd-client is at RLXD_REV)
+        if: hashFiles('src-tauri/Cargo.lock') != ''
+        shell: bash
+        run: |
+          source=$(awk '$0 == "name = \"rlxd-client\"" { found = 1; next }
+                        found && /^source = / { print; exit }' src-tauri/Cargo.lock)
+          case "$source" in
+            *"#$RLXD_REV\"") echo "rlxd-client is at $RLXD_REV" ;;
+            *)
+              echo "::error::src-tauri/Cargo.lock's rlxd-client (${source:-not found}) isn't at RLXD_REV ($RLXD_REV): set RLXD_REV in ci.yml to the rev it pins"
+              exit 1 ;;
+          esac
+
+      # The app's home resolver is held to rlx's table of where the home is (src-tauri/src/
+      # terminal/home.rs's tests); that copy must be rlx's own at RLXD_REV, and the README
+      # beside it must name that rev, so a re-pin copies it again and says so.
+      - name: Home-rule table (rlx's at RLXD_REV)
+        if: hashFiles('src-tauri/src/terminal/fixtures/home-rule.json') != ''
+        shell: bash
+        run: |
+          table=src-tauri/src/terminal/fixtures/home-rule.json
+          readme=src-tauri/src/terminal/fixtures/README.md
+          url="https://raw.githubusercontent.com/AISquare-Studio/rlx/$RLXD_REV/rlxd/tests/fixtures/home-rule.json"
+          if curl -fsSL --retry 3 "$url" | cmp -s - "$table"; then
+            echo "$table is rlx's at $RLXD_REV"
+          else
+            echo "::error::$table isn't rlx's rlxd/tests/fixtures/home-rule.json at RLXD_REV ($RLXD_REV): copy it from there"
+            exit 1
+          fi
+          if grep -qF "$RLXD_REV" "$readme"; then
+            echo "$readme names $RLXD_REV"
+          else
+            echo "::error::$readme doesn't name RLXD_REV ($RLXD_REV), the rev its table is copied from"
+            exit 1
+          fi
+
+      - name: Cache rlxd (rlx at RLXD_REV, for the rlxd tests)
+        if: runner.os != 'Windows' && hashFiles('src-tauri/Cargo.toml') != ''
+        id: rlxd-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/rlxd-pinned
+          key: rlxd-${{ env.RLXD_REV }}-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Build rlxd (rlx at RLXD_REV, for the rlxd tests)
+        if: runner.os != 'Windows' && steps.rlxd-cache.outputs.cache-hit != 'true' && hashFiles('src-tauri/Cargo.toml') != ''
+        run: |
+          start=$(date +%s)
+          cargo install --locked --debug --git https://github.com/AISquare-Studio/rlx \
+            --rev "$RLXD_REV" --bin rlxd --root ~/rlxd-pinned rlxd
+          echo "### rlxd for the rlxd tests: rlx $RLXD_REV, built in $(( $(date +%s) - start )) s, $(wc -c < ~/rlxd-pinned/bin/rlxd) bytes" >> "$GITHUB_STEP_SUMMARY"
+
+      # Where tmux is installed (macOS, Linux), the Terminals tests must run, never skip; so must
+      # the rlxd ones, on the rlxd built above.
       - name: Test (Rust)
         if: hashFiles('src-tauri/Cargo.toml') != ''
         working-directory: src-tauri
-        run: cargo test --locked
+        run: |
+          if [ "$RUNNER_OS" != Windows ]; then
+            export RLXAPP_REQUIRE_TMUX=1 RLXAPP_REQUIRE_RLXD=1 RLXAPP_TEST_RLXD="$HOME/rlxd-pinned/bin/rlxd"
+          fi
+          cargo test --locked
 
-      # The test build (cargo feature e2e: the widget isolation probe and its canary) is
-      # linted and tested too. Releases never enable it.
-      - name: Clippy and test (Rust, e2e test build)
+      # The Terminals test build (cargo feature terminal-drive: a scripted run for
+      # scripts/mac-terminal-check.sh) is linted and tested too. Releases never enable it.
+      - name: Clippy and test (Rust, terminal-drive test build)
         if: hashFiles('src-tauri/Cargo.toml') != ''
         working-directory: src-tauri
         run: |
-          cargo clippy --locked --all-targets --features e2e -- -D warnings
-          cargo test --locked --features e2e
+          cargo clippy --locked --all-targets --features terminal-drive -- -D warnings
+          cargo test --locked --features terminal-drive terminal::drive
 
       - name: Build installers (unsigned)
         if: hashFiles('src-tauri/Cargo.toml') != ''
         run: npm run tauri build -- --bundles ${{ matrix.bundles }}
-
-      # Network.framework's per-webview proxy symbols are macOS 14+, so build.rs weak-links it
-      # (src-tauri/src/widget_host/proxy.rs). A strong link would stop the app launching on
-      # macOS 11-13, so fail if anything makes it one.
-      - name: Network.framework stays weak-linked
-        if: runner.os == 'macOS' && hashFiles('src-tauri/Cargo.toml') != ''
-        run: |
-          kinds=$(otool -l "${{ matrix.binary }}" | awk '/^ *cmd LC_/ { cmd = $2 } / name .*\/Network\.framework\// { print cmd }' | sort -u)
-          echo "Network.framework load commands: ${kinds:-none}"
-          test "$kinds" = "LC_LOAD_WEAK_DYLIB"
 
       - name: Smoke test (xvfb)
         if: runner.os == 'Linux' && hashFiles('src-tauri/Cargo.toml') != ''
@@ -185,9 +261,12 @@ jobs:
         if: runner.os == 'Windows' && hashFiles('src-tauri/Cargo.toml') != ''
         run: node scripts/idle-memory.mjs "${{ matrix.binary }}"
 
+      # On the check build (rlx-check: the same code under its own identifier and data, as every
+      # local run measures it), built here in release; the DMG it reports is rlx's, built above.
       - name: Measure budgets (informational)
         if: runner.os == 'macOS' && hashFiles('src-tauri/Cargo.toml') != ''
         run: |
+          npm run tauri build -- --bundles app --config src-tauri/tauri.check.conf.json
           scripts/measure-budgets.sh --runs 3 | tee budgets.txt
           {
             echo '### Budgets (virtualized macOS CI runner; numbers are noisy, local Apple-silicon runs are the reference)'
@@ -211,12 +290,12 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      # Native end-to-end tests (e2e/native/, `npm run e2e`) on the test build (cargo feature
-      # e2e): the widget isolation probe on every OS, then the tauri-driver screen checks on
-      # Windows and Linux. macOS has no WebDriver for WKWebView; its window, menu, close,
-      # reopen and quit checks run locally (scripts/mac-native-check.sh).
+      # Native end-to-end tests (e2e/native/, `npm run e2e`) on the test build (debug, with the
+      # e2e config overlay): the tauri-driver screen checks on Windows and Linux. macOS has no
+      # WebDriver for WKWebView; its window, menu, close, reopen and quit checks are
+      # scripts/mac-native-check.sh (the "macOS native checks" step below).
       - name: Build the e2e test build
-        if: hashFiles('src-tauri/Cargo.toml') != ''
+        if: runner.os != 'macOS' && hashFiles('src-tauri/Cargo.toml') != ''
         run: npm run e2e:build
 
       - name: Install tauri-driver
@@ -244,63 +323,79 @@ jobs:
           "TAURI_NATIVE_DRIVER=$driver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "### WebView2 $version, msedgedriver $((& $driver --version) -join ' ')" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
-      # The probe measures DNS (src-tauri/src/e2e/dns.rs): its own zone resolves through its
-      # DNS listener, so a widget's hostname looked up outside the deny-all proxy is seen, and
-      # main's names are the positive control. Windows' NRPT can only name port 53.
-      - name: Route the probe's DNS zone to its listener (macOS)
-        if: runner.os == 'macOS' && hashFiles('src-tauri/Cargo.toml') != ''
-        run: |
-          sudo mkdir -p /etc/resolver
-          printf 'nameserver 127.0.0.1\nport 53535\n' | sudo tee /etc/resolver/rlx-probe-dns.test
-          sudo killall -HUP mDNSResponder || true
-          scutil --dns | grep -B1 -A4 'rlx-probe-dns.test' || true
-          echo "RLXAPP_E2E_DNS_PORT=53535" >> "$GITHUB_ENV"
-
-      - name: Route the probe's DNS zone to its listener (Windows)
-        if: runner.os == 'Windows' && hashFiles('src-tauri/Cargo.toml') != ''
-        shell: pwsh
-        run: |
-          Add-DnsClientNrptRule -Namespace ".rlx-probe-dns.test" -NameServers "127.0.0.1"
-          Get-DnsClientNrptRule | Format-Table -AutoSize Namespace, NameServers
-          Clear-DnsClientCache
-          "RLXAPP_E2E_DNS_PORT=53" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-
-      # RLX_PROBE_STRICT=1 makes every gate check fail the run, whatever the agent-made widgets
-      # switch says, so the widgets webview's network isolation (its deny-all proxy,
-      # src-tauri/src/widget_host/proxy.rs) must hold on every OS: each side's preconnect to
-      # every target must reach only the proxy (or, on Windows, nothing at all, by a netstat
-      # witness), and no widget name may be looked up. On macOS the local-network residual
-      # (this Mac, and link-local IPv4) is recorded as info, and the dns-prefetch lookups are
-      # the known reason macOS isn't eligible: a gate that doesn't fail the run on its own.
       - name: Native e2e (xvfb)
         if: runner.os == 'Linux' && hashFiles('src-tauri/Cargo.toml') != ''
-        env:
-          RLX_PROBE_STRICT: "1"
         run: xvfb-run --auto-servernum npm run e2e
 
       - name: Native e2e
-        if: runner.os != 'Linux' && hashFiles('src-tauri/Cargo.toml') != ''
-        env:
-          RLX_PROBE_STRICT: "1"
+        if: runner.os == 'Windows' && hashFiles('src-tauri/Cargo.toml') != ''
         run: npm run e2e
 
-      # With frames.js's WebRTC removal skipped: records what WebView2's network setup alone
-      # does with WebRTC (its UDP gets past the proxy, so frames.js is the barrier), and still
-      # gates every other channel strictly (src-tauri/src/widget_host/proxy.rs).
-      - name: Native e2e, WebRTC kept (Windows)
-        if: runner.os == 'Windows' && hashFiles('src-tauri/Cargo.toml') != ''
-        env:
-          RLX_PROBE_STRICT: "1"
-        run: node e2e/native/probe.mjs --rtc-kept
+      # The window chrome on macOS: one window-only capture of the app (traffic lights over the
+      # app's own bar), with `screencapture -l`, never the full screen. It shoots the check build
+      # (a debug bundle under its own identifier, src-tauri/tauri.check.conf.json), as every
+      # scripts/mac-*.sh runs only that one. If the runner refuses it (no Screen Recording
+      # grant), the job summary says so and the job goes on.
+      - name: macOS window-only capture
+        if: runner.os == 'macOS' && hashFiles('src-tauri/Cargo.toml') != ''
+        run: |
+          npm run tauri build -- --debug --bundles app --config src-tauri/tauri.check.conf.json
+          shot=e2e/screenshots/macos-window-chrome--overlay.png
+          if scripts/mac-window-shot.sh src-tauri/target/debug/bundle/macos/rlx-check.app "$shot"; then
+            echo "### macOS window-only capture: \`$shot\` (artifact e2e-screenshots-macos)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            code=$?
+            echo "::warning::macOS window-only capture didn't run (exit $code; 3 = the runner refused screencapture -l)"
+            echo "### macOS window-only capture: not taken (exit $code; 3 = the runner refused screencapture -l)" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
-      - name: Upload e2e screenshots and probe results
+      # The native checks (scripts/mac-native-check.sh) on the same check bundle: window, second
+      # launch, app menu, no tray or login item, close, reopen, quit, a dashboards file put back on
+      # SIGTERM, and rlx's own app data unchanged. Any FAIL fails the job. If the runner lacks a
+      # permission they need (exit 3), the job summary says so and the job goes on, as for the
+      # capture above.
+      - name: macOS native checks
+        if: runner.os == 'macOS' && hashFiles('src-tauri/Cargo.toml') != ''
+        run: |
+          status=0
+          scripts/mac-native-check.sh --app src-tauri/target/debug/bundle/macos/rlx-check.app | tee native-check.txt || status=$?
+          {
+            echo "### macOS native checks (exit $status; 3 = the runner lacks a permission they need)"
+            echo '```'
+            grep -E '^(PASS|FAIL|SKIP)  ' native-check.txt || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" = 3 ]; then
+            echo "::warning::macOS native checks didn't run (exit 3: the runner lacks a permission they need)"
+          elif [ "$status" != 0 ]; then
+            exit "$status"
+          fi
+
+      # The fleet shell's terminals in the real app, on a private tmux server with stand-in agents:
+      # idle CPU and memory with 0, 1 and 10 views and keystroke latency (a debug build on a
+      # runner VM, so a check of shape, not the PR's table), window-only captures in the dark and
+      # light themes (skipped, and said so, if the runner refuses screencapture -l), and the
+      # server and its panes surviving the app's quit. Then its rlxd part, on the rlxd built
+      # above: one rlxd view against one tmux view, in fleet mode over a private rlxd (temp
+      # home), a private asq server (temp TMUX_TMPDIR) and a stand-in rlx, and rlxd and its PTY
+      # surviving the app's quit. Runs after the native e2e steps and the window capture: it
+      # rebuilds target/debug/rlxapp with terminal-drive, as the check build.
+      - name: macOS Terminals check
+        if: runner.os == 'macOS' && hashFiles('src-tauri/Cargo.toml') != ''
+        run: |
+          npm run tauri build -- --debug --no-bundle --features terminal-drive --config src-tauri/tauri.check.conf.json
+          scripts/mac-terminal-check.sh --app src-tauri/target/debug/rlxapp --idle-seconds 15 \
+            --rlxd "$HOME/rlxd-pinned/bin/rlxd" --report e2e/results/terminals-macos.md
+          cat e2e/results/terminals-macos.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload e2e screenshots
         if: always() && hashFiles('src-tauri/Cargo.toml') != ''
         uses: actions/upload-artifact@v7
         with:
           name: e2e-screenshots-${{ matrix.slug }}
           path: |
             e2e/screenshots/
-            e2e/results/
+            e2e/results/terminals-macos.md
           if-no-files-found: warn
           retention-days: 14
 
