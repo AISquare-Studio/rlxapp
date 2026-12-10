@@ -134,12 +134,13 @@ T2() {
 # The cleanup: each step through cleanup_step (the lib), so one that fails, or that a refusal
 # ends, is reported and the rest still run; each removal through the lib's removers, which refuse
 # any path but this run's own. An rlxd or a server that never started, or has gone already, isn't
-# a failure. rlxd's stop gets 10 s (run_test_tool's TEST_TOOL_SECONDS): one still running then
-# fails the step, as rlxd may still run.
+# a failure. rlxd's stop gets 10 s (run_test_tool's TEST_TOOL_SECONDS, then SIGTERM and SIGKILL):
+# one still running then fails the step, as rlxd may still run. Its output is dropped, not its
+# stderr: a refusal of the call says there why the step ended.
 stop_rlxd() {
   local stopped=0
-  TEST_TOOL_SECONDS=10 R stop >/dev/null 2>&1 || stopped=$?
-  if ((stopped == 143)); then
+  TEST_TOOL_SECONDS=10 R stop >/dev/null || stopped=$?
+  if ((stopped == 124)); then
     echo "terminal-check: rlxd's stop on $rlxd_home didn't end within 10 s, so rlxd may still run." >&2
     return 1
   fi
@@ -153,17 +154,17 @@ cleanup() {
   cleanup_step stop_check_app "$app_pid" "$app"
   if [[ -n "$rlxd_home" ]]; then
     cleanup_step stop_rlxd
-    cleanup_step remove_private_dir "$rlxd_home"
+    cleanup_step remove_private_dir "$rlxd_home" rlxapp-rlxd
   fi
   if [[ -n "$tmux_dir" ]]; then
     cleanup_step end_fleet_server
-    cleanup_step remove_private_dir "$tmux_dir"
+    cleanup_step remove_private_dir "$tmux_dir" rlxapp-tmux
   fi
   cleanup_step end_server
   # Only ever this run's own server: its command line names its private socket.
   cleanup_step end_test_server "$server_pid" "$SERVER"
   cleanup_step remove_test_socket "$socket_path"
-  cleanup_step remove_private_dir "$work"
+  cleanup_step remove_private_dir "$work" rlxapp-terminal-check
   end_cleanup "$run_status"
 }
 trap cleanup EXIT

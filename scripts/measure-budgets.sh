@@ -218,7 +218,7 @@ cleanup() {
   # The run's status, as the EXIT trap came: a step that fails turns a pass into 1 (end_cleanup).
   local run_status=$?
   cleanup_step stop_apps
-  cleanup_step remove_private_dir "$WORK"
+  cleanup_step remove_private_dir "$WORK" rlxapp-budgets
   end_cleanup "$run_status"
 }
 trap cleanup EXIT

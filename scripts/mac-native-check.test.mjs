@@ -183,10 +183,13 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: the run, on
     // With a dashboards file in its own data dir under $HOME (the sigterm check's), it keeps what
     // it read, and a SIGTERM writes that back before it exits, as the app's quit does; unless
     // FAKE_LOSES_IT, as an app that a SIGTERM ends at once. With FAKE_WRITES_OWNERS, it changes
-    // the owner's dashboards file, where $HOME has one.
+    // the owner's dashboards file, where $HOME has one. With FAKE_LATE, the sigterm check's run
+    // stays a shell for a while first, as an exec that comes late under load does: 1 s ("late"),
+    // or it ends there ("ends").
     exec(
       join(app, "Contents", "MacOS", "rlxapp"),
       `#!/bin/bash\n# ${id}\necho "$$ ${id} $RLXAPP_TMUX_SOCKET|$SHELL|\${PATH%%:*}|$HOME" >> "${marks}/app"\n` +
+        `case "$FAKE_LATE:$HOME" in late:*/sigterm-home) sleep 1 ;; ends:*/sigterm-home) exit 3 ;; esac\n` +
         `owners="$HOME/Library/Application Support/${STOCK_ID}/dashboards.json"\n` +
         `if [ -n "$FAKE_WRITES_OWNERS" ] && [ -f "$owners" ]; then echo changed >> "$owners"; fi\n` +
         `if [ -n "$CUT_SHORT" ]; then (sleep 0.5; kill -TERM "$SCRIPT_PID") </dev/null >/dev/null 2>&1 &\n` +
@@ -253,6 +256,8 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: the run, on
         `  *NSRunningApplication*) exit 0 ;;\n` +
         `  *) exit 1 ;;\nesac\n`,
     );
+    // A private tmux server that is only a socket path and a pid, in its folder under TMUX_TMPDIR (the test's).
+    mkdirSync(join(work, `tmux-${process.getuid?.()}`));
     exec(join(bin, "tmux"), `#!/bin/sh\ncase "$*" in *socket_path*) echo "${work}/tmux-${process.getuid?.()}/rlxapp-test-fake" ;; *'#{pid}'*) echo 999999 ;; esac\nexit 0\n`);
     // ps lists only the test's own processes, and no lock is held: no other check build runs.
     onlyOwnProcesses(bin, work);
@@ -292,6 +297,7 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: the run, on
         HOME: home,
         RLX_INSTALL_DIR: join(work, "Applications"),
         TMPDIR: join(work, "tmp"),
+        TMUX_TMPDIR: work,
         FAKE_ID: STOCK_ID,
         ...extra,
       },
@@ -352,6 +358,28 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: the run, on
     const result = run(UI, { NPM_BUILDS: "check", FAKE_LOSES_IT: "1" });
     expect(result.status).toBe(1);
     expect(result.stdout).toContain("FAIL  sigterm: SIGTERM ended the app without putting back the file removed while it was hidden");
+    expect(result.stdout).toContain("PASS  real-data");
+    expect(result.stdout).toContain("mac-native-check: FAIL (1)");
+    for (const { pid } of appRuns()) expect(alive(pid)).toBe(false);
+    expect(alive(decoy.pid)).toBe(true);
+    expect(readdirSync(join(work, "tmp"))).toEqual([]);
+  }, 30_000);
+
+  it("waits for the sigterm check's app to run before its paint wait, however late env execs it", () => {
+    const result = run(UI, { NPM_BUILDS: "check", FAKE_LATE: "late" });
+    expect({ status: result.status, output: result.status === 0 ? "" : result.stdout + result.stderr }).toEqual({ status: 0, output: "" });
+    expect(result.stdout).toContain("PASS  sigterm: removed while hidden, put back with Main when SIGTERM ended the app");
+    expect(appRuns().map((r) => r.id)).toEqual([CHECK_ID, CHECK_ID]);
+    for (const { pid } of appRuns()) expect(alive(pid)).toBe(false);
+    expect(alive(decoy.pid)).toBe(true);
+    expect(readdirSync(join(work, "tmp"))).toEqual([]);
+  }, 30_000);
+
+  it("fails sigterm, naming the pid, when the sigterm check's start ends before it runs the app", () => {
+    const result = run(UI, { NPM_BUILDS: "check", FAKE_LATE: "ends" });
+    const [, ended] = appRuns();
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain(`FAIL  sigterm: pid ${ended.pid} ended before it ran the app (log: `);
     expect(result.stdout).toContain("PASS  real-data");
     expect(result.stdout).toContain("mac-native-check: FAIL (1)");
     for (const { pid } of appRuns()) expect(alive(pid)).toBe(false);

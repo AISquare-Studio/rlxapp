@@ -54,7 +54,7 @@ cleanup() {
   local run_status=$?
   # The app only while its pid still runs it: once it has exited, the pid may be another's.
   cleanup_step stop_check_app "$app_pid" "$BIN"
-  cleanup_step remove_private_dir "$work"
+  cleanup_step remove_private_dir "$work" rlx-shot
   end_cleanup "$run_status"
 }
 trap cleanup EXIT
