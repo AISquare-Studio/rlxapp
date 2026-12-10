@@ -1,4 +1,6 @@
-//! The rlx home the engine adapter points rlxd at (its `AISQUARE_HOME`).
+//! The rlx home the engine adapter points rlxd at: its `RLX_HOME`, which rlxd reads first,
+//! with `AISQUARE_HOME` set to the same path ([`engine_env`]), as rlx tells every rlxd it
+//! starts. So neither variable, inherited, can lead rlxd anywhere else.
 //!
 //! The app never reads or writes the owner's real rlx home. Dev builds use a sandbox
 //! (`~/.rlx-sandbox`), and a configured home is refused if it IS the real home, or lies
@@ -7,8 +9,9 @@
 //! rlx's would be found ([`real_homes`]): `~/.rlx`, `~/.aisquare` (from before the rename; one
 //! is often a link to the other), and the home the one resolver gives for the environment
 //! ([`home::resolve`]: `RLX_HOME` or `AISQUARE_HOME` when set), unless that is the app's own
-//! sandbox. The engine adapter must take its home from [`resolve_engine_home`]; the UI's
-//! check (src/engine/adapter/home.ts) is only a friendly first pass.
+//! sandbox. The engine adapter must take its home from [`resolve_engine_home`], and its
+//! rlxd's environment from [`engine_env`]; the UI's check (src/engine/adapter/home.ts) is
+//! only a friendly first pass.
 
 use crate::terminal::env::ToolEnv;
 use crate::terminal::home;
@@ -162,6 +165,25 @@ pub fn resolve_engine_home(
         return Err(HomeError::RealHome);
     }
     Ok(candidate)
+}
+
+/// The environment the engine adapter starts rlxd with: `env` (the login shell's) with
+/// `RLX_HOME` set to the engine home ([`resolve_engine_home`]), and `AISQUARE_HOME` set to
+/// the same path, as rlx sets both for every rlxd it starts. A command made from it
+/// ([`ToolEnv::command`]) sets both, so whatever either variable says in `env` or in this
+/// process never reaches rlxd: a configured home that is the real one is refused first, and
+/// an inherited value is replaced. (Removing `AISQUARE_HOME` instead would leave an older
+/// reader of it the real `~/.aisquare`.)
+pub fn engine_env(
+    configured: Option<&str>,
+    user_home: &Path,
+    env: &ToolEnv,
+) -> Result<ToolEnv, HomeError> {
+    let home = resolve_engine_home(configured, user_home, env)?.into_os_string();
+    Ok(env
+        .clone()
+        .with(home::HOME_VAR, home.clone())
+        .with(home::LEGACY_HOME_VAR, home))
 }
 
 #[cfg(test)]
@@ -424,5 +446,72 @@ mod tests {
             resolve_engine_home(None, user, &env),
             Err(HomeError::RealHome)
         );
+    }
+
+    #[test]
+    fn an_inherited_home_variable_naming_the_real_home_never_reaches_rlxd() {
+        use std::ffi::{OsStr, OsString};
+        let home = FakeHome::new("inherited");
+        let user = &home.0;
+        fs::create_dir_all(user.join(home::HOME_NAME)).unwrap();
+        // The real home, as a login shell may name it: each folder by its path, by `~`, and
+        // (where FakeHome makes it) by a link.
+        let mut real: Vec<OsString> = [home::HOME_NAME, home::OLD_HOME_NAME]
+            .iter()
+            .flat_map(|name| [user.join(name).into_os_string(), format!("~/{name}").into()])
+            .collect();
+        if cfg!(unix) {
+            real.push(user.join("alias").into_os_string());
+        }
+        // By either variable, or both (the second naming the other folder).
+        let mut inherited = Vec::new();
+        for value in &real {
+            for var in [home::HOME_VAR, home::LEGACY_HOME_VAR] {
+                inherited.push(no_vars().with(var, value.clone()));
+            }
+            for other in &real {
+                inherited.push(
+                    no_vars()
+                        .with(home::HOME_VAR, value.clone())
+                        .with(home::LEGACY_HOME_VAR, other.clone()),
+                );
+            }
+        }
+        for env in &inherited {
+            // Named as the engine home, it is refused before any environment is made.
+            for value in &real {
+                let value = value.to_str().unwrap();
+                assert_eq!(
+                    engine_env(Some(value), user, env),
+                    Err(HomeError::RealHome),
+                    "{env:?}: {value}"
+                );
+            }
+            // Otherwise rlxd is told the sandbox, by both names, over what the shell said.
+            let sandbox = resolve_engine_home(None, user, env).unwrap();
+            assert!(sandbox.ends_with(".rlx-sandbox"), "{env:?}: {sandbox:?}");
+            let told = engine_env(None, user, env).unwrap();
+            for var in [home::HOME_VAR, home::LEGACY_HOME_VAR] {
+                assert_eq!(told.get(var), Some(sandbox.as_os_str()), "{env:?}: {var}");
+            }
+            // A command made from it sets both, over whatever this process inherited...
+            let command = told.command(Path::new("rlxd"));
+            let set: Vec<(&OsStr, Option<&OsStr>)> = command.get_envs().collect();
+            for var in [home::HOME_VAR, home::LEGACY_HOME_VAR] {
+                assert!(
+                    set.contains(&(OsStr::new(var), Some(sandbox.as_os_str()))),
+                    "{env:?}: {var} in {set:?}"
+                );
+            }
+            // ...so rlxd, reading them by its own rule, is at the sandbox.
+            let rlxd = rlxd_client::Home::from_values(
+                told.get(home::HOME_VAR).map(OsStr::to_owned),
+                told.get(home::LEGACY_HOME_VAR).map(OsStr::to_owned),
+                Some(user.clone()),
+                None,
+            )
+            .unwrap();
+            assert_eq!(rlxd.root(), sandbox, "{env:?}");
+        }
     }
 }
