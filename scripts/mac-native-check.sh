@@ -227,12 +227,14 @@ server_pid=""
 APP_PID=""
 T() { run_test_tool tmux "$TMUX_BIN" -u TMUX -u TMUX_PANE -- -L "$SERVER" -f /dev/null "$@"; }
 # The cleanup: each step through cleanup_step (the lib), so one that fails, or that a refusal
-# ends, is reported and the rest still run. A server that never started isn't a failure.
+# ends, is reported and the rest still run; each removal through the lib's removers, which refuse
+# any path but this run's own. A server that never started isn't a failure.
 stop_apps() {
   # The check app only, and each pid only while it still runs the app: once it has exited, the
-  # pid may be another's.
-  local pid
-  for pid in $(app_pids); do
+  # pid may be another's. The lookup is assigned first: a refusal in it then ends the step.
+  local pid pids
+  pids=$(app_pids)
+  for pid in $pids; do
     stop_check_app "$pid" "$EXE"
   done
 }
@@ -240,12 +242,16 @@ end_server() {
   if [[ -n "$TMUX_BIN" ]]; then T kill-server 2>/dev/null || true; fi
 }
 cleanup() {
+  # The run's status, as the EXIT trap came, or as given (below): a step that fails turns a pass
+  # into 1 (end_cleanup).
+  local run_status=${1-$?}
   cleanup_step stop_apps
   cleanup_step end_server
   # Only ever this run's own server: its command line names its private socket.
   cleanup_step end_test_server "$server_pid" "$SERVER"
-  if [[ -n "$socket_path" && "${socket_path##*/}" == rlxapp-test-* ]]; then cleanup_step rm -f "$socket_path"; fi
-  if [[ -n "$work" ]]; then cleanup_step rm -rf "$work"; fi
+  cleanup_step remove_test_socket "$socket_path"
+  cleanup_step remove_private_dir "$work"
+  end_cleanup "$run_status"
 }
 trap cleanup EXIT
 work=$(mktemp -d -t rlxapp-native-check)
@@ -521,7 +527,10 @@ if ! skipped real-data; then
     fi
   fi
 fi
-cleanup
+# The app and the private server end now, before the summary and --install's build; the EXIT
+# trap's cleanup then finds nothing left. With the run's result so far: when it is a pass, a step
+# that fails ends the run here with 1, before --install.
+cleanup "$((failures > 0))"
 
 if [[ $failures -gt 0 ]]; then
   echo "mac-native-check: FAIL ($failures)"

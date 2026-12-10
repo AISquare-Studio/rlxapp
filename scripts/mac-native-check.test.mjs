@@ -253,7 +253,7 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: the run, on
         `  *NSRunningApplication*) exit 0 ;;\n` +
         `  *) exit 1 ;;\nesac\n`,
     );
-    exec(join(bin, "tmux"), `#!/bin/sh\ncase "$*" in *socket_path*) echo "${work}/rlxapp-test-fake" ;; *'#{pid}'*) echo 999999 ;; esac\nexit 0\n`);
+    exec(join(bin, "tmux"), `#!/bin/sh\ncase "$*" in *socket_path*) echo "${work}/tmux-${process.getuid?.()}/rlxapp-test-fake" ;; *'#{pid}'*) echo 999999 ;; esac\nexit 0\n`);
     // ps lists only the test's own processes, and no lock is held: no other check build runs.
     onlyOwnProcesses(bin, work);
     exec(join(bin, "lsappinfo"), '#!/bin/sh\n[ -n "$FAKE_ID" ] && [ "$2" = "bundleID=$FAKE_ID" ] && echo \'ASN:0x0-0x1-"app":\'\nexit 0\n');
@@ -334,7 +334,7 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: the run, on
     expect(readFileSync(join(marks, "open"), "utf8")).toBe(`${built}\n`);
     expect(marked("open-other")).toBe(false);
     for (const each of runs) {
-      expect(each.socket).toBe(`${work}/rlxapp-test-fake`);
+      expect(each.socket).toBe(`${work}/tmux-${process.getuid?.()}/rlxapp-test-fake`);
       expect(each.shell).toBe("");
       expect(each.path).toMatch(/rlxapp-native-check.*\/bin$/);
     }

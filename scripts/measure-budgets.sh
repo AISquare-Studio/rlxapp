@@ -203,17 +203,23 @@ quit_app() {
 
 # What the cleanup reads, set before it is trapped (set -u); the run's work dir is made only once
 # it is, so no exit leaves it behind. Each step goes through cleanup_step (the lib), so one that
-# fails, or that a refusal ends, is reported and the rest still run.
+# fails, or that a refusal ends, is reported and the rest still run; the removal through the lib's
+# remover, which refuses any path but this run's own.
 WORK=""
 stop_apps() {
-  local pid
-  for pid in $(check_app_pids "$BIN"); do
+  # The lookup is assigned first: a refusal in it then ends the step.
+  local pid pids
+  pids=$(check_app_pids "$BIN")
+  for pid in $pids; do
     stop_check_app "$pid" "$BIN"
   done
 }
 cleanup() {
+  # The run's status, as the EXIT trap came: a step that fails turns a pass into 1 (end_cleanup).
+  local run_status=$?
   cleanup_step stop_apps
-  if [[ -n "$WORK" ]]; then cleanup_step rm -rf "$WORK"; fi
+  cleanup_step remove_private_dir "$WORK"
+  end_cleanup "$run_status"
 }
 trap cleanup EXIT
 WORK=$(mktemp -d -t rlxapp-budgets)

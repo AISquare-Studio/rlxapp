@@ -132,27 +132,39 @@ T2() {
 }
 
 # The cleanup: each step through cleanup_step (the lib), so one that fails, or that a refusal
-# ends, is reported and the rest still run. An rlxd or a server that never started, or has gone
-# already, isn't a failure.
-stop_rlxd() { R stop >/dev/null 2>&1 || true; }
+# ends, is reported and the rest still run; each removal through the lib's removers, which refuse
+# any path but this run's own. An rlxd or a server that never started, or has gone already, isn't
+# a failure. rlxd's stop gets 10 s (run_test_tool's TEST_TOOL_SECONDS): one still running then
+# fails the step, as rlxd may still run.
+stop_rlxd() {
+  local stopped=0
+  TEST_TOOL_SECONDS=10 R stop >/dev/null 2>&1 || stopped=$?
+  if ((stopped == 143)); then
+    echo "terminal-check: rlxd's stop on $rlxd_home didn't end within 10 s, so rlxd may still run." >&2
+    return 1
+  fi
+}
 end_fleet_server() { T2 kill-server 2>/dev/null || true; }
 end_server() { T kill-server 2>/dev/null || true; }
 cleanup() {
+  # The run's status, as the EXIT trap came: a step that fails turns a pass into 1 (end_cleanup).
+  local run_status=$?
   # The app only while its pid still runs it: once it has exited, the pid may be another's.
   cleanup_step stop_check_app "$app_pid" "$app"
   if [[ -n "$rlxd_home" ]]; then
     cleanup_step stop_rlxd
-    cleanup_step rm -rf "$rlxd_home"
+    cleanup_step remove_private_dir "$rlxd_home"
   fi
   if [[ -n "$tmux_dir" ]]; then
     cleanup_step end_fleet_server
-    cleanup_step rm -rf "$tmux_dir"
+    cleanup_step remove_private_dir "$tmux_dir"
   fi
   cleanup_step end_server
   # Only ever this run's own server: its command line names its private socket.
   cleanup_step end_test_server "$server_pid" "$SERVER"
-  if [[ -n "$socket_path" && "${socket_path##*/}" == rlxapp-test-* ]]; then cleanup_step rm -f "$socket_path"; fi
-  if [[ -n "$work" ]]; then cleanup_step rm -rf "$work"; fi
+  cleanup_step remove_test_socket "$socket_path"
+  cleanup_step remove_private_dir "$work"
+  end_cleanup "$run_status"
 }
 trap cleanup EXIT
 work=$(mktemp -d -t rlxapp-terminal-check)

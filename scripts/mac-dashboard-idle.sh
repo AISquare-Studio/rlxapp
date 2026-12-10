@@ -114,16 +114,20 @@ server_pid=""
 T() { run_test_tool tmux "$TMUX_BIN" -u TMUX -u TMUX_PANE -- -L "$SERVER" -f /dev/null "$@"; }
 
 # The cleanup: each step through cleanup_step (the lib), so one that fails, or that a refusal
-# ends, is reported and the rest still run. A server that never started isn't a failure.
+# ends, is reported and the rest still run; each removal through the lib's removers, which refuse
+# any path but this run's own. A server that never started isn't a failure.
 end_server() { T kill-server 2>/dev/null || true; }
 cleanup() {
+  # The run's status, as the EXIT trap came: a step that fails turns a pass into 1 (end_cleanup).
+  local run_status=$?
   # The app only while its pid still runs it: once it has exited, the pid may be another's.
   cleanup_step stop_check_app "$app_pid" "$app"
   cleanup_step end_server
   # Only ever this run's own server: its command line names its private socket.
   cleanup_step end_test_server "$server_pid" "$SERVER"
-  if [[ -n "$socket_path" && "${socket_path##*/}" == rlxapp-test-* ]]; then cleanup_step rm -f "$socket_path"; fi
-  if [[ -n "$work" ]]; then cleanup_step rm -rf "$work"; fi
+  cleanup_step remove_test_socket "$socket_path"
+  cleanup_step remove_private_dir "$work"
+  end_cleanup "$run_status"
 }
 trap cleanup EXIT
 work=$(mktemp -d -t rlxapp-dashboard-idle)

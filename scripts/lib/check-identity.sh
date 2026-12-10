@@ -17,7 +17,9 @@
 # dynamic, so the cleanup then sees that function's locals in place of the script's variables of
 # the same names. So no function here, and none a script defines, has a local named as a variable
 # a script's cleanup reads (check-identity.test.mjs checks each), and each cleanup step goes
-# through cleanup_step, so none ends the cleanup early.
+# through cleanup_step, so none ends the cleanup early. And a cleanup removes only through
+# remove_private_dir and remove_test_socket, which check the path in the removal's own step: a
+# wrong value, however it came, is refused there and removes nothing.
 
 CHECK_CONFIG=src-tauri/tauri.check.conf.json
 CHECK_ID=studio.aisquare.rlx.check
@@ -353,6 +355,9 @@ system_events() {
 # under a /tmp/rlxapp-tmux.* folder (never the owner's server, asq or another), and no -L or -S
 # follows (tmux takes the last one it is given); rlxd runs with AISQUARE_HOME unset, and not set
 # again, and RLX_HOME=/tmp/rlxapp-rlxd.* (never the owner's rlx home).
+# With TEST_TOOL_SECONDS set for the call (TEST_TOOL_SECONDS=10 R stop), the tool gets that many
+# seconds (with_timeout) once these checks have passed: a refusal still ends the caller, as
+# without it, and a tool that blocks can't hang the caller.
 run_test_tool() {
   local kind=$1 bin=$2
   case "$kind" in tmux | rlxd) ;; *) refuse run_test_tool "'$kind' isn't a test tool (tmux, rlxd)" ;; esac
@@ -391,7 +396,13 @@ run_test_tool() {
   if [[ "$kind" == rlxd ]] && ! [[ $unset_home == 1 && $set_home == 0 && "$home" =~ $home_re ]]; then
     refuse run_test_tool "rlxd runs only on a private home: -u AISQUARE_HOME (and no AISQUARE_HOME= after it) and RLX_HOME=/tmp/rlxapp-rlxd.*"
   fi
-  env ${ENV_ARGS[@]+"${ENV_ARGS[@]}"} "$bin" "$@"
+  if [[ -z "${TEST_TOOL_SECONDS-}" ]]; then
+    env ${ENV_ARGS[@]+"${ENV_ARGS[@]}"} "$bin" "$@"
+  elif [[ "$TEST_TOOL_SECONDS" =~ ^[1-9][0-9]*$ ]]; then
+    with_timeout "$TEST_TOOL_SECONDS" env ${ENV_ARGS[@]+"${ENV_ARGS[@]}"} "$bin" "$@"
+  else
+    refuse run_test_tool "TEST_TOOL_SECONDS is a whole number of seconds, not '$TEST_TOOL_SECONDS'"
+  fi
 }
 
 # end_test_server <pid> <server name>: SIGTERM to a check's private tmux server (rlxapp-test-*),
@@ -406,11 +417,16 @@ end_test_server() {
 
 # cleanup_step <command…>: one step of a script's cleanup (its EXIT trap), run in a subshell of
 # its own under set -e. A step that fails, or that a refusal or a die ends, ends only itself: it
-# is reported (its status and command, on stderr), and the cleanup goes on with its next step.
-# A refusal still ends what it refused (the step's subshell), so nothing past it is signalled;
-# only the script isn't ended by it (USR1 is ignored while the step runs). The command is a
+# is reported (its status and command, on stderr, and in CLEANUP_FAILED for end_cleanup), and the
+# cleanup goes on with its next step. A refusal ends the step when it comes in the step's own
+# shell (its exit, wherever it is called from), or in a $( ) whose status set -e sees (an
+# assignment: pids=$(…)); nothing past it in the step runs or is signalled. In a $( ) whose
+# status nothing checks (a for's list, a command's argument) it ends only that $( ), and the step
+# would go on with what it printed: so a step assigns a lookup first, then loops over it. USR1 is
+# ignored only while the step runs, so a refusal ends the step, not the script. The command is a
 # function of the lib's or the script's, or a tool. A HUP, INT or TERM still ends the cleanup, as
 # it ends any command.
+CLEANUP_FAILED=""
 cleanup_step() {
   local step_status
   trap '' USR1
@@ -423,7 +439,70 @@ cleanup_step() {
   set -e
   # As at the top: mac-native-check.sh goes on after its own cleanup.
   trap 'exit 2' USR1
-  if ((step_status != 0)); then echo "${0##*/}: a cleanup step ended with status $step_status ($*); the rest of the cleanup still runs." >&2; fi
+  if ((step_status != 0)); then
+    echo "${0##*/}: a cleanup step ended with status $step_status ($*); the rest of the cleanup still runs." >&2
+    CLEANUP_FAILED+="${CLEANUP_FAILED:+; }$* (status $step_status)"
+  fi
+}
+
+# remove_private_dir <path>: rm -rf of a check's own folder, and of nothing else: an rlxd home or a
+# tmux folder mac-terminal-check.sh made (/tmp/rlxapp-rlxd.*, /tmp/rlxapp-tmux.*), or a run's work
+# dir (mktemp -d -t <the script's prefix>: rlxapp-<check>.* or rlx-shot.*, right in the user's
+# temp folder, TMPDIR or /tmp). A cleanup may read a wrong value (a function's local of the same
+# name, above): any path that isn't empty and isn't one of these is refused here, in the removal's
+# own step, on stderr and with status 2, and nothing is removed. An empty one is nothing to
+# remove. A cleanup removes only through it and remove_test_socket.
+remove_private_dir() {
+  local target=${1-} parent temp
+  local private_re='^/tmp/rlxapp-(rlxd|tmux)\.[A-Za-z0-9]+$'
+  local work_re='^(rlxapp-(budgets|dashboard-idle|fleet-idle|native-check|terminal-check)|rlx-shot)\.[A-Za-z0-9]+$'
+  [[ -n "$target" ]] || return 0
+  if [[ "$target" =~ $private_re ]]; then
+    rm -rf -- "$target"
+    return
+  fi
+  if [[ "${target##*/}" =~ $work_re ]]; then
+    parent=${target%/*}
+    while [[ "$parent" == */ ]]; do parent=${parent%/}; done
+    # Where mktemp -t puts it: the user's temp folder (macOS), else TMPDIR, else /tmp.
+    for temp in "$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)" "${TMPDIR-}" /tmp /private/tmp; do
+      while [[ "$temp" == */ ]]; do temp=${temp%/}; done
+      if [[ "$temp" == /?* && "$parent" == "$temp" ]]; then
+        rm -rf -- "$target"
+        return
+      fi
+    done
+  fi
+  echo "${0##*/}: not removing '$target': it isn't a check's own folder (/tmp/rlxapp-rlxd.*, /tmp/rlxapp-tmux.*, or a run's work dir right in the temp folder)." >&2
+  return 2
+}
+
+# remove_test_socket <path>: rm -f of a check's private tmux server's socket, and of nothing else:
+# rlxapp-test-<name> in a tmux-<uid> folder (this user's), where tmux puts -L rlxapp-test-<name>'s
+# (end_test_server's server), with no . or .. among the path's parts, and not a folder. Any other
+# path that isn't empty is refused, as remove_private_dir refuses one, and nothing is removed.
+remove_test_socket() {
+  local target=${1-}
+  local name_re='^rlxapp-test-[A-Za-z0-9_-]+$'
+  [[ -n "$target" ]] || return 0
+  if [[ "$target" == /* && "${target##*/}" =~ $name_re && "${target%/*}" == */tmux-"$UID" && "$target/" != */../* && "$target/" != */./* && ! -d "$target" ]]; then
+    rm -f -- "$target"
+    return
+  fi
+  echo "${0##*/}: not removing '$target': it isn't a check's private tmux socket (<folder>/tmux-$UID/rlxapp-test-<name>)." >&2
+  return 2
+}
+
+# end_cleanup <the run's status>: a script's cleanup's last command. When the run's own result was
+# a pass (0) but a cleanup step failed, it names those steps (CLEANUP_FAILED) and ends the run with
+# 1: what they were to end or remove (an rlxd, a server, a folder) may be left, and a pass mustn't
+# hide that. Any other status stands; each failed step was said as it ended. The cleanup reads its
+# status first, as the EXIT trap came (local run_status=$?).
+end_cleanup() {
+  if [[ "$1" == 0 && -n "$CLEANUP_FAILED" ]]; then
+    echo "${0##*/}: the run passed, but its cleanup didn't: $CLEANUP_FAILED. It ends with status 1: what those steps end or remove may be left behind." >&2
+    exit 1
+  fi
 }
 
 # pause <seconds>: a long sleep that a HUP, INT or TERM cuts short. The lib's traps act when a

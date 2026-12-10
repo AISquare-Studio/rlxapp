@@ -45,13 +45,17 @@ echo "mac-window-shot: preflight $(osascript -l JavaScript "$JXA" preflight $$)"
 
 # What the cleanup reads, each set before it is trapped (set -u); the run's work dir is made only
 # once it is, so no exit leaves it behind. Each step goes through cleanup_step (the lib), so one
-# that fails, or that a refusal ends, is reported and the rest still run.
+# that fails, or that a refusal ends, is reported and the rest still run; the removal through the
+# lib's remover, which refuses any path but this run's own.
 work=""
 app_pid=""
 cleanup() {
+  # The run's status, as the EXIT trap came: a step that fails turns a pass into 1 (end_cleanup).
+  local run_status=$?
   # The app only while its pid still runs it: once it has exited, the pid may be another's.
   cleanup_step stop_check_app "$app_pid" "$BIN"
-  if [[ -n "$work" ]]; then cleanup_step rm -rf "$work"; fi
+  cleanup_step remove_private_dir "$work"
+  end_cleanup "$run_status"
 }
 trap cleanup EXIT
 work=$(mktemp -d -t rlx-shot)
