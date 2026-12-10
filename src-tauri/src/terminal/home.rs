@@ -2,8 +2,9 @@
 //! Every rlx call gets it as `RLX_HOME` ([`super::fleet::Rlx`]), and rlxd is reached at the same
 //! home ([`super::rlxd::RlxdBackend`]), so the app, rlx and rlxd never disagree on it.
 //!
-//! - `RLX_HOME`, then `AISQUARE_HOME`: the first set and not empty, a leading `~` being the
-//!   user's home directory. An explicit value wins, unless it names `~/.aisquare` itself (by any
+//! - `RLX_HOME`, then `AISQUARE_HOME`: the first set and not empty, read as `pathlib` reads it
+//!   (`.` parts and a trailing separator dropped), a leading `~` being the user's home
+//!   directory. An explicit value wins, unless it names `~/.aisquare` itself (by any
 //!   spelling: a link to it, a trailing slash, `..`), which counts as the default home.
 //! - Otherwise `~/.rlx` if it exists, else `~/.aisquare` if it exists, else `~/.rlx`.
 //!
@@ -76,7 +77,7 @@ pub fn home_of(
         .into_iter()
         .flatten()
         .find(|value| !value.is_empty())
-        .map(|value| expand_user(Path::new(value), user_home));
+        .map(|value| as_pathlib_reads(expand_user(Path::new(value), user_home)));
     let Some(base) = user_home else {
         // No home directory: only a named home (with no `~` to expand) can be said.
         return named
@@ -104,6 +105,22 @@ fn read_from(path: PathBuf, cwd: Option<&Path>) -> PathBuf {
     match cwd {
         Some(cwd) if path.is_relative() => cwd.join(path),
         _ => path,
+    }
+}
+
+/// `path` as `pathlib.Path` spells it, as rlx and rlxd-client read a home: its parts again,
+/// without `.` parts or repeated or trailing separators (`..` is kept). So the app reaches the
+/// socket rlxd hashes from the home's spelling while the home isn't there yet. An empty path is
+/// `.`.
+fn as_pathlib_reads(path: PathBuf) -> PathBuf {
+    let parts: PathBuf = path
+        .components()
+        .filter(|part| !matches!(part, Component::CurDir))
+        .collect();
+    if parts.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        parts
     }
 }
 
@@ -590,11 +607,23 @@ mod tests {
         }
     }
 
+    /// Everywhere a client may reach rlxd at `home`, whichever this machine's temp folder makes
+    /// it take: the socket in the home and the short one a deep home takes (macOS and Linux), and
+    /// the pipe (Windows; named on every OS). The short socket and the pipe hash the home.
+    fn endpoints(home: &Path) -> Vec<String> {
+        let home = rlxd_client::Home::at(home);
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut all = vec![home.endpoint(), home.pipe_name()];
+        #[cfg(unix)]
+        all.extend([home.socket_in_home(), home.short_socket()].map(|p| p.display().to_string()));
+        all
+    }
+
     /// Every case in rlx's table resolves, by this resolver, to the table's home: the home
     /// rlx and rlxd-client name for it. The case's variables reach the resolver only as its
     /// `env`, and its user's home directory only as `user_home`. The pinned rlxd-client is
-    /// asked too, and the app's answer must reach rlxd where rlxd-client's does (the socket,
-    /// or Windows' pipe). On Windows the links are junctions: a variable naming a junction to
+    /// asked too, and the app's answer must reach rlxd where the table's home does
+    /// ([`endpoints`]). On Windows the links are junctions: a variable naming a junction to
     /// `~/.aisquare` names `~/.aisquare`, as rlxd-client reads it.
     #[test]
     fn every_case_in_rlx_s_table_resolves_to_its_home() {
@@ -646,11 +675,9 @@ mod tests {
                 wrong.push(format!("{name}: rlxd-client's {theirs:?}"));
             }
             if let Some(found) = found {
-                let (ours, rlxd) = (Home::at(found).endpoint(), Home::at(&expected).endpoint());
+                let (ours, rlxd) = (endpoints(&found), endpoints(&expected));
                 if ours != rlxd {
-                    wrong.push(format!(
-                        "{name}: the app reaches {ours}, rlxd serves {rlxd}"
-                    ));
+                    wrong.push(format!("{name}: the app reaches {ours:?}, rlxd {rlxd:?}"));
                 }
             }
             ran += 1;
