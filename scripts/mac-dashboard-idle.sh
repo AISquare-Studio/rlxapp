@@ -126,7 +126,7 @@ cleanup() {
   # Only ever this run's own server: its command line names its private socket.
   cleanup_step end_test_server "$server_pid" "$SERVER"
   cleanup_step remove_test_socket "$socket_path"
-  cleanup_step remove_private_dir "$work"
+  cleanup_step remove_private_dir "$work" rlxapp-dashboard-idle
   end_cleanup "$run_status"
 }
 trap cleanup EXIT

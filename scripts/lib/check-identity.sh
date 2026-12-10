@@ -357,7 +357,9 @@ system_events() {
 # again, and RLX_HOME=/tmp/rlxapp-rlxd.* (never the owner's rlx home).
 # With TEST_TOOL_SECONDS set for the call (TEST_TOOL_SECONDS=10 R stop), the tool gets that many
 # seconds (with_timeout) once these checks have passed: a refusal still ends the caller, as
-# without it, and a tool that blocks can't hang the caller.
+# without it, and a tool that blocks can't hang the caller. Only a value set in the script counts:
+# one the script was started with is cleared here, as the lib loads. And the tool never sees it.
+unset TEST_TOOL_SECONDS
 run_test_tool() {
   local kind=$1 bin=$2
   case "$kind" in tmux | rlxd) ;; *) refuse run_test_tool "'$kind' isn't a test tool (tmux, rlxd)" ;; esac
@@ -396,10 +398,11 @@ run_test_tool() {
   if [[ "$kind" == rlxd ]] && ! [[ $unset_home == 1 && $set_home == 0 && "$home" =~ $home_re ]]; then
     refuse run_test_tool "rlxd runs only on a private home: -u AISQUARE_HOME (and no AISQUARE_HOME= after it) and RLX_HOME=/tmp/rlxapp-rlxd.*"
   fi
+  # Set for the call, bash exports it to what the call runs: env takes it out of the tool's.
   if [[ -z "${TEST_TOOL_SECONDS-}" ]]; then
-    env ${ENV_ARGS[@]+"${ENV_ARGS[@]}"} "$bin" "$@"
+    env -u TEST_TOOL_SECONDS ${ENV_ARGS[@]+"${ENV_ARGS[@]}"} "$bin" "$@"
   elif [[ "$TEST_TOOL_SECONDS" =~ ^[1-9][0-9]*$ ]]; then
-    with_timeout "$TEST_TOOL_SECONDS" env ${ENV_ARGS[@]+"${ENV_ARGS[@]}"} "$bin" "$@"
+    with_timeout "$TEST_TOOL_SECONDS" env -u TEST_TOOL_SECONDS ${ENV_ARGS[@]+"${ENV_ARGS[@]}"} "$bin" "$@"
   else
     refuse run_test_tool "TEST_TOOL_SECONDS is a whole number of seconds, not '$TEST_TOOL_SECONDS'"
   fi
@@ -445,51 +448,60 @@ cleanup_step() {
   fi
 }
 
-# remove_private_dir <path>: rm -rf of a check's own folder, and of nothing else: an rlxd home or a
-# tmux folder mac-terminal-check.sh made (/tmp/rlxapp-rlxd.*, /tmp/rlxapp-tmux.*), or a run's work
-# dir (mktemp -d -t <the script's prefix>: rlxapp-<check>.* or rlx-shot.*, right in the user's
-# temp folder, TMPDIR or /tmp). A cleanup may read a wrong value (a function's local of the same
-# name, above): any path that isn't empty and isn't one of these is refused here, in the removal's
-# own step, on stderr and with status 2, and nothing is removed. An empty one is nothing to
-# remove. A cleanup removes only through it and remove_test_socket.
+# remove_private_dir <path> <prefix>: rm -rf of one of the run's own folders, and of nothing else:
+# <prefix>.<letters and digits>, right in the folder that kind is made in. The prefix is the one
+# the script made it with (remove_private_dir "$work" rlxapp-terminal-check), so a script's
+# removal never takes another check's folder, and it names where that kind lies:
+#   - rlxapp-rlxd, rlxapp-tmux: an rlxd home or a tmux folder mac-terminal-check.sh made (mktemp -d
+#     /tmp/<prefix>.XXXXXX), right in /tmp.
+#   - rlxapp-<check>, rlx-shot: a run's work dir (mktemp -d -t <prefix>), right in the folder
+#     mktemp -t uses: the user's temp folder (getconf DARWIN_USER_TEMP_DIR, whatever TMPDIR says);
+#     only without one, TMPDIR, else /tmp. One folder: a TMPDIR elsewhere widens nothing.
+# A cleanup may read a wrong value (a function's local of the same name, above): any path that
+# isn't empty and isn't one of these is refused here, in the removal's own step, on stderr and with
+# status 2, and nothing is removed. An empty one is nothing to remove; an unknown prefix is
+# refused, the path empty or not. A cleanup removes only through it and remove_test_socket.
 remove_private_dir() {
-  local target=${1-} parent temp
-  local private_re='^/tmp/rlxapp-(rlxd|tmux)\.[A-Za-z0-9]+$'
-  local work_re='^(rlxapp-(budgets|dashboard-idle|fleet-idle|native-check|terminal-check)|rlx-shot)\.[A-Za-z0-9]+$'
+  local target=${1-} prefix=${2-} parent temp name_re
+  case "$prefix" in
+    rlxapp-rlxd | rlxapp-tmux) temp=/tmp ;;
+    rlxapp-budgets | rlxapp-dashboard-idle | rlxapp-fleet-idle | rlxapp-native-check | rlxapp-terminal-check | rlx-shot)
+      temp=$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)
+      [[ -n "$temp" ]] || temp=${TMPDIR:-/tmp}
+      ;;
+    *)
+      echo "${0##*/}: not removing '$target': '$prefix' isn't the prefix of a check's own folder (rlxapp-rlxd, rlxapp-tmux, rlxapp-<check>, rlx-shot)." >&2
+      return 2
+      ;;
+  esac
   [[ -n "$target" ]] || return 0
-  if [[ "$target" =~ $private_re ]]; then
+  parent=${target%/*}
+  while [[ "$parent" == */ ]]; do parent=${parent%/}; done
+  while [[ "$temp" == */ ]]; do temp=${temp%/}; done
+  name_re="^$prefix\\.[A-Za-z0-9]+\$"
+  if [[ "$temp" == /?* && "$parent" == "$temp" && "${target##*/}" =~ $name_re ]]; then
     rm -rf -- "$target"
     return
   fi
-  if [[ "${target##*/}" =~ $work_re ]]; then
-    parent=${target%/*}
-    while [[ "$parent" == */ ]]; do parent=${parent%/}; done
-    # Where mktemp -t puts it: the user's temp folder (macOS), else TMPDIR, else /tmp.
-    for temp in "$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)" "${TMPDIR-}" /tmp /private/tmp; do
-      while [[ "$temp" == */ ]]; do temp=${temp%/}; done
-      if [[ "$temp" == /?* && "$parent" == "$temp" ]]; then
-        rm -rf -- "$target"
-        return
-      fi
-    done
-  fi
-  echo "${0##*/}: not removing '$target': it isn't a check's own folder (/tmp/rlxapp-rlxd.*, /tmp/rlxapp-tmux.*, or a run's work dir right in the temp folder)." >&2
+  echo "${0##*/}: not removing '$target': it isn't this run's $prefix.* folder, right in ${temp:-the temp folder}." >&2
   return 2
 }
 
 # remove_test_socket <path>: rm -f of a check's private tmux server's socket, and of nothing else:
-# rlxapp-test-<name> in a tmux-<uid> folder (this user's), where tmux puts -L rlxapp-test-<name>'s
-# (end_test_server's server), with no . or .. among the path's parts, and not a folder. Any other
-# path that isn't empty is refused, as remove_private_dir refuses one, and nothing is removed.
+# rlxapp-test-<name>, not a folder, right in the folder where tmux puts -L rlxapp-test-<name>'s
+# (end_test_server's server): <TMUX_TMPDIR, else /tmp>/tmux-<uid>, by its real path, as tmux names
+# it (/tmp is /private/tmp). Any other path that isn't empty is refused, as remove_private_dir
+# refuses one, and nothing is removed.
 remove_test_socket() {
-  local target=${1-}
+  local target=${1-} sockets
   local name_re='^rlxapp-test-[A-Za-z0-9_-]+$'
   [[ -n "$target" ]] || return 0
-  if [[ "$target" == /* && "${target##*/}" =~ $name_re && "${target%/*}" == */tmux-"$UID" && "$target/" != */../* && "$target/" != */./* && ! -d "$target" ]]; then
+  sockets=$(CDPATH='' cd -P -- "${TMUX_TMPDIR:-/tmp}/tmux-$UID" 2>/dev/null && pwd -P) || sockets=""
+  if [[ "$sockets" == /?* && "${target%/*}" == "$sockets" && "${target##*/}" =~ $name_re && ! -d "$target" ]]; then
     rm -f -- "$target"
     return
   fi
-  echo "${0##*/}: not removing '$target': it isn't a check's private tmux socket (<folder>/tmux-$UID/rlxapp-test-<name>)." >&2
+  echo "${0##*/}: not removing '$target': it isn't a check's private tmux socket (${sockets:-${TMUX_TMPDIR:-/tmp}/tmux-$UID}/rlxapp-test-<name>)." >&2
   return 2
 }
 
@@ -515,7 +527,10 @@ pause() {
 }
 
 # with_timeout <seconds> <command…>: runs the command with a time limit, so a permission prompt or
-# a stuck menu can't hang the run.
+# a stuck menu can't hang the run. At the limit the command gets SIGTERM, and 2 s later SIGKILL if
+# it still runs (one that ignores SIGTERM can't outlive the limit). Its status is the command's,
+# or 124 once the limit came: whatever it did then (ended on the TERM, the KILL, or even exited 0
+# on its own trap), it didn't end in time.
 with_timeout() {
   local seconds=$1; shift
   "$@" &
@@ -526,15 +541,28 @@ with_timeout() {
   # then `started` is empty, the watchdog sends nothing, and under set -e the caller goes on.
   local started
   started=$(ps -o ppid=,lstart= -p "$job" 2>/dev/null) || true
-  # Killed only while that pid is still that process: once reaped, its pid may be another's. The
-  # watchdog keeps none of the caller's output open: its sleep, left behind when the command ends
-  # first, would hold a $( ) open until the limit.
-  ( sleep "$seconds"; [[ -n "$started" && "$(ps -o ppid=,lstart= -p "$job" 2>/dev/null)" == "$started" ]] && kill "$job" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
+  # Signalled only while that pid is still that process: once reaped, its pid may be another's.
+  # The watchdog keeps none of the caller's output open: its sleep, left behind when the command
+  # ends first, would hold a $( ) open until the limit. Before the limit, the TERM sent below ends
+  # it at once (its sleep is a plain one); once it has signalled, it ends with 3, also on that TERM
+  # (its grace's sleep is waited for, so the trap runs at once), and that 3 is how this knows.
+  (
+    sleep "$seconds"
+    [[ -n "$started" && "$(ps -o ppid=,lstart= -p "$job" 2>/dev/null)" == "$started" ]] || exit 0
+    trap 'exit 3' TERM
+    kill -TERM "$job" 2>/dev/null
+    sleep 2 &
+    wait "$!"
+    if [[ "$(ps -o ppid=,lstart= -p "$job" 2>/dev/null)" == "$started" ]]; then kill -KILL "$job" 2>/dev/null; fi
+    exit 3
+  ) </dev/null >/dev/null 2>&1 &
   local watchdog=$!
-  local status=0
-  wait "$job" || status=$?
+  local status=0 watched=0
+  # Its stderr is bash's alone here: the notice of a job a signal ended ("Terminated: 15").
+  wait "$job" 2>/dev/null || status=$?
   kill "$watchdog" 2>/dev/null || true
-  wait "$watchdog" 2>/dev/null || true
+  wait "$watchdog" 2>/dev/null || watched=$?
+  if ((watched == 3)); then return 124; fi
   return "$status"
 }
 

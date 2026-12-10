@@ -253,6 +253,8 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: the run, on
         `  *NSRunningApplication*) exit 0 ;;\n` +
         `  *) exit 1 ;;\nesac\n`,
     );
+    // A private tmux server that is only a socket path and a pid, in its folder under TMUX_TMPDIR (the test's).
+    mkdirSync(join(work, `tmux-${process.getuid?.()}`));
     exec(join(bin, "tmux"), `#!/bin/sh\ncase "$*" in *socket_path*) echo "${work}/tmux-${process.getuid?.()}/rlxapp-test-fake" ;; *'#{pid}'*) echo 999999 ;; esac\nexit 0\n`);
     // ps lists only the test's own processes, and no lock is held: no other check build runs.
     onlyOwnProcesses(bin, work);
@@ -292,6 +294,7 @@ describe.skipIf(process.platform !== "darwin")("mac-native-check.sh: the run, on
         HOME: home,
         RLX_INSTALL_DIR: join(work, "Applications"),
         TMPDIR: join(work, "tmp"),
+        TMUX_TMPDIR: work,
         FAKE_ID: STOCK_ID,
         ...extra,
       },
