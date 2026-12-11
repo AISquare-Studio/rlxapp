@@ -1,0 +1,1242 @@
+//! The fleet shell against a fake rlx (a script that records its argv and answers with recorded
+//! rlx 0.10.2.1 shapes, made-up names) and a private tmux server. Never the real rlx, the real
+//! home or the fleet's `asq` server.
+
+use super::actions::{Action, HostSetting};
+use super::*;
+use crate::BUNDLE_ID;
+use crate::terminal::backend::{Host, Input, PaneTarget, Socket};
+use crate::terminal::env::ToolEnv;
+use crate::terminal::rlxd::RlxdBackend;
+use crate::terminal::rlxd::testkit::{LIMIT, TestRlxd};
+use crate::terminal::tmux::TmuxBackend;
+use crate::terminal::tmux::testkit::{Shown, TestServer, eventually, recorder};
+use crate::terminal::{NOT_LISTED, NOT_OPENED, Reach, TEST_BUILD, home, reach};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::channel;
+
+/// A fake rlx in `dir`: each call's argv is a line of `calls` (arguments joined by `\x1f`), and
+/// its answer is a file of `dir` picked by the subcommand. `<name>.code` holds an exit code.
+struct FakeRlx {
+    dir: PathBuf,
+    bin: PathBuf,
+}
+
+impl FakeRlx {
+    fn new(dir: &Path) -> Self {
+        let dir = dir.join("fake-rlx");
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("rlx");
+        let d = dir.display();
+        let script = format!(
+            r#"#!/bin/sh
+for a in "$@"; do printf '%s\037' "$a"; done >> "{d}/calls"
+printf '\n' >> "{d}/calls"
+case "$2 $3" in
+  "project list") name=project-list ;;
+  "fleet ls") name=fleet-ls ;;
+  "config get") name=config-get ;;
+  "config set") name=config-set-$5 ;;
+  "board "*) name=board ;;
+  "fleet "*) name=$3 ;;
+  *) name=unknown ;;
+esac
+if [ -f "{d}/$name.json" ]; then cat "{d}/$name.json"; else printf '{{}}'; fi
+if [ -f "{d}/$name.code" ]; then exit "$(cat "{d}/$name.code")"; fi
+exit 0
+"#
+        );
+        std::fs::write(&bin, script).unwrap();
+        let mut perms = std::fs::metadata(&bin).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+        std::fs::set_permissions(&bin, perms).unwrap();
+        Self { dir, bin }
+    }
+
+    fn answer(&self, name: &str, json: &str, code: i32) {
+        std::fs::write(self.dir.join(format!("{name}.json")), json).unwrap();
+        let code_file = self.dir.join(format!("{name}.code"));
+        if code == 0 {
+            let _ = std::fs::remove_file(code_file);
+        } else {
+            std::fs::write(code_file, code.to_string()).unwrap();
+        }
+    }
+
+    /// Every call so far, as argv.
+    fn calls(&self) -> Vec<Vec<String>> {
+        std::fs::read_to_string(self.dir.join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| {
+                line.split('\u{1f}')
+                    .filter(|a| !a.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn forget(&self) {
+        let _ = std::fs::remove_file(self.dir.join("calls"));
+    }
+}
+
+fn argv(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| (*s).to_owned()).collect()
+}
+
+/// The private server's fleet as `fleet ls --all` would print it: a manager in the first pane,
+/// a coder in a second, and one long-ended agent.
+fn listing(server: &TestServer, manager: &str, coder: &str) -> String {
+    let agent = |id: &str, label: &str, role: &str, pane: &str, ended: &str, slot: u32| {
+        format!(
+            r#"{{"id": "{id}", "project_id": "prj_demo", "label": "{label}", "role": "{role}",
+                "binary": "claude", "agent": "claude-code", "tmux_socket": "{socket}",
+                "pane_id": "{pane}", "session_id": "s-{id}", "cwd": "/work/demo", "worktree": false,
+                "task_id": null, "spawned_by": "user", "account_slot": {slot},
+                "launch_spec": {{"binary": "claude"}}, "socket_path": null, "boot_id": "B",
+                "server_started_at": null, "branch": null, "board": "prj_demo",
+                "created_at": "2026-12-01T10:0{slot}:00Z", "ended_at": {ended}, "exit_status": null,
+                "persona": null, "ended_by": null, "first_prompt": "acked",
+                "first_prompt_at": null, "paused_at": null}}"#,
+            socket = server.name
+        )
+    };
+    format!(
+        r#"{{"project": {{"id": "prj_demo", "root": "/work/demo", "codename": "demo"}},
+            "name": "demo-app", "codename": "demo", "tmux_session": "asq-demo",
+            "agents": [
+              {{"agent": {}, "state": "waiting", "detail": null, "session": null,
+                "tmux_session": "asq-demo", "socket_at": null, "held": false}},
+              {{"agent": {}, "state": "working", "detail": null, "session": null,
+                "tmux_session": "asq-demo", "socket_at": null, "held": false}},
+              {{"agent": {}, "state": "exited", "detail": "exit 0", "session": null,
+                "tmux_session": "asq-demo", "socket_at": null, "held": false}}
+            ]}}"#,
+        agent("agt_mgr", "manager", "manager", manager, "null", 1),
+        agent("agt_coder", "coder-login", "coder", coder, "null", 2),
+        agent(
+            "agt_old",
+            "coder-old",
+            "coder",
+            "%99",
+            "\"2026-12-01T09:00:00Z\"",
+            3
+        ),
+    )
+}
+
+const PROJECTS: &str = r#"[
+  {"id": "prj_demo", "root": "/work/demo", "linked_repos": [], "codename": "demo",
+   "onboarded_at": "2026-12-01T10:00:00Z", "group_id": null, "position": 0, "pinned_at": null,
+   "nickname": null, "name": "demo-app", "group": null, "pinned": false},
+  {"id": "prj_notes", "root": "/work/notes", "codename": null, "name": "notes", "pinned": false}
+]"#;
+
+struct Rig {
+    server: TestServer,
+    rlx: FakeRlx,
+    terminals: Terminals,
+    shell: Shell,
+    manager: String,
+    coder: String,
+}
+
+fn rig() -> Option<Rig> {
+    let server = TestServer::start("sleep 600")?;
+    let manager = server.first_pane();
+    let coder = server.window("asq-demo", "coder-login", "sleep 600");
+    let rlx = FakeRlx::new(&server.dir);
+    rlx.answer("project-list", PROJECTS, 0);
+    rlx.answer("fleet-ls", &listing(&server, &manager, &coder), 0);
+    let terminals = fleet_terminals(server.backend(), &rlx);
+    Some(Rig {
+        server,
+        rlx,
+        terminals,
+        shell: Shell::default(),
+        manager,
+        coder,
+    })
+}
+
+/// Terminals over `tmux` as rlx's fleet, with the fake `rlx` asked for its agents, and no rlxd.
+fn fleet_terminals(tmux: TmuxBackend, rlx: &FakeRlx) -> Terminals {
+    Terminals::with(tmux, RlxdBackend::new(None), Some(rlx.bin.clone()), None)
+}
+
+fn projects(read: &FleetRead) -> Vec<&FleetProject> {
+    read.lines
+        .iter()
+        .filter_map(|line| match line {
+            FleetLine::Project { project } => Some(project),
+            FleetLine::Synced { .. } => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_sidebar_reads_rlx_s_projects_and_agents_and_a_listed_agent_opens() {
+    let Some(rig) = rig() else { return };
+    let read = rig
+        .shell
+        .read(&rig.terminals, &ReadRequest::default())
+        .unwrap();
+    assert_eq!(read.status, Status::Ready);
+    assert!(read.server);
+    // Each project's line, then `synced`, as the follow stream will print them.
+    assert_eq!(read.lines.last(), Some(&FleetLine::Synced { projects: 1 }));
+    let found = projects(&read);
+    assert_eq!(found.len(), 1, "only projects in the fleet");
+    let demo = found[0];
+    assert_eq!(
+        (demo.id.as_str(), demo.name.as_str()),
+        ("prj_demo", "demo-app")
+    );
+    let rows: Vec<_> = demo
+        .agents
+        .iter()
+        .map(|a| {
+            (
+                a.label.as_str(),
+                a.state.as_str(),
+                a.target.as_ref().and_then(|t| match t {
+                    Target::Tmux(pane) => Some(pane.pane_id.clone()),
+                    Target::Rlxd(_) => None,
+                }),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("manager", "waiting", Some(rig.manager.clone())),
+            ("coder-login", "working", Some(rig.coder.clone())),
+        ]
+    );
+    assert_eq!(demo.ended, 1);
+    assert_eq!(
+        rig.rlx.calls(),
+        [
+            argv(&["--json", "project", "list"]),
+            argv(&["--json", "fleet", "ls", "--all", "--project=prj_demo"]),
+        ]
+    );
+
+    // Selecting an agent opens its terminal: the listed pane opens, and shows its screen.
+    let target = demo.agents[0].target.clone().unwrap();
+    let (sink, events) = recorder();
+    let view = rig.terminals.open(&target, sink).unwrap();
+    let mut shown = crate::terminal::tmux::testkit::Shown::default();
+    shown.until(&events, Duration::from_secs(5), |s| !s.screens.is_empty());
+    rig.terminals.close(view);
+
+    // A read of one project asks rlx about that one only, and claims no sync.
+    rig.rlx.forget();
+    let one = rig
+        .shell
+        .read(
+            &rig.terminals,
+            &ReadRequest {
+                projects: Some(vec!["prj_demo".into()]),
+                ..ReadRequest::default()
+            },
+        )
+        .unwrap();
+    assert!(
+        !one.lines
+            .iter()
+            .any(|l| matches!(l, FleetLine::Synced { .. }))
+    );
+    assert_eq!(
+        rig.rlx.calls(),
+        [argv(&[
+            "--json",
+            "fleet",
+            "ls",
+            "--all",
+            "--project=prj_demo"
+        ])]
+    );
+    assert!(rig.server.alive());
+}
+
+#[test]
+fn every_action_is_the_rlx_fleet_argv_it_should_be() {
+    let Some(rig) = rig() else { return };
+    rig.shell
+        .read(&rig.terminals, &ReadRequest::default())
+        .unwrap();
+    rig.rlx.forget();
+    rig.rlx.answer(
+        "tell",
+        r#"{"label": "coder-login", "delivered": true, "typed": "yes", "how": "typed"}"#,
+        0,
+    );
+    let p = || "prj_demo".to_owned();
+    let l = || "coder-login".to_owned();
+    for action in [
+        Action::Resume {
+            project: p(),
+            label: l(),
+        },
+        Action::Stop {
+            project: p(),
+            label: l(),
+            force: false,
+        },
+        Action::Restart {
+            project: p(),
+            label: l(),
+        },
+        Action::Tell {
+            project: p(),
+            label: l(),
+            text: "please rebase".into(),
+        },
+        Action::Spawn {
+            project: p(),
+            role: "tester".into(),
+            label: Some("tester-login".into()),
+            task: Some("#12".into()),
+            account: Some("3".into()),
+            prompt: Some("Check the login flow".into()),
+        },
+    ] {
+        let outcome = rig.shell.act(&rig.terminals, &action);
+        assert!(outcome.ok, "{action:?}: {outcome:?}");
+    }
+    assert_eq!(
+        rig.rlx.calls(),
+        [
+            argv(&[
+                "--json",
+                "fleet",
+                "restart",
+                "--project=prj_demo",
+                "--",
+                "coder-login"
+            ]),
+            argv(&[
+                "--json",
+                "fleet",
+                "stop",
+                "--project=prj_demo",
+                "--",
+                "coder-login"
+            ]),
+            argv(&[
+                "--json",
+                "fleet",
+                "restart",
+                "--project=prj_demo",
+                "--",
+                "coder-login"
+            ]),
+            argv(&[
+                "--json",
+                "fleet",
+                "tell",
+                "--project=prj_demo",
+                "--",
+                "coder-login",
+                "please rebase"
+            ]),
+            argv(&[
+                "--json",
+                "fleet",
+                "spawn",
+                "--project=prj_demo",
+                "--label=tester-login",
+                "--task=#12",
+                "--account=3",
+                "--prompt=Check the login flow",
+                "tester"
+            ]),
+        ]
+    );
+    // The fake never touched the server: every pane still runs.
+    assert_eq!(rig.server.panes().len(), 2);
+}
+
+#[test]
+fn host_unavailable_s_hint_comes_back_verbatim() {
+    let Some(rig) = rig() else { return };
+    let hint = "rlxd isn't running: start it with `rlx service start`, then try again.";
+    rig.rlx.answer(
+        "spawn",
+        &format!(r#"{{"error": "host_unavailable", "ref": "fleet.host", "hint": "{}", "detail": "no rlxd socket"}}"#, hint.replace('`', "\\u0060")),
+        1,
+    );
+    let outcome = rig.shell.act(
+        &rig.terminals,
+        &Action::Spawn {
+            project: "prj_demo".into(),
+            role: "coder".into(),
+            label: None,
+            task: None,
+            account: None,
+            prompt: None,
+        },
+    );
+    assert!(!outcome.ok);
+    assert_eq!(outcome.error.as_deref(), Some("host_unavailable"));
+    assert_eq!(outcome.hint.as_deref(), Some(hint));
+
+    // rlx 0.11.0 #88, pin (e): a restart or resume whose agent's own host can't be used says
+    // so the same way, with the agent's label as `ref` (not fleet.host).
+    rig.shell
+        .read(&rig.terminals, &ReadRequest::default())
+        .unwrap();
+    let hint = "tmux isn't installed: install it, or stop manager and spawn it on rlxd.";
+    rig.rlx.answer(
+        "restart",
+        &format!(
+            r#"{{"error": "host_unavailable", "ref": "manager", "hint": "{hint}", "detail": "no tmux on PATH"}}"#
+        ),
+        1,
+    );
+    for action in [
+        Action::Restart {
+            project: "prj_demo".into(),
+            label: "manager".into(),
+        },
+        Action::Resume {
+            project: "prj_demo".into(),
+            label: "manager".into(),
+        },
+    ] {
+        let outcome = rig.shell.act(&rig.terminals, &action);
+        assert!(!outcome.ok, "{action:?}");
+        assert_eq!(outcome.error.as_deref(), Some("host_unavailable"));
+        assert_eq!(outcome.reference.as_deref(), Some("manager"));
+        assert_eq!(outcome.hint.as_deref(), Some(hint));
+        assert_eq!(outcome.detail.as_deref(), Some("no tmux on PATH"));
+    }
+}
+
+#[test]
+fn nothing_that_starts_an_agent_is_sent_while_its_host_is_down() {
+    let Some(rig) = rig() else { return };
+    // A private server name with no server on it: as if the fleet's tmux server weren't up.
+    let down = Socket::parse(&format!("{}-down", rig.server.name)).unwrap();
+    let terminals = fleet_terminals(TmuxBackend::new(ToolEnv::current(), vec![down]), &rig.rlx);
+    let shell = Shell::default();
+    let read = shell.read(&terminals, &ReadRequest::default()).unwrap();
+    assert!(!read.server);
+    rig.rlx.forget();
+    let p = || "prj_demo".to_owned();
+    for action in [
+        Action::Spawn {
+            project: p(),
+            role: "coder".into(),
+            label: None,
+            task: None,
+            account: None,
+            prompt: None,
+        },
+        Action::Restart {
+            project: p(),
+            label: "manager".into(),
+        },
+        Action::Resume {
+            project: p(),
+            label: "manager".into(),
+        },
+    ] {
+        let outcome = shell.act(&terminals, &action);
+        assert_eq!(
+            outcome.error.as_deref(),
+            Some("host_not_running"),
+            "{action:?}"
+        );
+        assert_eq!(outcome.detail.as_deref(), Some(START_FLEET));
+    }
+    assert!(
+        rig.rlx.calls().is_empty(),
+        "rlx was never asked: {:?}",
+        rig.rlx.calls()
+    );
+    // Stopping needs no host: it goes.
+    assert!(
+        shell
+            .act(
+                &terminals,
+                &Action::Stop {
+                    project: p(),
+                    label: "manager".into(),
+                    force: false
+                }
+            )
+            .ok
+    );
+    // With rlxd as the host (rlx 0.11.0 starts it detached), a spawn goes.
+    rig.rlx.answer("config-get", r#"{"fleet.host": "rlxd"}"#, 0);
+    assert_eq!(
+        shell.host(&terminals).unwrap(),
+        HostSetting::Set {
+            value: "rlxd".into()
+        }
+    );
+    let spawn = || Action::Spawn {
+        project: p(),
+        role: "coder".into(),
+        label: None,
+        task: None,
+        account: None,
+        prompt: None,
+    };
+    assert!(shell.act(&terminals, &spawn()).ok);
+
+    // fleet.host=rlxd doesn't make a tmux agent's restart or resume safe: rlx starts it again
+    // on its OWN host, tmux, so the server must be up.
+    rig.rlx.forget();
+    for action in [
+        Action::Restart {
+            project: p(),
+            label: "manager".into(),
+        },
+        Action::Resume {
+            project: p(),
+            label: "manager".into(),
+        },
+    ] {
+        let outcome = shell.act(&terminals, &action);
+        assert_eq!(
+            outcome.error.as_deref(),
+            Some("host_not_running"),
+            "{action:?}"
+        );
+    }
+    // An agent the last listing didn't show: its host isn't known, so it is refused.
+    let unknown = shell.act(
+        &terminals,
+        &Action::Restart {
+            project: p(),
+            label: "nobody".into(),
+        },
+    );
+    assert_eq!(unknown.error.as_deref(), Some("not_listed"));
+    assert_eq!(unknown.detail.as_deref(), Some(NOT_LISTED_AGENT));
+    assert!(rig.rlx.calls().is_empty(), "{:?}", rig.rlx.calls());
+
+    // fleet.host set back to tmux in a terminal since: a spawn asks rlx again (one call) and
+    // is refused, though the last answer said rlxd.
+    rig.rlx.answer("config-get", r#"{"fleet.host": "tmux"}"#, 0);
+    rig.rlx.forget();
+    let outcome = shell.act(&terminals, &spawn());
+    assert_eq!(outcome.error.as_deref(), Some("host_not_running"));
+    assert_eq!(
+        rig.rlx.calls(),
+        [argv(&["--json", "config", "get", "fleet.host"])]
+    );
+
+    // An agent on rlxd restarts on rlxd (rlx starts it detached from its caller), whatever
+    // fleet.host says and with no tmux server.
+    let mut fleet: serde_json::Value =
+        serde_json::from_str(&listing(&rig.server, &rig.manager, &rig.coder)).unwrap();
+    fleet["agents"].as_array_mut().unwrap().push(row_0110(
+        "coder-pty",
+        "coder",
+        None,
+        Some("0123456789abcdef0123456789abcdef"),
+    ));
+    rig.rlx.answer("fleet-ls", &fleet.to_string(), 0);
+    shell.read(&terminals, &ReadRequest::default()).unwrap();
+    rig.rlx.forget();
+    let outcome = shell.act(
+        &terminals,
+        &Action::Restart {
+            project: p(),
+            label: "coder-pty".into(),
+        },
+    );
+    assert!(outcome.ok, "{outcome:?}");
+    assert_eq!(
+        rig.rlx.calls(),
+        [argv(&[
+            "--json",
+            "fleet",
+            "restart",
+            "--project=prj_demo",
+            "--",
+            "coder-pty"
+        ])]
+    );
+}
+
+#[test]
+fn a_project_rlx_did_not_answer_for_keeps_its_agents_targets_and_hosts() {
+    let Some(rig) = rig() else { return };
+    rig.shell
+        .read(&rig.terminals, &ReadRequest::default())
+        .unwrap();
+    let manager = Target::Tmux(PaneTarget {
+        socket: rig.server.socket.clone(),
+        pane_id: rig.manager.clone(),
+    });
+    // rlx fails for the project this time: its agents are unknown, not gone.
+    rig.rlx.answer("fleet-ls", "not json", 1);
+    let read = rig
+        .shell
+        .read(&rig.terminals, &ReadRequest::default())
+        .unwrap();
+    assert!(read.problem.is_some());
+    assert!(!projects(&read)[0].listed);
+    // The gate keeps what the last answer listed: the manager's pane still opens.
+    let view = rig.terminals.open(&manager, recorder().0).unwrap();
+    rig.terminals.close(view);
+    // And its host is still known: a restart goes (the server is up).
+    rig.rlx.forget();
+    let outcome = rig.shell.act(
+        &rig.terminals,
+        &Action::Restart {
+            project: "prj_demo".into(),
+            label: "manager".into(),
+        },
+    );
+    assert!(outcome.ok, "{outcome:?}");
+    assert_eq!(rig.rlx.calls().len(), 1);
+}
+
+#[test]
+fn a_view_whose_agent_left_the_listing_takes_no_keys_and_no_size() {
+    let Some(rig) = rig() else { return };
+    rig.shell
+        .read(&rig.terminals, &ReadRequest::default())
+        .unwrap();
+    let coder = Target::Tmux(PaneTarget {
+        socket: rig.server.socket.clone(),
+        pane_id: rig.coder.clone(),
+    });
+    let view = rig.terminals.open(&coder, recorder().0).unwrap();
+    let key = || Input::Text { data: "x".into() };
+    rig.terminals.write(view, key()).unwrap();
+    // rlx ends the coder; the next read drops its pane from the gate. The view is still open
+    // (the UI hasn't closed it yet), but it takes no keys and no size.
+    let mut fleet: serde_json::Value =
+        serde_json::from_str(&listing(&rig.server, &rig.manager, &rig.coder)).unwrap();
+    fleet["agents"][1]["agent"]["ended_at"] = serde_json::json!("2026-12-07T11:00:00Z");
+    fleet["agents"][1]["state"] = serde_json::json!("exited");
+    rig.rlx.answer("fleet-ls", &fleet.to_string(), 0);
+    rig.shell
+        .read(&rig.terminals, &ReadRequest::default())
+        .unwrap();
+    let not_listed = |result: Result<(), TerminalError>| matches!(result, Err(TerminalError::Refused(ref why)) if why == NOT_LISTED);
+    assert!(not_listed(rig.terminals.write(view, key())));
+    assert!(not_listed(rig.terminals.resize(view, 80, 24)));
+    rig.terminals.ack(view, 10);
+    rig.terminals.close(view);
+    assert!(matches!(
+        rig.terminals.write(view, key()),
+        Err(TerminalError::Refused(ref why)) if why == NOT_OPENED
+    ));
+}
+
+#[test]
+fn fleet_host_is_read_and_written_only_through_rlx_config() {
+    let Some(rig) = rig() else { return };
+    // rlx 0.10.2.1: the key is unknown.
+    rig.rlx.answer(
+        "config-get",
+        r#"{"error":"unknown_key","ref":"fleet.host"}"#,
+        1,
+    );
+    assert_eq!(
+        rig.shell.host(&rig.terminals).unwrap(),
+        HostSetting::Unsupported
+    );
+    // rlx 0.11.0.
+    rig.rlx.answer("config-get", r#"{"fleet.host":"tmux"}"#, 0);
+    assert_eq!(
+        rig.shell.host(&rig.terminals).unwrap(),
+        HostSetting::Set {
+            value: "tmux".into()
+        }
+    );
+    rig.rlx
+        .answer("config-set-rlxd", r#"{"fleet.host":"rlxd"}"#, 0);
+    assert_eq!(
+        rig.shell.set_host(&rig.terminals, "rlxd").unwrap(),
+        HostSetting::Set {
+            value: "rlxd".into()
+        }
+    );
+    rig.rlx.answer(
+        "config-set-tmux",
+        r#"{"error":"invalid_value","ref":"fleet.host"}"#,
+        1,
+    );
+    assert!(matches!(
+        rig.shell.set_host(&rig.terminals, "tmux").unwrap(),
+        HostSetting::Unknown { .. }
+    ));
+    assert!(rig.shell.set_host(&rig.terminals, "screen").is_err());
+    let calls = rig.rlx.calls();
+    assert_eq!(
+        calls,
+        [
+            argv(&["--json", "config", "get", "fleet.host"]),
+            argv(&["--json", "config", "get", "fleet.host"]),
+            argv(&["--json", "config", "set", "fleet.host", "rlxd"]),
+            argv(&["--json", "config", "set", "fleet.host", "tmux"]),
+        ]
+    );
+    // spawn_host from a 0.11.0 listing is read on each refresh.
+    let with_host = listing(&rig.server, &rig.manager, &rig.coder).replacen(
+        "\"agents\"",
+        "\"spawn_host\": \"rlxd\", \"agents\"",
+        1,
+    );
+    rig.rlx.answer("fleet-ls", &with_host, 0);
+    let read = rig
+        .shell
+        .read(&rig.terminals, &ReadRequest::default())
+        .unwrap();
+    assert_eq!(projects(&read)[0].spawn_host.as_deref(), Some("rlxd"));
+}
+
+#[test]
+fn the_board_is_rlx_s_board_for_the_project() {
+    let Some(rig) = rig() else { return };
+    rig.rlx.answer(
+        "board",
+        r#"{"project": {"id": "prj_demo"}, "sessions": [], "events": [],
+            "tasks": [{"id": "tsk_1", "number": 1, "title": "Fix login", "status": "doing", "claimed_by": "s-1"}]}"#,
+        0,
+    );
+    let board = rig.shell.board(&rig.terminals, "prj_demo").unwrap();
+    assert_eq!(board.tasks[0].title, "Fix login");
+    assert_eq!(
+        rig.rlx.calls(),
+        [argv(&["--json", "board", "--project=prj_demo"])]
+    );
+}
+
+#[test]
+fn the_watcher_hears_windows_come_go_and_rename_and_leaves_nothing_behind() {
+    let Some(rig) = rig() else { return };
+    let (tx, rx) = channel();
+    let tx = Mutex::new(tx);
+    rig.shell.watch(
+        &rig.terminals,
+        Arc::new(move |notice| {
+            let _ = tx.lock().unwrap().send(notice);
+        }),
+    );
+    let pid = rig.shell.watcher_pid().expect("a watcher on the server");
+    eventually(Duration::from_secs(5), "the watcher attached", || {
+        rig.server.clients().iter().any(|c| c == &pid.to_string())
+    });
+    let heard = |what: &str| {
+        let got = rx.recv_timeout(Duration::from_secs(5));
+        assert_eq!(got, Ok(Notice::Windows), "{what}");
+        while rx.try_recv().is_ok() {}
+    };
+    let pane = rig.server.window("asq-demo", "tester-x", "sleep 600");
+    heard("a window added");
+    rig.server
+        .tmux_ok(&["rename-window", "-t", &pane, "tester-y"]);
+    heard("a window renamed");
+    // Another session's windows too.
+    rig.server
+        .tmux_ok(&["new-session", "-d", "-s", "asq-other", "sleep 600"]);
+    let got = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(got, Notice::Sessions | Notice::Windows), "{got:?}");
+    while rx.recv_timeout(Duration::from_millis(300)).is_ok() {}
+    rig.server
+        .tmux_ok(&["new-window", "-d", "-t", "asq-other", "sleep 600"]);
+    heard("a window in another session");
+    // It sends no output, sizes nothing and leaves when the UI stops listening.
+    rig.shell.unwatch();
+    eventually(Duration::from_secs(5), "the watcher detached", || {
+        !rig.server.clients().iter().any(|c| c == &pid.to_string())
+    });
+    assert!(rig.server.alive());
+    assert_eq!(
+        rig.server
+            .panes()
+            .iter()
+            .filter(|(_, dead, _)| !dead)
+            .count(),
+        5
+    );
+}
+
+#[test]
+fn a_timed_read_adds_the_projects_whose_panes_changed_and_a_new_fleet_reads_everything() {
+    let Some(rig) = rig() else { return };
+    rig.shell
+        .read(&rig.terminals, &ReadRequest::default())
+        .unwrap();
+    let timed = || ReadRequest {
+        projects: Some(Vec::new()),
+        changed: true,
+        if_active: true,
+    };
+    // Nothing changed on the server: rlx isn't asked at all.
+    rig.rlx.forget();
+    rig.shell.read(&rig.terminals, &timed()).unwrap();
+    assert!(rig.rlx.calls().is_empty(), "{:?}", rig.rlx.calls());
+    // A window in the project's session: that project is read.
+    rig.server.window("asq-demo", "tester-x", "sleep 600");
+    let read = rig.shell.read(&rig.terminals, &timed()).unwrap();
+    assert_eq!(projects(&read).len(), 1);
+    assert_eq!(
+        rig.rlx.calls(),
+        [argv(&[
+            "--json",
+            "fleet",
+            "ls",
+            "--all",
+            "--project=prj_demo"
+        ])]
+    );
+    // A fleet session no project is known for: every project, after `project list`.
+    rig.rlx.forget();
+    rig.server
+        .tmux_ok(&["new-session", "-d", "-s", "asq-newcomer", "sleep 600"]);
+    let read = rig.shell.read(&rig.terminals, &timed()).unwrap();
+    assert!(matches!(read.lines.last(), Some(FleetLine::Synced { .. })));
+    assert_eq!(rig.rlx.calls()[0], argv(&["--json", "project", "list"]));
+    // Its changes after that, while no project claims it, ask rlx nothing.
+    rig.rlx.forget();
+    rig.server.window("asq-newcomer", "x", "sleep 600");
+    rig.shell.read(&rig.terminals, &timed()).unwrap();
+    assert!(rig.rlx.calls().is_empty(), "{:?}", rig.rlx.calls());
+}
+
+#[test]
+fn a_timed_read_skips_a_project_whose_panes_printed_nothing_since_its_last_read() {
+    let Some(rig) = rig() else { return };
+    *rig.shell.grace.lock().unwrap() = Some(0);
+    // tmux keeps activity in whole seconds: the first read starts a second after the panes did.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    rig.shell
+        .read(&rig.terminals, &ReadRequest::default())
+        .unwrap();
+    let timed = |if_active| ReadRequest {
+        projects: Some(vec!["prj_demo".into()]),
+        changed: true,
+        if_active,
+    };
+    let ls = [argv(&[
+        "--json",
+        "fleet",
+        "ls",
+        "--all",
+        "--project=prj_demo",
+    ])];
+    // Quiet panes: rlx isn't asked.
+    rig.rlx.forget();
+    let read = rig.shell.read(&rig.terminals, &timed(true)).unwrap();
+    assert!(rig.rlx.calls().is_empty(), "{:?}", rig.rlx.calls());
+    assert!(projects(&read).is_empty());
+    // An action's read (not if_active) asks anyway.
+    rig.shell.read(&rig.terminals, &timed(false)).unwrap();
+    assert_eq!(rig.rlx.calls(), ls);
+    // The coder's pane prints (its tty echoes a key): the next timed read asks rlx.
+    rig.rlx.forget();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    rig.server.tmux_ok(&["send-keys", "-t", &rig.coder, "x"]);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let read = rig.shell.read(&rig.terminals, &timed(true)).unwrap();
+    assert_eq!(rig.rlx.calls(), ls);
+    assert_eq!(projects(&read).len(), 1);
+}
+
+#[test]
+fn a_timed_read_never_skips_a_project_with_a_running_rlxd_agent() {
+    // An rlxd agent's PTY prints nothing tmux sees: tmux can't tell such a project is quiet.
+    let Some(rig) = rig() else { return };
+    *rig.shell.grace.lock().unwrap() = Some(0);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let mut fleet: serde_json::Value =
+        serde_json::from_str(&listing(&rig.server, &rig.manager, &rig.coder)).unwrap();
+    fleet["agents"].as_array_mut().unwrap().push(row_0110(
+        "coder-pty",
+        "coder",
+        None,
+        Some("0123456789abcdef0123456789abcdef"),
+    ));
+    rig.rlx.answer("fleet-ls", &fleet.to_string(), 0);
+    rig.shell
+        .read(&rig.terminals, &ReadRequest::default())
+        .unwrap();
+    let timed = ReadRequest {
+        projects: Some(vec!["prj_demo".into()]),
+        changed: true,
+        if_active: true,
+    };
+    let ls = [argv(&[
+        "--json",
+        "fleet",
+        "ls",
+        "--all",
+        "--project=prj_demo",
+    ])];
+    // Quiet tmux panes, a running rlxd agent: rlx is asked.
+    rig.rlx.forget();
+    rig.shell.read(&rig.terminals, &timed).unwrap();
+    assert_eq!(rig.rlx.calls(), ls);
+    // Its agent ended: once read so, the quiet project is skipped again.
+    fleet["agents"][3]["agent"]["ended_at"] = serde_json::json!("2026-12-07T11:00:00Z");
+    fleet["agents"][3]["state"] = serde_json::json!("exited");
+    rig.rlx.answer("fleet-ls", &fleet.to_string(), 0);
+    rig.shell.read(&rig.terminals, &timed).unwrap();
+    rig.rlx.forget();
+    rig.shell.read(&rig.terminals, &timed).unwrap();
+    assert!(rig.rlx.calls().is_empty(), "{:?}", rig.rlx.calls());
+}
+
+/// A row of `fleet ls` in rlx 0.11.0's pinned shape: every key, the other host's null.
+fn row_0110(
+    label: &str,
+    role: &str,
+    tmux: Option<(&str, &str)>,
+    pty: Option<&str>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "agent": {"id": format!("agt_{label}"), "project_id": "prj_demo", "label": label,
+                  "role": role, "tmux_socket": tmux.map(|t| t.0), "pane_id": tmux.map(|t| t.1),
+                  "socket_path": null, "pty_id": pty, "cwd": "/work/demo",
+                  "created_at": "2026-12-07T10:00:00Z", "ended_at": null, "paused_at": null},
+        "state": "working", "detail": null, "session": null,
+        "host": if pty.is_some() { "rlxd" } else { "tmux" },
+        "tmux_session": tmux.map(|_| "asq-demo"), "socket_at": null, "held": null
+    })
+}
+
+/// The listed-target gate through the fleet shell's own path (fleet_read, then the agent view's
+/// terminal_open and keys): every read sets it from what the sidebar lists, every project's,
+/// rlxd's PTYs included. An agent the sidebar lists opens and takes keys, on tmux and on rlxd;
+/// a pane or PTY no listing showed is refused, and so is one whose agent the next read dropped.
+#[test]
+fn an_agent_the_sidebar_lists_opens_and_takes_keys_on_tmux_and_rlxd_and_no_other_does() {
+    let Some(rlxd) = TestRlxd::start() else {
+        return;
+    };
+    let Some(server) =
+        TestServer::start("printf 'TMUX-SIDE\\n'; while read line; do echo \"tmux:$line\"; done")
+    else {
+        return;
+    };
+    let pane = server.first_pane();
+    let stranger_pane = server.window("asq-demo", "not-an-agent", "sleep 600");
+    let pty = rlxd.spawn("printf 'RLXD-SIDE\\n'; while read line; do echo \"rlxd:$line\"; done");
+    let stranger_pty = rlxd.spawn("sleep 600");
+    let rlx = FakeRlx::new(&server.dir);
+    rlx.answer("project-list", PROJECTS, 0);
+    let listing = |agents: Vec<serde_json::Value>| {
+        serde_json::json!({
+            "project": {"id": "prj_demo"}, "name": "demo-app", "codename": "demo",
+            "tmux_session": "asq-demo", "spawn_host": "rlxd", "agents": agents
+        })
+        .to_string()
+    };
+    rlx.answer(
+        "fleet-ls",
+        &listing(vec![
+            row_0110("manager", "manager", Some((&server.name, &pane)), None),
+            row_0110("coder-pty", "coder", None, Some(pty.pty_id.as_str())),
+        ]),
+        0,
+    );
+    let terminals = Terminals::with(
+        server.backend(),
+        rlxd.backend(),
+        Some(rlx.bin.clone()),
+        None,
+    );
+    let shell = Shell::default();
+    let refused = |target: &Target| matches!(terminals.open(target, recorder().0), Err(TerminalError::Refused(ref why)) if why == NOT_LISTED);
+    let tmux_target = Target::Tmux(PaneTarget {
+        socket: server.socket.clone(),
+        pane_id: pane.clone(),
+    });
+    let rlxd_target = Target::Rlxd(pty.clone());
+    // Before any read nothing is listed, so nothing opens.
+    assert!(refused(&tmux_target));
+    assert!(refused(&rlxd_target));
+
+    let read = shell.read(&terminals, &ReadRequest::default()).unwrap();
+    let demo = projects(&read)[0].clone();
+    let listed: Vec<_> = demo
+        .agents
+        .iter()
+        .map(|a| (a.label.as_str(), a.host, a.target.clone()))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("manager", Host::Tmux, Some(tmux_target.clone())),
+            ("coder-pty", Host::Rlxd, Some(rlxd_target.clone())),
+        ]
+    );
+    // rlxd was asked for its PTYs and let go: no view holds it.
+    eventually(LIMIT, "rlxd's list connection let go", || {
+        rlxd.tui_clients() == 0
+    });
+
+    // Each listed agent opens through its own backend and takes keys.
+    for (agent, word) in demo.agents.iter().zip(["tmux", "rlxd"]) {
+        let (sink, rx) = recorder();
+        let view = terminals
+            .open(agent.target.as_ref().unwrap(), sink)
+            .unwrap();
+        let mut shown = Shown::default();
+        let side = format!("{}-SIDE", word.to_uppercase());
+        shown.until(&rx, LIMIT, |s| {
+            s.screens.last().is_some_and(|(_, _, d)| d.contains(&side))
+        });
+        terminals
+            .write(
+                view,
+                Input::Text {
+                    data: "hi\r".into(),
+                },
+            )
+            .unwrap();
+        let echo = format!("{word}:hi");
+        shown.until(&rx, LIMIT, |s| s.output.contains(&echo));
+        terminals.close(view);
+        let not_opened = matches!(
+            terminals.write(view, Input::Text { data: "x".into() }),
+            Err(TerminalError::Refused(ref why)) if why == NOT_OPENED
+        );
+        assert!(not_opened, "a closed view takes no keys");
+    }
+
+    // A pane on the same server, and a PTY of the same rlxd, that no listing showed.
+    assert!(refused(&Target::Tmux(PaneTarget {
+        socket: server.socket.clone(),
+        pane_id: stranger_pane,
+    })));
+    assert!(refused(&Target::Rlxd(stranger_pty)));
+
+    // A read of another project keeps this one's targets: the gate is every project's.
+    shell
+        .read(
+            &terminals,
+            &ReadRequest {
+                projects: Some(vec!["prj_other".into()]),
+                ..ReadRequest::default()
+            },
+        )
+        .unwrap();
+    let view = terminals.open(&rlxd_target, recorder().0).unwrap();
+    terminals.close(view);
+
+    // The agent ends (rlx's doing) and the next read drops its target: it is refused from then on.
+    rlxd.kill(&pty);
+    let mut ended = row_0110("coder-pty", "coder", None, Some(pty.pty_id.as_str()));
+    ended["agent"]["ended_at"] = serde_json::json!("2026-12-07T11:00:00Z");
+    ended["state"] = serde_json::json!("exited");
+    rlx.answer(
+        "fleet-ls",
+        &listing(vec![
+            row_0110("manager", "manager", Some((&server.name, &pane)), None),
+            ended,
+        ]),
+        0,
+    );
+    let read = shell.read(&terminals, &ReadRequest::default()).unwrap();
+    let coder = projects(&read)[0]
+        .agents
+        .iter()
+        .find(|a| a.label == "coder-pty")
+        .cloned();
+    assert_eq!(coder.and_then(|a| a.target), None);
+    assert!(refused(&rlxd_target));
+    // And the tmux agent is still listed and opens.
+    let view = terminals.open(&tmux_target, recorder().0).unwrap();
+    terminals.close(view);
+    eventually(LIMIT, "no rlxd connection held", || rlxd.tui_clients() == 0);
+}
+
+/// A folder of its own under the temp dir, removed when dropped.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(what: &str) -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or_default();
+        let dir =
+            std::env::temp_dir().join(format!("rlxapp-{what}-{}-{nanos:x}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn a_test_build_told_of_no_server_runs_no_tmux_and_no_rlx_where_rlx_itself_runs_both() {
+    // Stand-in tmux and rlx, alone on the tools' PATH, that log each call; a throwaway user home
+    // and rlx home.
+    let scratch = Scratch::new("guard");
+    let bin = scratch.0.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let calls = scratch.0.join("calls");
+    for tool in ["tmux", "rlx"] {
+        let path = bin.join(tool);
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\necho \"$0 $*\" >> '{}'\necho '{{}}'\nexit 1\n",
+                calls.display()
+            ),
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+        std::fs::set_permissions(&path, perms).unwrap();
+    }
+    let env = ToolEnv::from_pairs([("PATH", bin.as_os_str())])
+        .with("HOME", scratch.0.join("user").into_os_string())
+        .with(home::HOME_VAR, scratch.0.join("rlx-home").into_os_string());
+    let logged = || std::fs::read_to_string(&calls).unwrap_or_default();
+
+    // A test build (an identifier not rlx's) with no RLXAPP_TMUX_SOCKET: every way the UI reaches
+    // tmux or rlx says why, calmly, and nothing runs.
+    let test_build = Terminals::reaching(
+        reach(&format!("{BUNDLE_ID}.check"), None, None),
+        env.clone(),
+    );
+    let quiet = Status::Unavailable {
+        reason: TEST_BUILD.into(),
+    };
+    let shell = Shell::default();
+    assert_eq!(test_build.status(), quiet);
+    let read = shell.read(&test_build, &ReadRequest::default()).unwrap();
+    assert_eq!(
+        (read.status, read.server, read.problem, read.lines.len()),
+        (quiet.clone(), false, None, 0)
+    );
+    assert!(
+        shell
+            .read(
+                &test_build,
+                &ReadRequest {
+                    projects: Some(vec!["prj_demo".into()]),
+                    changed: true,
+                    ..ReadRequest::default()
+                }
+            )
+            .is_ok()
+    );
+    assert!(
+        matches!(shell.host(&test_build), Err(TerminalError::Unavailable(ref why)) if why == TEST_BUILD)
+    );
+    assert!(matches!(
+        shell.set_host(&test_build, "rlxd"),
+        Err(TerminalError::Unavailable(_))
+    ));
+    assert!(matches!(
+        shell.board(&test_build, "prj_demo"),
+        Err(TerminalError::Unavailable(_))
+    ));
+    let spawn = Action::Spawn {
+        project: "prj_demo".into(),
+        role: "coder".into(),
+        label: None,
+        task: None,
+        account: None,
+        prompt: None,
+    };
+    assert!(!shell.act(&test_build, &spawn).ok);
+    shell.watch(&test_build, Arc::new(|_| {}));
+    assert_eq!(shell.watcher_pid(), None);
+    let pane = Target::Tmux(PaneTarget {
+        socket: Socket::parse("asq").unwrap(),
+        pane_id: "%1".into(),
+    });
+    assert!(test_build.open(&pane, recorder().0).is_err());
+    assert_eq!(logged(), "", "the test build ran tmux or rlx");
+
+    // rlx itself, over the same stand-ins: both run, so the check above would have seen them.
+    let stock = Terminals::reaching(reach(BUNDLE_ID, None, None), env);
+    let _ = stock.status();
+    let _ = Shell::default().host(&stock);
+    let seen = logged();
+    assert!(
+        seen.contains("/bin/tmux ") && seen.contains("-L asq"),
+        "{seen}"
+    );
+    assert!(
+        seen.contains("/bin/rlx --json config get fleet.host"),
+        "{seen}"
+    );
+}
+
+#[test]
+fn a_test_build_told_its_private_server_is_a_fleet_asks_the_rlx_on_its_path_and_finds_the_panes() {
+    let Some(server) = TestServer::start("sleep 600") else {
+        return;
+    };
+    let manager = server.first_pane();
+    let coder = server.window("asq-demo", "coder-login", "sleep 600");
+    let path = server
+        .tmux_ok(&["display-message", "-p", "#{socket_path}"])
+        .trim()
+        .to_owned();
+    let rlx = FakeRlx::new(&server.dir);
+    rlx.answer("project-list", PROJECTS, 0);
+    // rlx records the socket's path an agent was spawned on.
+    let listed = listing(&server, &manager, &coder).replace(
+        r#""socket_path": null"#,
+        &format!(r#""socket_path": "{path}""#),
+    );
+    rlx.answer("fleet-ls", &listed, 0);
+    // This process's environment, with the stand-in rlx first on PATH, and throwaway homes.
+    let search = std::env::var_os("PATH").unwrap_or_default();
+    let dirs = std::iter::once(rlx.dir.clone()).chain(std::env::split_paths(&search));
+    let env = ToolEnv::from_pairs([("PATH", std::env::join_paths(dirs).unwrap())])
+        .with("HOME", server.dir.join("user").into_os_string())
+        .with(home::HOME_VAR, server.dir.join("rlx-home").into_os_string());
+    let told = reach(
+        "com.example.rlx",
+        Some(path.clone().into()),
+        Some("1".into()),
+    );
+    assert!(matches!(told, Reach::PrivateFleet(_)));
+    let terminals = Terminals::reaching(told, env);
+    let read = Shell::default()
+        .read(&terminals, &ReadRequest::default())
+        .unwrap();
+    assert_eq!(read.status, Status::Ready);
+    let socket = Socket::parse(&path).unwrap();
+    let targets: Vec<_> = projects(&read)
+        .iter()
+        .flat_map(|p| p.agents.iter())
+        .map(|a| (a.label.clone(), a.target.clone()))
+        .collect();
+    assert_eq!(
+        targets,
+        [
+            (
+                "manager".to_owned(),
+                Some(Target::Tmux(PaneTarget {
+                    socket: socket.clone(),
+                    pane_id: manager
+                }))
+            ),
+            (
+                "coder-login".to_owned(),
+                Some(Target::Tmux(PaneTarget {
+                    socket,
+                    pane_id: coder
+                }))
+            ),
+        ]
+    );
+    assert_eq!(rlx.calls()[0], argv(&["--json", "project", "list"]));
+    assert!(server.alive());
+}

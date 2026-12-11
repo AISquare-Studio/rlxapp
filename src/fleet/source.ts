@@ -1,0 +1,319 @@
+/**
+ * Where the fleet shell's picture of the fleet comes from: ONE interface, `FleetSource`.
+ *
+ * Today's source, `PolledFleetSource`, reads on cause, because one `rlx --json fleet ls --all`
+ * costs ~0.34 s of CPU (a 2 s poll would burn ~17% of a core):
+ * - a window added, closed or renamed on the fleet's tmux server (the core's listen-only watcher),
+ *   and a session created or closed;
+ * - the window gaining focus or showing again, when the last read is stale;
+ * - the app's own actions;
+ * - a slow timer while the window shows (REFRESH), paused while it is hidden or minimised.
+ * A timed read asks only the projects with a live agent, and the core skips those whose panes
+ * printed nothing since their last read (tmux's window_activity); it adds any project whose
+ * panes changed. A full read (`project list` too) happens at start, on a session change, on a stale
+ * focus, and when the user asks.
+ *
+ * rlx 0.11.0's `rlx --json fleet ls --all --every-project --follow` (#91) prints the same
+ * lines a read answers (FleetLine: a snapshot per project keyed on project.id, `removed`,
+ * `synced`), so a follow source replaces this one behind the same interface: `applyLines` is
+ * already what it merges with.
+ */
+import { failureText, type TerminalStatus } from "../terminal/types.ts";
+import { PROCESS_STATES, type FleetBackend, type FleetLine, type FleetProject, type ReadRequest, type Unsubscribe, type WatchNotice } from "./types.ts";
+
+/** Whether the window shows, and has focus. */
+export type Presence = "focused" | "background" | "hidden";
+
+export interface FleetState {
+  /** null before rlx first answered. */
+  status: TerminalStatus | null;
+  /** The fleet's tmux server is running. */
+  server: boolean;
+  /** In rlx's order. */
+  projects: FleetProject[];
+  problem: string | null;
+  /** When rlx last answered, on the source's clock. */
+  readAt: number | null;
+  reading: boolean;
+}
+
+/** The fleet as the shell shows it, kept current. */
+export interface FleetSource {
+  getState(): FleetState;
+  subscribe(listener: () => void): Unsubscribe;
+  /** Starts: a first read, and listening while the window shows. */
+  start(presence: Presence): void;
+  setPresence(presence: Presence): void;
+  /** The app changed the fleet (an action): read that project again now. */
+  changed(project?: string): void;
+  /** The user asked: read everything now. */
+  refresh(): void;
+  /** Stops reading and listening until start() again (the window's provider unmounts). */
+  stop(): void;
+  dispose(): void;
+}
+
+/** The timers a source runs on: the real ones, or a test's fake clock. */
+export interface Clock {
+  now(): number;
+  setTimeout(fn: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+}
+
+export const realClock: Clock = {
+  now: () => Date.now(),
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+
+/** The refresh rules (binding: no short fixed polling; the slow timer is ≥15 s and only while shown). */
+export const REFRESH = {
+  /** The slow timer while the window has focus. */
+  focusedMs: 30_000,
+  /** The slow timer while the window shows without focus. */
+  backgroundMs: 60_000,
+  /** A burst of notices settles this long before its one read. */
+  noticeDebounceMs: 1_500,
+  /** At least this long between reads notices cause. */
+  minGapMs: 5_000,
+  /** Focus, or showing again, reads only when the last read is older than this. */
+  focusStaleMs: 10_000,
+  /** A focus read is a full one (project list too) when the last full read is older than this. */
+  fullStaleMs: 5 * 60_000,
+} as const;
+
+export type RefreshRules = { [K in keyof typeof REFRESH]: number };
+
+export const EMPTY_FLEET: FleetState = { status: null, server: false, projects: [], problem: null, readAt: null, reading: false };
+
+/**
+ * Merges fleet lines into the projects, keyed on project.id. A batch ending in `synced` is
+ * complete: its order is rlx's, and a project it didn't name is gone. Otherwise each snapshot
+ * replaces its project in place (a new one goes last), and `removed` drops one. A snapshot rlx
+ * didn't answer for (`listed: false`) keeps the agents it had: they are unknown now, not gone,
+ * so the sidebar keeps them and their open views stay.
+ */
+export function applyLines(projects: FleetProject[], lines: FleetLine[]): FleetProject[] {
+  const before = new Map(projects.map((p) => [p.id, p]));
+  const next = (project: FleetProject): FleetProject => {
+    const old = before.get(project.id);
+    if (project.listed || !old) return project;
+    return { ...project, agents: old.agents, ended: old.ended, tmuxSession: project.tmuxSession ?? old.tmuxSession, spawnHost: project.spawnHost ?? old.spawnHost };
+  };
+  const synced = lines.some((l) => l.kind === "synced");
+  if (synced) {
+    const seen = new Map<string, FleetProject>();
+    for (const line of lines) {
+      if (line.kind === "project") seen.set(line.project.id, next(line.project));
+      if (line.kind === "removed") seen.delete(line.id);
+    }
+    return [...seen.values()];
+  }
+  let out = projects;
+  for (const line of lines) {
+    if (line.kind === "project") {
+      const project = next(line.project);
+      const at = out.findIndex((p) => p.id === project.id);
+      out = at < 0 ? [...out, project] : out.map((p, i) => (i === at ? project : p));
+    } else if (line.kind === "removed") {
+      out = out.filter((p) => p.id !== line.id);
+    }
+  }
+  return out;
+}
+
+/** A full read wins; otherwise the projects asked are joined. */
+/** Two asks as one read: everything if either asks everything. */
+export function merge(a: ReadRequest | null, b: ReadRequest): ReadRequest {
+  if (!a) return b;
+  if (!a.projects || !b.projects) return {};
+  const merged: ReadRequest = { projects: [...new Set([...a.projects, ...b.projects])], changed: Boolean(a.changed || b.changed) };
+  // Gated only if both were: an action's project is read whatever its panes did.
+  if (a.ifActive && b.ifActive) merged.ifActive = true;
+  return merged;
+}
+
+/** The projects with a live agent: the ones whose chips can change by themselves. */
+export function activeProjects(projects: FleetProject[]): string[] {
+  return projects.filter((p) => p.agents.some((a) => PROCESS_STATES.has(a.state))).map((p) => p.id);
+}
+
+/** Today's source: reads through the backend on cause (see the top of this file). */
+export class PolledFleetSource implements FleetSource {
+  private state: FleetState = EMPTY_FLEET;
+  private readonly listeners = new Set<() => void>();
+  private presence: Presence = "hidden";
+  private started = false;
+  private disposed = false;
+  private timer: unknown = null;
+  private noticeTimer: unknown = null;
+  private noticeWants: ReadRequest | null = null;
+  private pending: ReadRequest | null = null;
+  private inFlight = false;
+  private lastRead = Number.NEGATIVE_INFINITY;
+  private lastFull = Number.NEGATIVE_INFINITY;
+  private lastTick = Number.NEGATIVE_INFINITY;
+  private listening = false;
+
+  private readonly backend: FleetBackend;
+  private readonly clock: Clock;
+  private readonly rules: RefreshRules;
+
+  constructor(backend: FleetBackend, clock: Clock = realClock, rules: RefreshRules = REFRESH) {
+    this.backend = backend;
+    this.clock = clock;
+    this.rules = rules;
+  }
+
+  getState = (): FleetState => this.state;
+
+  subscribe = (listener: () => void): Unsubscribe => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  start(presence: Presence): void {
+    if (this.started || this.disposed) return;
+    this.started = true;
+    this.presence = presence;
+    if (presence !== "hidden") this.listen();
+    this.read({});
+  }
+
+  setPresence(next: Presence): void {
+    const was = this.presence;
+    this.presence = next;
+    if (!this.started || this.disposed || was === next) return;
+    if (next === "hidden") {
+      this.clearTimers();
+      this.stopListening();
+      return;
+    }
+    if (was === "hidden") this.listen();
+    // Focus, or showing again: read when what is shown is stale.
+    if ((next === "focused" || was === "hidden") && this.clock.now() - this.lastRead >= this.rules.focusStaleMs) {
+      this.read(this.clock.now() - this.lastFull >= this.rules.fullStaleMs ? {} : this.timedRequest());
+    }
+    this.schedule();
+  }
+
+  changed(project?: string): void {
+    if (!this.started || this.disposed) return;
+    this.read(project ? { projects: [project], changed: true } : {});
+  }
+
+  refresh(): void {
+    if (!this.started || this.disposed) return;
+    this.read({});
+  }
+
+  stop(): void {
+    this.started = false;
+    this.clearTimers();
+    this.stopListening();
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.clearTimers();
+    this.stopListening();
+    this.listeners.clear();
+  }
+
+  private set(patch: Partial<FleetState>): void {
+    this.state = { ...this.state, ...patch };
+    for (const listener of this.listeners) listener();
+  }
+
+  private timedRequest(): ReadRequest {
+    return { projects: activeProjects(this.state.projects), changed: true, ifActive: true };
+  }
+
+  private listen(): void {
+    if (this.listening) return;
+    this.listening = true;
+    void this.backend.watch((notice) => this.onNotice(notice)).catch(() => undefined);
+  }
+
+  private stopListening(): void {
+    if (!this.listening) return;
+    this.listening = false;
+    void this.backend.unwatch().catch(() => undefined);
+  }
+
+  private clearTimers(): void {
+    if (this.timer !== null) this.clock.clearTimeout(this.timer);
+    if (this.noticeTimer !== null) this.clock.clearTimeout(this.noticeTimer);
+    this.timer = null;
+    this.noticeTimer = null;
+    this.noticeWants = null;
+  }
+
+  /** The slow timer: while the window shows, every focusedMs or backgroundMs after the last read. */
+  private schedule(): void {
+    if (this.timer !== null) this.clock.clearTimeout(this.timer);
+    this.timer = null;
+    // A read in flight schedules the next tick when it ends, from its own end.
+    if (this.disposed || !this.started || this.presence === "hidden" || this.inFlight) return;
+    const every = this.presence === "focused" ? this.rules.focusedMs : this.rules.backgroundMs;
+    const due = Math.max(this.lastRead, this.lastTick) + every - this.clock.now();
+    this.timer = this.clock.setTimeout(() => this.tick(), Math.max(0, due));
+  }
+
+  private tick(): void {
+    this.timer = null;
+    this.lastTick = this.clock.now();
+    const request = this.timedRequest();
+    // No live agent anywhere: nothing changes by itself, and notices cover what moves.
+    if (request.projects?.length) this.read(request);
+    else this.schedule();
+  }
+
+  private onNotice(notice: WatchNotice): void {
+    // Stopped: unwatching fires one last notice, which asks for nothing.
+    if (this.disposed || !this.started || this.presence === "hidden") return;
+    // A session came or went, or the watcher lost its session: every project, then.
+    this.noticeWants = merge(this.noticeWants, notice.kind === "windows" ? this.timedRequest() : {});
+    if (this.noticeTimer !== null) return;
+    const now = this.clock.now();
+    const at = Math.max(now + this.rules.noticeDebounceMs, this.lastRead + this.rules.minGapMs);
+    this.noticeTimer = this.clock.setTimeout(() => {
+      this.noticeTimer = null;
+      const wants = this.noticeWants;
+      this.noticeWants = null;
+      if (wants) this.read(wants);
+    }, at - now);
+  }
+
+  /** One read at a time; what is asked meanwhile is merged and read right after. */
+  private read(request: ReadRequest): void {
+    if (this.disposed || !this.started) return;
+    if (this.inFlight) {
+      this.pending = merge(this.pending, request);
+      return;
+    }
+    this.inFlight = true;
+    this.set({ reading: true });
+    const full = !request.projects;
+    this.backend
+      .read(request)
+      .then((read) => {
+        if (this.disposed) return;
+        this.set({ status: read.status, server: read.server, problem: read.problem, projects: applyLines(this.state.projects, read.lines), readAt: this.clock.now() });
+      })
+      .catch((error: unknown) => {
+        if (!this.disposed) this.set({ problem: failureText(error) });
+      })
+      .finally(() => {
+        this.inFlight = false;
+        this.lastRead = this.clock.now();
+        if (full) this.lastFull = this.lastRead;
+        if (this.disposed) return;
+        this.set({ reading: false });
+        const next = this.pending;
+        this.pending = null;
+        if (next) this.read(next);
+        else this.schedule();
+      });
+  }
+}

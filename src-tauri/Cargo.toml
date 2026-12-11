@@ -1,0 +1,84 @@
+[package]
+name = "rlxapp"
+version = "0.1.0"
+description = "Desktop app that runs rlx agents in the background"
+license = "MIT"
+repository = "https://github.com/AISquare-Studio/rlxapp"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[lib]
+# Separate lib name so it doesn't collide with the bin on Windows
+# (https://github.com/rust-lang/cargo/issues/8519).
+name = "rlxapp_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[features]
+# Test builds only: a scripted run of Developer › Terminals on a private tmux server
+# (src/terminal/drive.rs, scripts/mac-terminal-check.sh). Releases never enable it.
+terminal-drive = []
+
+[dependencies]
+# No extra features: `unstable` (Window::add_child) and `macos-proxy` served the general-user
+# app's widgets webview, kept in deprecated/src-tauri/src/widget_host/.
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+# float_roundtrip: a number reads back as the double the webview (or an agent) wrote, so the
+# dashboards store keeps it as written and measures a spec's size as the app does
+# (src/dashboards/spec.rs json_len). Without it, serde's faster parse can be 1 ULP off.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+tauri-plugin-single-instance = "2"
+# The agents' dashboard tools (src/mcp/, `rlx mcp`): the official Rust MCP SDK, its server over
+# stdio only (no HTTP transport, no macros), on a current-thread tokio runtime (tokio is already
+# Tauri's). About +1 MB to the binary, +0.4 MB compressed.
+rmcp = { version = "3.12", default-features = false, features = ["server", "transport-io"] }
+# signal: SIGTERM and Ctrl-C quit the app as its Quit does (src/signals.rs). Its one dependency,
+# signal-hook-registry, is already in the tree.
+tokio = { version = "1", features = ["rt", "sync", "signal"] }
+# The app's data dir without Tauri, for `rlx mcp` (src/dashboards/mod.rs data_dir): the crate
+# Tauri's own app_data_dir uses, already in the tree.
+dirs = "7"
+# Spec links (src/dashboards/spec.rs): parsed as the WHATWG URL standard does, as the UI's `new URL` does.
+url = "2"
+# The SSH password's holder (src/session.rs, Secret): zeroed on drop.
+zeroize = "1"
+# rlxd's own client library (src/terminal/rlxd/): the home's socket, short socket or named
+# pipe and its token (Home), the checks that the socket or pipe is this user's before the
+# token goes to it, and the wire types (hello, pty.*, events). Pinned to rlx rc/0.11.0 at
+# ae0b8561 (keep_trailing_spaces, include_modes, and Home::from_env on rlx's home rule, whose
+# table is src/terminal/fixtures/home-rule.json) until 0.11.0 is tagged: re-pin to that tag
+# (`tag = "v0.11.0"`) then, with ci.yml's RLXD_REV and that table.
+rlxd-client = { git = "https://github.com/AISquare-Studio/rlx", rev = "ae0b85617febbf98414dd5cf6d405f4d0be46b23" }
+
+# macOS only: whether the app runs from a read-only volume (a disk image), so Settings › Agents
+# doesn't offer a command that would stop working once it quits (src/lib.rs read_only_volume).
+# statvfs only; already in the tree for Linux (zbus).
+[target.'cfg(target_os = "macos")'.dependencies]
+rustix = { version = "1", default-features = false, features = ["fs", "std"] }
+
+# Tauri's mock runtime, for the test that the agents' tool server resolves the app's data dir as
+# Tauri does (src/dashboards/tests.rs). Tests only, and not on Windows: a mock app links Tauri's
+# menu code, which needs Common Controls v6, and only the app's own binary carries the manifest
+# that asks for it (a Windows test binary then can't start). Both sides take `dirs::data_dir()`
+# there too, and the macOS and Linux runs check the rule.
+[target.'cfg(not(windows))'.dev-dependencies]
+tauri = { version = "2", features = ["test"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# Release profile: LTO, one codegen unit, abort on panic and strip (https://v2.tauri.app/concept/size/).
+# opt-level stays 3 (speed) rather than "s"; the bundle is ~4 MB either way, well inside budget.
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true

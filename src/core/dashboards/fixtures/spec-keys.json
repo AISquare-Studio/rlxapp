@@ -1,0 +1,159 @@
+{
+ "spec": [
+  [
+   "specVersion",
+   "id",
+   "title",
+   "source",
+   "refresh",
+   "mode",
+   "layout",
+   "empty"
+  ],
+  [
+   "icon",
+   "account",
+   "link"
+  ]
+ ],
+ "spec.pushed": [
+  [
+   "specVersion",
+   "id",
+   "title",
+   "source",
+   "mode",
+   "layout",
+   "empty"
+  ],
+  [
+   "icon",
+   "link",
+   "refresh"
+  ]
+ ],
+ "refresh": [
+  [
+   "everyMin"
+  ],
+  []
+ ],
+ "source.connector": [
+  [
+   "kind",
+   "connector",
+   "tool",
+   "input"
+  ],
+  []
+ ],
+ "source.agent": [
+  [
+   "kind",
+   "agentId"
+  ],
+  []
+ ],
+ "source.pushed": [
+  [
+   "kind"
+  ],
+  []
+ ],
+ "labelled": [
+  [
+   "label",
+   "field"
+  ],
+  []
+ ],
+ "layout.list": [
+  [
+   "kind",
+   "items",
+   "title"
+  ],
+  [
+   "subtitle",
+   "link"
+  ]
+ ],
+ "layout.table": [
+  [
+   "kind",
+   "rows",
+   "columns"
+  ],
+  [
+   "link"
+  ]
+ ],
+ "layout.metric": [
+  [
+   "kind",
+   "value"
+  ],
+  [
+   "delta",
+   "label",
+   "unit",
+   "better"
+  ]
+ ],
+ "layout.chart": [
+  [
+   "kind",
+   "chart",
+   "points",
+   "x",
+   "y"
+  ],
+  []
+ ],
+ "layout.checklist": [
+  [
+   "kind",
+   "items",
+   "text",
+   "done"
+  ],
+  []
+ ],
+ "layout.text": [
+  [
+   "kind",
+   "text"
+  ],
+  []
+ ],
+ "layout.keyValue": [
+  [
+   "kind",
+   "fields"
+  ],
+  []
+ ],
+ "layout.progress": [
+  [
+   "kind",
+   "value",
+   "max"
+  ],
+  [
+   "label"
+  ]
+ ],
+ "account.auto": [
+  [
+   "kind"
+  ],
+  []
+ ],
+ "account.pinned": [
+  [
+   "kind",
+   "account"
+  ],
+  []
+ ]
+}

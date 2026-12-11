@@ -1,0 +1,168 @@
+/**
+ * The fleet shell's data: rlx's fleet, board and settings as the Rust core reads them through
+ * rlx's JSON CLI (src-tauri/src/rlx/). These mirror its types. Projects are keyed on
+ * `project.id`, never on the codename.
+ */
+import type { PaneTarget, TerminalBackend, TerminalHost, TerminalStatus } from "../terminal/types.ts";
+
+export type Unsubscribe = () => void;
+
+/** One agent row (src-tauri/src/rlx/listing.rs `FleetAgent`). */
+export interface FleetAgent {
+  id: string;
+  label: string;
+  role: string | null;
+  /** rlx's state: working, waiting, attention, limited, paused, exited, lost, unknown, … */
+  state: string;
+  detail: string | null;
+  accountSlot: number | null;
+  taskId: string | null;
+  branch: string | null;
+  cwd: string | null;
+  worktree: boolean;
+  persona: string | null;
+  model: string | null;
+  effort: string | null;
+  createdAt: string | null;
+  endedAt: string | null;
+  exitStatus: number | null;
+  pausedAt: string | null;
+  limitResetsAt: string | null;
+  held: boolean;
+  /** Which backend shows its terminal: tmux or rlxd (fleet ls's `host`; none means tmux). */
+  host: TerminalHost;
+  /** Its tmux pane or rlxd PTY, when it has one to show: the only kind a view may open. */
+  target: PaneTarget | null;
+  cols: number | null;
+  rows: number | null;
+}
+
+/** One project (src-tauri/src/rlx/listing.rs `FleetProject`). */
+export interface FleetProject {
+  id: string;
+  name: string;
+  codename: string | null;
+  root: string | null;
+  group: string | null;
+  pinned: boolean;
+  captured: boolean;
+  tmuxSession: string | null;
+  /** Where new agents start (rlx 0.11.0); null on older rlx. */
+  spawnHost: string | null;
+  /** rlx answered `fleet ls` for it; when false its agents are unknown, not none. */
+  listed: boolean;
+  agents: FleetAgent[];
+  /** Ended agents rlx lists but the sidebar leaves out. */
+  ended: number;
+}
+
+/**
+ * One line of the fleet, as `rlx --json fleet ls --all --every-project [--follow]` prints them
+ * (rlx 0.11.0, #91): a project's snapshot, a removed project, or `synced` after a full batch.
+ * The interim reads answer in the same lines, so the follow stream can replace them.
+ */
+export type FleetLine = { kind: "project"; project: FleetProject } | { kind: "removed"; id: string } | { kind: "synced"; projects: number };
+
+export interface FleetRead {
+  status: TerminalStatus;
+  /** The fleet's tmux server is running. */
+  server: boolean;
+  problem: string | null;
+  lines: FleetLine[];
+}
+
+/** Which projects a read asks rlx about. */
+export interface ReadRequest {
+  /** Only these (by id); every project, after a fresh `project list`, when absent. */
+  projects?: string[];
+  /** Also every project whose panes changed on the server since the last read. */
+  changed?: boolean;
+  /**
+   * Of `projects`, only those whose panes printed since their last read (the core reads tmux's
+   * window_activity), or not read for 5 minutes: a timed read of a quiet fleet asks rlx nothing.
+   */
+  ifActive?: boolean;
+}
+
+/** What the fleet server's watcher heard. */
+export type WatchNotice = { kind: "windows" } | { kind: "sessions" } | { kind: "ended" };
+
+/** What the app asks rlx to do (src-tauri/src/rlx/actions.rs `Action`). */
+export type FleetAction =
+  | { kind: "stop"; project: string; label: string; force?: boolean }
+  | { kind: "restart"; project: string; label: string }
+  /** A paused agent back: `fleet restart <label>`, as the TUI's Resume does. */
+  | { kind: "resume"; project: string; label: string }
+  | { kind: "tell"; project: string; label: string; text: string }
+  | { kind: "spawn"; project: string; role: string; label?: string; task?: string; account?: string; prompt?: string };
+
+/** rlx's answer to an action. */
+export interface ActionOutcome {
+  ok: boolean;
+  error: string | null;
+  ref: string | null;
+  /** Shown as rlx wrote it. */
+  hint: string | null;
+  detail: string | null;
+  data: unknown;
+}
+
+/** `fleet.host` (rlx 0.11.0): where new agents start. */
+export type HostSetting = { state: "set"; value: string } | { state: "unsupported" } | { state: "unknown"; detail: string };
+
+export interface BoardTask {
+  id: string;
+  number: number | null;
+  title: string;
+  status: string;
+  role: string | null;
+  claimedBy: string | null;
+  updatedAt: string | null;
+  detail: string | null;
+}
+
+export interface BoardEvent {
+  kind: string;
+  ts: string | null;
+  text: string | null;
+}
+
+export interface Board {
+  tasks: BoardTask[];
+  events: BoardEvent[];
+}
+
+/**
+ * The fleet shell's backend: the Rust core in the app, made-up data in the browser preview.
+ * Every read and action is one or more rlx processes, so callers ask only on cause.
+ */
+export interface FleetBackend {
+  read(request: ReadRequest): Promise<FleetRead>;
+  /** Starts listening to the fleet server's window changes; `onNotice` gets each one. */
+  watch(onNotice: (notice: WatchNotice) => void): Promise<void>;
+  /** Stops listening (the window is hidden). */
+  unwatch(): Promise<void>;
+  act(action: FleetAction): Promise<ActionOutcome>;
+  board(project: string): Promise<Board>;
+  host(): Promise<HostSetting>;
+  setHost(value: string): Promise<HostSetting>;
+  /** The agents' terminals. */
+  readonly terminals: TerminalBackend;
+}
+
+/** What the app says instead of starting a fleet (mirrors START_FLEET in src-tauri/src/rlx/mod.rs). */
+export const START_FLEET = "Start the fleet from a terminal first (rlx fleet spawn …)";
+
+/** States in which an agent has a process (the TUI's PROCESS_STATES). */
+export const PROCESS_STATES = new Set(["working", "waiting", "attention", "limited", "unknown"]);
+
+export function isLive(agent: FleetAgent): boolean {
+  return PROCESS_STATES.has(agent.state);
+}
+
+/** A new agent's label: rlx's `^[a-z][a-z0-9-]{1,23}$`. */
+export const LABEL_MAX = 24;
+export const LABEL_RULE = /^[a-z][a-z0-9-]{1,23}$/;
+
+/** The roles the Spawn dialog offers (the TUI's, `agent` being none). */
+export const ROLES = ["coder", "tester", "reviewer", "validator", "ui-tester", "manager", "agent"] as const;

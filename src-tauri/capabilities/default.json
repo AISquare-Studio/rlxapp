@@ -1,0 +1,31 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Grants for the main webview only: Tauri's core defaults, the window controls its own title bar draws (minimize, maximize, close and drag) and the app's commands. It names the webview, not the window, so a child webview added to the main window later inherits nothing; any other webview needs its own capability.",
+  "webviews": ["main"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-close",
+    "core:window:allow-start-dragging",
+    "allow-app-info",
+    "allow-report-first-paint",
+    "allow-terminal-status",
+    "allow-terminal-open",
+    "allow-terminal-write",
+    "allow-terminal-resize",
+    "allow-terminal-ack",
+    "allow-terminal-close",
+    "allow-fleet-read",
+    "allow-fleet-watch",
+    "allow-fleet-unwatch",
+    "allow-fleet-act",
+    "allow-fleet-board",
+    "allow-fleet-host",
+    "allow-fleet-set-host",
+    "allow-dashboards-read",
+    "allow-dashboards-apply",
+    "allow-dashboards-watch"
+  ]
+}

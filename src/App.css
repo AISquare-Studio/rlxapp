@@ -1,0 +1,2618 @@
+/*
+ * The rlx shell: a 2-way split (owner amendment 4). The left pane (navigation and the agents
+ * list) and the centre (the selected item, with a slim navigation line on top), as rounded
+ * panels inset on one ground, with one vertical divider between them. Every colour is a theme
+ * token, so all themes (and widgets) follow.
+ */
+:root {
+  font-family: var(--rlx-font-sans);
+  font-size: var(--rlx-text-md);
+  color: var(--rlx-foreground);
+  background-color: var(--rlx-background);
+  -webkit-font-smoothing: antialiased;
+  --gap: var(--rlx-space-2);
+  --brand-width: 60px;
+  --titlebar: 44px;
+  /* macOS: the native traffic lights' space at the bar's left (src-tauri/src/chrome.rs). */
+  --traffic-lights: 80px;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+a {
+  color: var(--rlx-primary);
+}
+
+:focus-visible {
+  outline: var(--rlx-focus-width) solid var(--rlx-focus-color);
+  outline-offset: 2px;
+  border-radius: var(--rlx-radius-sm);
+}
+
+.muted {
+  color: var(--rlx-muted);
+}
+
+.error-text {
+  color: var(--rlx-error);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.icon {
+  flex: none;
+}
+
+/* ---- splash ---------------------------------------------------------------------------- */
+.splash {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--rlx-space-4);
+}
+
+.splash__mark {
+  width: 120px;
+  height: auto;
+  color: var(--rlx-mark);
+  animation: breathe 1.6s ease-in-out infinite;
+}
+
+.splash__label {
+  margin: 0;
+  color: var(--rlx-muted);
+}
+
+@keyframes breathe {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+/* ---- shell ----------------------------------------------------------------------------- */
+.shell {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 0 var(--gap) var(--gap);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.shell__body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: var(--gap);
+}
+
+.titlebar {
+  position: relative;
+  /* Above a dialog's scrim (.modal-backdrop): the window's own buttons and drag region stay live. */
+  z-index: 25;
+  height: var(--titlebar);
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-3);
+}
+
+.titlebar__brand {
+  flex: 0 1 var(--brand-width);
+  min-width: 0;
+  display: flex;
+  justify-content: center;
+}
+
+.titlebar__mark {
+  height: 18px;
+  width: auto;
+  color: var(--rlx-mark);
+}
+
+.titlebar__nav {
+  flex: none;
+  display: flex;
+  gap: var(--rlx-space-1);
+}
+
+.titlebar__tools {
+  flex: none;
+  display: flex;
+  gap: var(--rlx-space-1);
+}
+
+/* Selection is a faint accent tint and border, never a saturated fill. */
+
+.sidebar,
+.main {
+  background: var(--rlx-surface);
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  border-radius: var(--rlx-radius-lg);
+}
+
+.sidebar-column {
+  flex: none;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+}
+
+.sidebar {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--rlx-space-2) var(--rlx-space-2) var(--rlx-space-3);
+}
+
+.side-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-1);
+}
+
+.side-link {
+  width: 100%;
+  min-height: var(--rlx-row);
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-2);
+  padding: 0 var(--rlx-space-2);
+  border: 0;
+  border-radius: var(--rlx-radius-sm);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.side-link:hover {
+  background: var(--rlx-hover-bg);
+}
+
+.side-link.is-active {
+  background: var(--rlx-selection-bg);
+  font-weight: 600;
+}
+
+.resizer {
+  width: 6px;
+  margin: 0 calc(-1 * var(--rlx-space-2));
+  flex: none;
+  cursor: col-resize;
+  border-radius: var(--rlx-radius-xs);
+  z-index: 1;
+}
+
+.resizer:hover,
+.resizer:focus-visible {
+  background: var(--rlx-primary);
+}
+
+.main {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: var(--rlx-space-8);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--rlx-muted);
+}
+
+/* ---- controls -------------------------------------------------------------------------- */
+.icon-button {
+  width: 34px;
+  height: 34px;
+  display: inline-grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--rlx-radius-sm);
+  background: transparent;
+  color: var(--rlx-muted);
+  cursor: pointer;
+}
+
+.icon-button:hover:not(:disabled),
+.icon-button.is-active {
+  background: var(--rlx-panel);
+  color: var(--rlx-foreground);
+}
+
+.icon-button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.icon-button--sm {
+  width: 26px;
+  height: 26px;
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--rlx-space-2);
+  min-height: calc(var(--rlx-row) - 2px);
+  padding: 0 var(--rlx-space-3);
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  border-radius: var(--rlx-radius-sm);
+  background: var(--rlx-panel);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: filter var(--rlx-motion);
+}
+
+.button:hover:not(:disabled) {
+  filter: brightness(1.12);
+}
+
+.button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.button--primary {
+  background: var(--rlx-primary);
+  border-color: transparent;
+  color: var(--rlx-on-primary);
+}
+
+.button--warning {
+  background: var(--rlx-warning);
+  border-color: transparent;
+  color: var(--rlx-on-primary);
+}
+
+.button--danger {
+  background: var(--rlx-error);
+  border-color: transparent;
+  color: var(--rlx-on-primary);
+}
+
+.button--sm {
+  min-height: 26px;
+  padding: 0 var(--rlx-space-2);
+  font-size: var(--rlx-text-sm);
+}
+
+.button-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--rlx-space-2);
+  margin-top: var(--rlx-space-3);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-2);
+  margin: var(--rlx-space-3) 0;
+}
+
+.field > span {
+  font-weight: 600;
+}
+
+.field--inline {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--rlx-space-2);
+  margin: var(--rlx-space-2) 0;
+}
+
+.field--inline > span {
+  font-weight: 500;
+}
+
+input:not([type="radio"], [type="checkbox"], [type="color"]),
+select,
+textarea {
+  min-height: calc(var(--rlx-row) - 2px);
+  padding: var(--rlx-space-2) var(--rlx-space-2);
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  border-radius: var(--rlx-radius-sm);
+  background: var(--rlx-background);
+}
+
+textarea {
+  resize: vertical;
+}
+
+input[type="number"] {
+  width: 80px;
+}
+
+input[type="color"] {
+  width: 44px;
+  height: 30px;
+  padding: 0;
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  border-radius: var(--rlx-radius-sm);
+  background: transparent;
+}
+
+.field-group {
+  border: 0;
+  margin: 0 0 var(--rlx-space-4);
+  padding: 0;
+}
+
+.field-group > legend {
+  font-weight: 600;
+  margin-bottom: var(--rlx-space-2);
+  padding: 0;
+}
+
+.composer {
+  display: flex;
+  gap: var(--rlx-space-2);
+  margin: var(--rlx-space-3) 0;
+}
+
+.composer input {
+  flex: 1;
+  min-width: 0;
+}
+
+.segmented {
+  display: inline-flex;
+  gap: var(--rlx-space-1);
+  padding: var(--rlx-space-1);
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  border-radius: var(--rlx-radius-md);
+  background: var(--rlx-background);
+  margin: 0;
+}
+
+.segmented--wrap {
+  flex-wrap: wrap;
+}
+
+.segmented > legend {
+  padding: 0 var(--rlx-space-1);
+  font-size: var(--rlx-text-sm);
+}
+
+.segmented__option {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--rlx-space-2);
+  padding: var(--rlx-space-1) var(--rlx-space-3);
+  border-radius: var(--rlx-radius-sm);
+  cursor: pointer;
+}
+
+.segmented__option input {
+  position: absolute;
+  opacity: 0;
+  inset: 0;
+  margin: 0;
+  cursor: pointer;
+}
+
+.segmented__option:has(input:focus-visible) {
+  outline: var(--rlx-focus-width) solid var(--rlx-focus-color);
+  outline-offset: 1px;
+}
+
+.segmented__option.is-active {
+  background: var(--rlx-selection-bg);
+  color: var(--rlx-foreground);
+  font-weight: 600;
+}
+
+/* An accent swatch shows the colour itself, passed in as --swatch. */
+.swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  background: var(--swatch);
+}
+
+.switch {
+  /* The hidden checkbox is placed in its own label: focusing it never scrolls the whole window. */
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--rlx-space-3);
+  cursor: pointer;
+}
+
+/* A settings switch is its own row, with the grid's gap before whatever follows. */
+.settings__section > .switch {
+  display: flex;
+  width: fit-content;
+  margin-bottom: var(--rlx-space-4);
+}
+
+/* The real control, invisible, over the whole switch: a click anywhere on it toggles it. */
+.switch input {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.switch input:disabled {
+  cursor: default;
+}
+
+.badge {
+  display: inline-block;
+  padding: 0 var(--rlx-space-2);
+  border-radius: var(--rlx-radius-pill);
+  background: var(--rlx-chip-bg);
+  color: var(--rlx-muted);
+  font-size: var(--rlx-text-sm);
+  font-weight: 600;
+}
+
+.empty {
+  padding: var(--rlx-space-6);
+  text-align: center;
+  color: var(--rlx-muted);
+}
+
+/* ---- screens --------------------------------------------------------------------------- */
+
+.section-title {
+  font-size: var(--rlx-text-md);
+  margin: var(--rlx-space-4) 0 var(--rlx-space-2);
+}
+
+/*
+ * A dashboard's grid: columns of at least 240 px. A small tile takes one, a medium one two and a
+ * large one the whole row; in a container too narrow for two columns every tile takes the row,
+ * so nothing ever sticks out (480 px windows included).
+ */
+.dash-grid-host {
+  container: dash / inline-size;
+}
+
+.dash-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-auto-rows: minmax(160px, auto);
+  grid-auto-flow: dense;
+  gap: var(--rlx-space-3);
+}
+
+.widget--m {
+  grid-column: span 2;
+}
+
+.widget--l {
+  grid-column: 1 / -1;
+}
+
+@container dash (max-width: 503px) {
+  .widget--m {
+    grid-column: 1 / -1;
+  }
+}
+
+.widget {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--rlx-panel);
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  border-radius: var(--rlx-radius-md);
+  padding: var(--rlx-space-4);
+}
+
+.widget__header {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--rlx-space-2);
+  /* The tools' height (.icon-button--sm), so revealing them never moves the tile's content. */
+  min-height: 26px;
+  cursor: grab;
+}
+
+.widget__title {
+  margin: 0;
+  font-size: var(--rlx-text-md);
+}
+
+.widget__tools {
+  display: flex;
+  gap: var(--rlx-space-1);
+}
+
+.widget__status,
+/* One quiet line: what the last refresh cost; the time and interval on hover or focus. */
+.widget__meta {
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-2);
+  min-width: 0;
+  margin: var(--rlx-space-1) 0 var(--rlx-space-2);
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: var(--rlx-text-sm);
+  color: var(--rlx-muted);
+}
+
+.widget__meta-more {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.widget__body {
+  flex: 1;
+  min-height: 0;
+}
+
+.chips {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-1);
+}
+
+.clock {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+}
+
+.clock__time {
+  font-size: var(--rlx-text-display);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+
+.timer__display,
+.pomodoro__display {
+  font-size: var(--rlx-text-display);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.timer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.pomodoro {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.pomodoro .muted {
+  margin: var(--rlx-space-2) 0 0;
+}
+
+.pomodoro__ring {
+  width: 132px;
+  height: 132px;
+  border-radius: 50%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background:
+    radial-gradient(closest-side, var(--rlx-panel) 84%, transparent 85%),
+    conic-gradient(var(--rlx-accent) calc(var(--progress, 0) * 100%), var(--rlx-surface) 0);
+}
+
+.pomodoro__display {
+  font-size: var(--rlx-text-lg);
+}
+
+.pomodoro__phase {
+  font-size: var(--rlx-text-sm);
+  color: var(--rlx-muted);
+}
+
+.catalog {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: var(--rlx-space-2);
+}
+
+.catalog__item {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-1);
+  padding: var(--rlx-space-3);
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  border-radius: var(--rlx-radius-md);
+  background: var(--rlx-panel);
+  text-align: left;
+  cursor: pointer;
+}
+
+.catalog__item:hover {
+  border-color: var(--rlx-border-strong);
+}
+
+.progress {
+  height: 4px;
+  margin-top: var(--rlx-space-3);
+  border-radius: var(--rlx-radius-xs);
+  background: var(--rlx-panel);
+  overflow: hidden;
+}
+
+.progress__bar {
+  width: 40%;
+  height: 100%;
+  background: var(--rlx-primary);
+  animation: slide 1.1s ease-in-out infinite;
+}
+
+@keyframes slide {
+  from {
+    transform: translateX(-100%);
+  }
+
+  to {
+    transform: translateX(250%);
+  }
+}
+
+.task-group {
+  margin-bottom: var(--rlx-space-4);
+}
+
+.task-group__title {
+  font-size: var(--rlx-text-sm);
+  margin: 0 0 var(--rlx-space-2);
+}
+
+.task-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-1);
+}
+
+.task-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-3);
+  min-height: var(--rlx-row);
+  padding: var(--rlx-space-2) var(--rlx-space-3);
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  border-radius: var(--rlx-radius-sm);
+  background: var(--rlx-panel);
+  text-align: left;
+  cursor: pointer;
+}
+
+.task-row:hover {
+  border-color: var(--rlx-border-strong);
+}
+
+.task-row__title {
+  flex: 1;
+  min-width: 0;
+}
+
+.state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--rlx-space-1);
+  padding: 0 var(--rlx-space-2);
+  border-radius: var(--rlx-radius-pill);
+  background: var(--rlx-chip-bg);
+  color: var(--rlx-foreground);
+  font-size: var(--rlx-text-sm);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* A state is a small dot, never a coloured outline. */
+.state::before,
+.agent-state::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--rlx-border-strong);
+}
+
+
+
+
+
+
+.needs-you-box {
+  padding: var(--rlx-space-3);
+  border: var(--rlx-border-width) solid var(--rlx-border-strong);
+  border-radius: var(--rlx-radius-md);
+  background: var(--rlx-panel);
+}
+
+.needs-you-box p {
+  margin: 0;
+}
+
+.log {
+  list-style: none;
+  margin: 0;
+  padding: var(--rlx-space-3);
+  border-radius: var(--rlx-radius-md);
+  background: var(--rlx-background);
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  font-family: var(--rlx-font-mono);
+  font-size: var(--rlx-text-sm);
+  min-height: 160px;
+  max-height: 50vh;
+  overflow-y: auto;
+}
+
+.log__line {
+  display: flex;
+  gap: var(--rlx-space-3);
+  padding: var(--rlx-space-1) 0;
+  animation: fade-in var(--rlx-motion) ease-out;
+}
+
+.log__seq {
+  color: var(--rlx-muted);
+}
+
+.log__line--question {
+  color: var(--rlx-warning);
+}
+
+.log__line--finished {
+  color: var(--rlx-accent);
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+}
+
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--rlx-space-1);
+  margin-bottom: var(--rlx-space-4);
+}
+
+.tab {
+  padding: var(--rlx-space-2) var(--rlx-space-3);
+  border: 0;
+  border-radius: var(--rlx-radius-sm);
+  background: transparent;
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--rlx-muted);
+}
+
+.tab.is-active {
+  color: var(--rlx-foreground);
+  background: var(--rlx-selection-bg);
+}
+
+.card {
+  padding: var(--rlx-space-4);
+  background: var(--rlx-surface);
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  border-radius: var(--rlx-radius-md);
+}
+
+.sign-off {
+  color: var(--rlx-muted);
+}
+
+.sign-off a {
+  color: var(--rlx-accent);
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.table th,
+.table td {
+  padding: var(--rlx-space-2) var(--rlx-space-3);
+  border-bottom: var(--rlx-border-width) solid var(--rlx-border-color);
+  text-align: left;
+}
+
+.table th {
+  font-size: var(--rlx-text-sm);
+  color: var(--rlx-muted);
+}
+
+.agent-state {
+  font-weight: 600;
+}
+
+.kanban {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(150px, 1fr));
+  gap: var(--rlx-space-3);
+  overflow-x: auto;
+}
+
+.kanban__col h2 {
+  margin: 0 0 var(--rlx-space-2);
+  font-size: var(--rlx-text-sm);
+}
+
+.kanban__card {
+  padding: var(--rlx-space-2) var(--rlx-space-3);
+  margin-bottom: var(--rlx-space-2);
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  border-radius: var(--rlx-radius-sm);
+  background: var(--rlx-panel);
+}
+
+.terminal {
+  margin: 0;
+  min-height: 300px;
+  padding: var(--rlx-space-4);
+  border-radius: var(--rlx-radius-md);
+  background: var(--rlx-terminal-bg);
+  color: var(--rlx-terminal-fg);
+  font-family: var(--rlx-font-mono);
+  font-size: var(--rlx-text-sm);
+  white-space: pre-wrap;
+}
+
+/* ---- onboarding ------------------------------------------------------------------------ */
+.onboarding {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--rlx-space-6);
+  padding: var(--rlx-space-6);
+}
+
+.steps {
+  display: flex;
+  gap: var(--rlx-space-4);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  color: var(--rlx-muted);
+  font-weight: 600;
+}
+
+.steps .is-done {
+  color: var(--rlx-accent);
+}
+
+/* ---- settings -------------------------------------------------------------------------- */
+.settings__section {
+  margin-bottom: var(--rlx-space-12);
+}
+
+.settings__section h2 {
+  margin: 0 0 var(--rlx-space-1);
+  font-size: var(--rlx-text-lg);
+}
+
+.theme-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--rlx-space-2);
+}
+
+.theme-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-2);
+  padding: var(--rlx-space-2);
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  border-radius: var(--rlx-radius-md);
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.theme-card input {
+  position: absolute;
+  opacity: 0;
+}
+
+.theme-card:has(input:focus-visible) {
+  outline: var(--rlx-focus-width) solid var(--rlx-focus-color);
+  outline-offset: 2px;
+}
+
+.theme-card.is-active {
+  border-color: var(--rlx-selection-border);
+  background: var(--rlx-selection-bg);
+}
+
+.theme-card__swatches {
+  display: flex;
+  overflow: hidden;
+  border-radius: var(--rlx-radius-sm);
+}
+
+.theme-card__swatches span {
+  width: 24px;
+  height: 28px;
+}
+
+.swatch-background {
+  background: var(--rlx-background);
+}
+
+.swatch-panel {
+  background: var(--rlx-panel);
+}
+
+.swatch-primary {
+  background: var(--rlx-primary);
+}
+
+.swatch-accent {
+  background: var(--rlx-accent);
+}
+
+/* ---- overlays -------------------------------------------------------------------------- */
+/* The scrim spans the window, but dialogs center below the title bar, which stays above it. */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  padding-top: var(--titlebar);
+  background: var(--rlx-scrim);
+  animation: fade-in var(--rlx-motion);
+}
+
+/* Header and footer stay put; only the body scrolls, so a dialog's actions are always on screen. */
+.modal {
+  width: min(560px, calc(100% - 32px));
+  max-height: calc(100% - 64px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--rlx-surface);
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  border-radius: var(--rlx-radius-lg);
+  box-shadow: var(--rlx-shadow-overlay);
+}
+
+/* A risky dialog says so in words and its warning-tone confirm button, not with a coloured frame. */
+.modal--warning,
+.modal--danger {
+  border-color: var(--rlx-border-strong);
+}
+
+.modal__header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--rlx-space-4) var(--rlx-space-4) 0;
+}
+
+.modal__header h2 {
+  margin: 0;
+  font-size: var(--rlx-text-lg);
+}
+
+.modal__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--rlx-space-4);
+}
+
+.modal__footer {
+  flex: none;
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--rlx-space-2);
+  padding: 0 var(--rlx-space-4) var(--rlx-space-4);
+}
+
+.toasts {
+  position: fixed;
+  right: calc(var(--gap) * 2);
+  bottom: calc(var(--gap) * 2);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-2);
+}
+
+.toast {
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-2);
+  max-width: 380px;
+  padding: var(--rlx-space-2) var(--rlx-space-2) var(--rlx-space-2) var(--rlx-space-4);
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  border-radius: var(--rlx-radius-md);
+  background: var(--rlx-surface);
+  box-shadow: var(--rlx-shadow-overlay);
+  animation: fade-in var(--rlx-motion);
+}
+
+/* A toast's tone is a small dot, not a bar. */
+.toast::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--rlx-primary);
+}
+
+.toast--success::before {
+  background: var(--rlx-accent);
+}
+
+.toast--warning::before {
+  background: var(--rlx-warning);
+}
+
+.toast--error::before {
+  background: var(--rlx-error);
+}
+
+.about {
+  text-align: center;
+}
+
+.about__mark {
+  width: 120px;
+  height: auto;
+  color: var(--rlx-mark);
+}
+
+.about__name {
+  margin: var(--rlx-space-2) 0 0;
+  font-size: var(--rlx-text-lg);
+  font-weight: 700;
+  color: var(--rlx-mark);
+}
+
+/* ---- chat layout: channel list, conversation, member/detail panel ------------------------ */
+
+.avatar {
+  position: relative;
+  letter-spacing: -0.04em;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--rlx-panel);
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  color: var(--rlx-foreground);
+  font-weight: 700;
+  font-size: var(--rlx-text-sm);
+}
+
+.avatar--lg {
+  width: 42px;
+  height: 42px;
+  font-size: var(--rlx-text-md);
+}
+
+.avatar--manager {
+  background: var(--rlx-primary);
+  border-color: transparent;
+  color: var(--rlx-on-primary);
+}
+
+.avatar__status {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: var(--rlx-border-width) solid var(--rlx-surface);
+  background: var(--rlx-muted);
+}
+
+/* Green only while running. Scheduled is primary; asleep and paused are muted. */
+.avatar__status--running {
+  background: var(--rlx-success);
+}
+
+.avatar__status--scheduled {
+  background: var(--rlx-primary);
+}
+
+.avatar__status--asleep {
+  background: var(--rlx-border-strong);
+}
+
+.avatar__status--paused {
+  background: var(--rlx-muted);
+}
+
+.agent-state,
+.mode-chip,
+.turn-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--rlx-space-1);
+  padding: 0 var(--rlx-space-2);
+  border-radius: var(--rlx-radius-pill);
+  background: var(--rlx-chip-bg);
+  font-size: var(--rlx-text-sm);
+  font-weight: 600;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+/*
+ * State chips (Runs, Fleet, Agents): neutral text (4.5:1 on every card), and the state is a
+ * small dot. Green only for running/live, red only for failed/lost.
+ */
+.agent-state {
+  color: var(--rlx-foreground);
+}
+
+.agent-state--asleep,
+.agent-state--paused,
+.agent-state--exited,
+.state--queued,
+.turn-chip {
+  color: var(--rlx-muted);
+}
+
+.state--running::before,
+.agent-state--running::before,
+.agent-state--live::before {
+  background: var(--rlx-success);
+}
+
+.agent-state--scheduled::before,
+.state--done::before {
+  background: var(--rlx-primary);
+}
+
+.state--needs-you::before,
+.agent-state--waiting::before {
+  background: var(--rlx-warning);
+}
+
+.state--failed::before,
+.agent-state--lost::before {
+  background: var(--rlx-error);
+}
+
+.turn-chip {
+  font-weight: 600;
+}
+
+.channel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.messages {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  list-style: none;
+  margin: 0;
+  padding: var(--rlx-space-4) var(--rlx-space-4) var(--rlx-space-2);
+  display: flex;
+  flex-direction: column;
+}
+
+.message {
+  display: flex;
+  gap: var(--rlx-space-3);
+  padding: var(--rlx-space-1) var(--rlx-space-2);
+  margin-top: var(--rlx-space-3);
+  border-radius: var(--rlx-radius-sm);
+}
+
+.message:hover {
+  background: var(--rlx-hover-bg);
+}
+
+/* ---- rich message cards ------------------------------------------------------------------ */
+
+.sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--rlx-space-1) var(--rlx-space-2);
+}
+
+.source {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--rlx-space-1);
+  font-size: var(--rlx-text-sm);
+  color: var(--rlx-muted);
+  text-decoration: underline;
+  text-decoration-color: var(--rlx-border-strong);
+  text-underline-offset: 3px;
+}
+
+.source:hover {
+  color: var(--rlx-foreground);
+}
+
+.checklist ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-1);
+}
+
+/* ---- Agents section ---------------------------------------------------------------------- */
+
+/* ---- Home: the Start of day section ------------------------------------------------------- */
+.briefing {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-3);
+  margin-bottom: var(--rlx-space-6);
+}
+
+.briefing h2 {
+  margin: 0;
+  font-size: var(--rlx-text-lg);
+}
+
+.briefing p {
+  margin: var(--rlx-space-1) 0 0;
+}
+
+/* ---- mock system notifications ------------------------------------------------------------ */
+/* Newest first, at most half as tall as what they sit in, with their own scroll: however many
+   stay (alarms stay until dismissed), each one's buttons and the page's stay in reach. Floating,
+   the stack's padding is room for the notices' shadows, which its scroll would clip (the window's
+   edge cuts them on the right, as it did); it takes no clicks. */
+.notices {
+  position: fixed;
+  top: calc(var(--titlebar) + var(--gap) - var(--rlx-space-6));
+  right: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-2);
+  max-height: 50%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--rlx-space-6) calc(var(--gap) * 2) var(--rlx-space-12) var(--rlx-space-8);
+  pointer-events: none;
+}
+
+/* On a page that scrolls: at its top, in the flow, so nothing on the page sits under a notice. */
+.notices--inline {
+  position: sticky;
+  top: 0;
+  right: auto;
+  z-index: 5;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 0 var(--rlx-space-4) auto;
+  padding: 0;
+}
+
+/* Part of the page here, as its tiles are: no overlay shadow, which the scroll would clip. */
+.notices--inline .notice {
+  max-width: 100%;
+  box-shadow: none;
+}
+
+.notice {
+  width: 340px;
+  flex: none;
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-1);
+  padding: var(--rlx-space-3);
+  background: var(--rlx-surface);
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  border-radius: var(--rlx-radius-lg);
+  box-shadow: var(--rlx-shadow-overlay);
+  animation: fade-in var(--rlx-motion);
+}
+
+.notice__app {
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-2);
+  font-size: var(--rlx-text-sm);
+  font-weight: 600;
+}
+
+.notice__mark {
+  height: 12px;
+  width: auto;
+  color: var(--rlx-mark);
+}
+
+.notice__title {
+  font-size: var(--rlx-text-md);
+}
+
+.notice__body {
+  margin: 0 0 var(--rlx-space-1);
+  font-size: var(--rlx-text-sm);
+}
+
+/* ---- calm: hidden secondary text, folds, the ⋯ menu --------------------------------------- */
+/* Secondary text appears on hover AND keyboard focus, so it stays reachable. */
+.reveal {
+  opacity: 0;
+  transition: opacity var(--rlx-motion);
+}
+
+.reveal-host:hover .reveal,
+.reveal-host:focus-within .reveal,
+.reveal-host:focus .reveal {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .reveal {
+    opacity: 1;
+  }
+}
+
+.fold > summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--rlx-muted);
+  font-size: var(--rlx-text-sm);
+  list-style-position: inside;
+}
+
+.fold[open] > summary {
+  margin-bottom: var(--rlx-space-2);
+}
+
+.more-menu {
+  position: relative;
+  display: inline-flex;
+}
+
+.more-menu__list {
+  position: absolute;
+  top: calc(100% + var(--rlx-space-1));
+  right: 0;
+  z-index: 50;
+  min-width: 180px;
+  display: flex;
+  flex-direction: column;
+  padding: var(--rlx-space-1);
+  background: var(--rlx-surface);
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  border-radius: var(--rlx-radius-sm);
+  box-shadow: var(--rlx-shadow-overlay);
+}
+
+.more-menu__item {
+  padding: var(--rlx-space-2) var(--rlx-space-3);
+  border: 0;
+  border-radius: var(--rlx-radius-xs);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.more-menu__item:hover:not(:disabled),
+.more-menu__item:focus-visible {
+  background: var(--rlx-hover-bg);
+}
+
+.more-menu__item:disabled {
+  color: var(--rlx-muted);
+  cursor: default;
+}
+
+.widget__meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--rlx-space-2);
+}
+
+.empty-quiet {
+  margin: 0;
+}
+
+/*
+ * A widget's own tools appear on hover or focus anywhere in it, over the header's end: they take
+ * no room at rest, so the title keeps the whole line. Its items reveal their own text.
+ */
+.widget .widget__tools {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  padding-left: var(--rlx-space-2);
+  background: var(--rlx-panel);
+  opacity: 0;
+  transform: translateY(-50%);
+  transition: opacity var(--rlx-motion);
+}
+
+.widget:hover .widget__tools,
+.widget:focus-within .widget__tools {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .widget .widget__tools {
+    position: static;
+    padding-left: 0;
+    background: none;
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ---- 2-way split: the centre's slim navigation line ------------------------------------- */
+.titlebar__spacer {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.center-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--rlx-space-2) var(--rlx-space-6);
+  margin-bottom: var(--rlx-space-6);
+}
+
+.center-nav__title {
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-3);
+  min-width: 0;
+}
+
+.center-nav__heading {
+  min-width: 0;
+}
+
+.center-nav__heading h1 {
+  margin: 0;
+  font-size: var(--rlx-text-lg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A title that must be read whole (the pairing view's): it wraps, never cut. */
+.center-nav--wrap .center-nav__heading h1 {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.center-nav__crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--rlx-space-1);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: var(--rlx-text-sm);
+  color: var(--rlx-muted);
+}
+
+.center-nav__crumb {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+.center-nav__crumb:hover {
+  color: var(--rlx-foreground);
+}
+
+.center-nav__tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--rlx-space-1);
+  margin: 0;
+}
+
+.center-nav__tabs a.tab {
+  text-decoration: none;
+}
+
+.center-nav__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-2);
+  margin-left: auto;
+}
+
+.run-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--rlx-space-3);
+  margin-bottom: var(--rlx-space-4);
+}
+
+.run-meta p {
+  margin: 0;
+}
+
+/* ---- the window's own chrome (owner brief §2; src/shell/WindowChrome.tsx) ------------------ */
+.window {
+  position: relative;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.window > .shell,
+.window > .onboarding {
+  flex: 1;
+  min-height: 0;
+  height: auto;
+}
+
+/* Linux: a compositor may draw an undecorated window no shadow, so the window draws its edge. */
+.window--framed {
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+}
+
+/* macOS: the traffic lights sit over the bar's left; keep their space clear. */
+.titlebar--overlay {
+  padding-left: calc(var(--traffic-lights) - var(--gap));
+}
+
+.titlebar--overlay .titlebar__brand {
+  width: auto;
+}
+
+.titlebar--bare {
+  padding: 0 var(--gap);
+}
+
+/* The window's own buttons never shrink or move: the middle of the bar gives way first. */
+.window-buttons {
+  flex: none;
+  display: flex;
+  align-self: stretch;
+  align-items: center;
+  gap: var(--rlx-space-1);
+  margin-left: var(--rlx-space-2);
+}
+
+.window-button {
+  width: 36px;
+  height: 28px;
+  display: inline-grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--rlx-radius-xs);
+  background: transparent;
+  color: var(--rlx-muted);
+  cursor: pointer;
+}
+
+.window-button:hover {
+  background: var(--rlx-hover-bg);
+  color: var(--rlx-foreground);
+}
+
+.window-button--close:hover {
+  background: var(--rlx-close-hover-bg);
+  color: var(--rlx-foreground);
+}
+
+/* ---- sessions: where this window is, and "+ New session" (src/sessions/) ------------------- */
+.session-controls {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-3);
+  margin-left: var(--rlx-space-2);
+}
+
+.session-controls__actions {
+  flex: none;
+}
+
+/* While a dialog is open, the bar's app controls wait (inert), and look it. */
+.titlebar [inert] {
+  opacity: 0.45;
+}
+
+.titlebar__session {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--rlx-space-2);
+  max-width: 220px;
+  color: var(--rlx-muted);
+  font-size: var(--rlx-text-sm);
+  white-space: nowrap;
+}
+
+.titlebar__session > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.split-button {
+  position: relative;
+  display: inline-flex;
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  border-radius: var(--rlx-radius-sm);
+}
+
+.split-button__main,
+.split-button__toggle {
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--rlx-space-1);
+  border: 0;
+  background: transparent;
+  color: var(--rlx-foreground);
+  font-size: var(--rlx-text-sm);
+  cursor: pointer;
+}
+
+.split-button__main {
+  padding: 0 var(--rlx-space-3) 0 var(--rlx-space-2);
+  border-top-left-radius: var(--rlx-radius-sm);
+  border-bottom-left-radius: var(--rlx-radius-sm);
+}
+
+.split-button__toggle {
+  padding: 0 var(--rlx-space-2);
+  border-top-right-radius: var(--rlx-radius-sm);
+  border-bottom-right-radius: var(--rlx-radius-sm);
+  color: var(--rlx-muted);
+}
+
+.split-button__main:hover,
+.split-button__toggle:hover,
+.split-button__toggle[aria-expanded="true"] {
+  background: var(--rlx-hover-bg);
+}
+
+.split-button__menu {
+  left: 0;
+  right: auto;
+}
+
+.split-button__menu .more-menu__item {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--rlx-space-4);
+}
+
+.menu-group__label {
+  padding: var(--rlx-space-2) var(--rlx-space-3) var(--rlx-space-1);
+  color: var(--rlx-muted);
+  font-size: var(--rlx-text-sm);
+}
+
+.ssh {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-6);
+  min-width: min(440px, 80vw);
+}
+
+.ssh__heading {
+  margin: 0 0 var(--rlx-space-2);
+  color: var(--rlx-muted);
+  font-size: var(--rlx-text-sm);
+  font-weight: 500;
+}
+
+.ssh__items {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ssh__item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-2);
+}
+
+.ssh__pick {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: var(--rlx-space-3);
+  padding: var(--rlx-space-2) var(--rlx-space-3);
+  border: var(--rlx-border-width) solid transparent;
+  border-radius: var(--rlx-radius-sm);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ssh__pick:hover {
+  border-color: var(--rlx-border-strong);
+  background: var(--rlx-hover-bg);
+}
+
+.ssh__pick .reveal {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--rlx-text-sm);
+}
+
+.ssh__new {
+  align-self: flex-start;
+}
+
+.ssh__form .field {
+  margin: 0 0 var(--rlx-space-4);
+}
+
+.ssh__row {
+  display: flex;
+  gap: var(--rlx-space-3);
+}
+
+.ssh__host {
+  flex: 1;
+}
+
+.ssh__port {
+  width: 96px;
+}
+
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--rlx-space-2);
+  margin-bottom: var(--rlx-space-4);
+  cursor: pointer;
+}
+
+.ssh__working {
+  min-width: min(360px, 70vw);
+}
+
+.progress--determinate .progress__bar {
+  animation: none;
+  transition: width var(--rlx-motion);
+}
+
+.ssh__hostkey {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-3);
+  max-width: 480px;
+}
+
+.ssh__hostkey p {
+  margin: 0;
+}
+
+.fingerprint {
+  display: block;
+  padding: var(--rlx-space-2) var(--rlx-space-3);
+  border-radius: var(--rlx-radius-sm);
+  background: var(--rlx-chip-bg);
+  font-family: var(--rlx-font-mono);
+  font-size: var(--rlx-text-sm);
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.ssh__details summary {
+  color: var(--rlx-muted);
+  font-size: var(--rlx-text-sm);
+  cursor: pointer;
+}
+
+.ssh__details .fingerprint {
+  margin-top: var(--rlx-space-2);
+}
+
+.settings__host {
+  margin: 0 0 var(--rlx-space-6);
+}
+
+/* ---- Pending on you ------------------------------------------------------------------------ */
+
+/* ---- "Using account" (task #23): the picker, and why a run waits ------------------------- */
+
+/* A narrow window (the app's minimum is 480 px): "+ New session" shows its + alone, and the bar
+   tightens, so the window's own buttons always fit. The session label ellipsizes as needed. */
+@media (max-width: 720px) {
+  .titlebar {
+    gap: var(--rlx-space-2);
+  }
+
+  .split-button__label {
+    display: none;
+  }
+
+  .split-button__main {
+    padding: 0 var(--rlx-space-2);
+  }
+
+  .session-controls {
+    gap: var(--rlx-space-2);
+    margin-left: 0;
+  }
+
+  .window-buttons {
+    margin-left: 0;
+  }
+}
+
+/* ---- declarative widgets: drawn by rlx from a spec (src/widgets/declarative/) -------------- */
+/* Calm: grouped by spacing, one border width, no dividers between rows, secondary text revealed. */
+.widget__title {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--rlx-space-2);
+  min-width: 0;
+}
+
+/* One line, however long; the full title is on the header's hover or focus (.widget__full). */
+.widget__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.widget__icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--rlx-muted);
+}
+
+.widget__badge {
+  flex: none;
+  color: var(--rlx-muted);
+  font-weight: 500;
+}
+
+/* A cut-off (or tool-covered) title in full, under the header while it's hovered or focused. */
+.widget__full {
+  position: absolute;
+  top: calc(100% + var(--rlx-space-1));
+  right: 0;
+  left: 0;
+  z-index: 5;
+  margin: 0;
+  padding: var(--rlx-space-2) var(--rlx-space-3);
+  background: var(--rlx-surface);
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  border-radius: var(--rlx-radius-sm);
+  box-shadow: var(--rlx-shadow-overlay);
+  font-size: var(--rlx-text-md);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity var(--rlx-motion);
+}
+
+.widget__header:hover .widget__full,
+.widget__header:focus-within .widget__full {
+  visibility: visible;
+  opacity: 1;
+}
+
+.decl {
+  min-width: 0;
+}
+
+.decl-empty {
+  padding: var(--rlx-space-2) 0;
+}
+
+.decl-link {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.decl-link:hover {
+  text-decoration: underline;
+  text-decoration-color: var(--rlx-border-strong);
+}
+
+/* The real host shows only while the link is hovered or focused, and takes no space until then. */
+.decl-link__host {
+  display: none;
+  color: var(--rlx-muted);
+  font-size: var(--rlx-text-sm);
+  font-weight: 400;
+}
+
+.decl-link:hover .decl-link__host,
+.decl-link:focus-visible .decl-link__host {
+  display: inline;
+  opacity: 1;
+}
+
+.decl-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-1);
+}
+
+.decl-list__item {
+  display: flex;
+  align-items: baseline;
+  gap: var(--rlx-space-2);
+  min-width: 0;
+  padding: var(--rlx-space-2);
+  margin: 0 calc(-1 * var(--rlx-space-2));
+  border-radius: var(--rlx-radius-sm);
+}
+
+.decl-list__item:hover,
+.decl-list__item:focus-within {
+  background: var(--rlx-hover-bg);
+}
+
+.decl-list__title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.decl-list__sub {
+  flex: none;
+  margin-left: auto;
+  color: var(--rlx-muted);
+  font-size: var(--rlx-text-sm);
+}
+
+.decl-table-wrap {
+  overflow-x: auto;
+}
+
+.decl-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--rlx-text-sm);
+}
+
+.decl-table th {
+  padding: 0 var(--rlx-space-2) var(--rlx-space-2) 0;
+  color: var(--rlx-muted);
+  font-weight: 500;
+  text-align: left;
+}
+
+.decl-table td {
+  padding: var(--rlx-space-1) var(--rlx-space-2) var(--rlx-space-1) 0;
+  white-space: nowrap;
+}
+
+.decl-metric {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-1);
+  padding: var(--rlx-space-2) 0;
+}
+
+.decl-metric__value {
+  font-size: var(--rlx-text-display);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+.decl-metric__line {
+  display: flex;
+  align-items: baseline;
+  gap: var(--rlx-space-2);
+  font-size: var(--rlx-text-sm);
+}
+
+.decl-metric__delta {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.decl-metric__delta.is-good {
+  color: var(--rlx-accent);
+}
+
+.decl-metric__delta.is-bad {
+  color: var(--rlx-warning);
+}
+
+.decl-bars {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-2);
+}
+
+.decl-bars__row {
+  display: grid;
+  grid-template-columns: minmax(0, 7fr) minmax(0, 10fr) auto;
+  align-items: center;
+  gap: var(--rlx-space-2);
+  font-size: var(--rlx-text-sm);
+}
+
+.decl-bars__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.decl-bars__track {
+  height: var(--rlx-space-2);
+  border-radius: var(--rlx-radius-pill);
+  background: var(--rlx-chip-bg);
+  overflow: hidden;
+}
+
+.decl-bars__bar {
+  display: block;
+  height: 100%;
+  width: calc(var(--value, 0) * 100%);
+  border-radius: var(--rlx-radius-pill);
+  /* The muted accent: the number beside each bar carries the value. */
+  background: var(--rlx-selection-border);
+}
+
+.decl-bars__value {
+  min-width: var(--rlx-space-6);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--rlx-muted);
+}
+
+.decl-line {
+  margin: 0;
+}
+
+.decl-line__plot {
+  display: block;
+  width: 100%;
+  height: var(--rlx-space-12);
+  overflow: visible;
+}
+
+.decl-line__path {
+  fill: none;
+  stroke: var(--rlx-primary);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.decl-line__axis {
+  display: flex;
+  justify-content: space-between;
+  margin-top: var(--rlx-space-2);
+  font-size: var(--rlx-text-sm);
+}
+
+.decl-checklist ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-2);
+}
+
+.decl-checklist li {
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-2);
+}
+
+.decl-checklist li.is-done {
+  color: var(--rlx-muted);
+}
+
+.decl-checklist__count {
+  margin: 0 0 var(--rlx-space-2);
+  font-size: var(--rlx-text-sm);
+}
+
+.decl-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: var(--rlx-space-4);
+  height: var(--rlx-space-4);
+  border: var(--rlx-border-width) solid var(--rlx-border-strong);
+  border-radius: var(--rlx-radius-pill);
+  font-size: var(--rlx-text-sm);
+  line-height: 1;
+}
+
+.is-done > .decl-check {
+  border-color: var(--rlx-selection-border);
+  background: var(--rlx-selection-bg);
+  color: var(--rlx-accent);
+}
+
+.decl-text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-2);
+}
+
+.decl-text p,
+.decl-text ul,
+.decl-text ol {
+  margin: 0;
+}
+
+.decl-text ul,
+.decl-text ol {
+  padding-left: var(--rlx-space-4);
+}
+
+.decl-text__heading {
+  margin: 0;
+  font-size: var(--rlx-text-md);
+}
+
+.decl-text code {
+  padding: 0 var(--rlx-space-1);
+  border-radius: var(--rlx-radius-xs);
+  background: var(--rlx-chip-bg);
+  font-family: var(--rlx-font-mono);
+  font-size: var(--rlx-text-sm);
+}
+
+.decl-text .decl-link {
+  text-decoration: underline;
+  text-decoration-color: var(--rlx-border-strong);
+}
+
+.decl-kv {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-2);
+  margin: 0;
+}
+
+.decl-kv__row {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: var(--rlx-space-3);
+}
+
+.decl-kv dt {
+  font-size: var(--rlx-text-sm);
+}
+
+.decl-kv dd {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.decl-progress {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-2);
+  padding: var(--rlx-space-2) 0;
+}
+
+.decl-progress__track {
+  height: var(--rlx-space-2);
+  border-radius: var(--rlx-radius-pill);
+  background: var(--rlx-chip-bg);
+  overflow: hidden;
+}
+
+.decl-progress__bar {
+  display: block;
+  height: 100%;
+  width: calc(var(--value, 0) * 100%);
+  border-radius: var(--rlx-radius-pill);
+  background: var(--rlx-accent);
+}
+
+.decl-progress__line {
+  margin: 0;
+  font-size: var(--rlx-text-sm);
+}
+
+.decl-errors {
+  margin: var(--rlx-space-2) 0 0;
+  padding-left: var(--rlx-space-4);
+  font-size: var(--rlx-text-sm);
+}
+
+/* The Ask flow: the preview card looks like the tile it becomes. */
+.decl-flow {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-4);
+}
+
+.decl-flow > .field {
+  margin: 0;
+}
+
+.decl-flow__hint {
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-2);
+  margin: 0;
+  font-size: var(--rlx-text-sm);
+}
+
+.decl-preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-3);
+  padding: var(--rlx-space-4);
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  border-radius: var(--rlx-radius-md);
+  background: var(--rlx-panel);
+}
+
+.decl-preview__head {
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-2);
+}
+
+.decl-preview__line {
+  margin: 0;
+  font-size: var(--rlx-text-sm);
+}
+
+.decl-edit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--rlx-space-3);
+}
+
+/* The grid spaces the fields; a field's own margin would double it. */
+.decl-edit .field,
+.decl-edit .field-group {
+  margin: 0;
+}
+
+.decl-edit__wide {
+  grid-column: 1 / -1;
+}
+
+.decl-json {
+  width: 100%;
+  margin-bottom: var(--rlx-space-2);
+  font-family: var(--rlx-font-mono);
+  font-size: var(--rlx-text-sm);
+}
+
+.decl-failed p {
+  margin: 0;
+}
+
+.decl-edit__note {
+  margin: 0;
+  font-size: var(--rlx-text-sm);
+}
+
+/* ---- pairing this device (unsigned builds: the weaker pin) --------------------------------- */
+
+/* ---- Settings › Devices --------------------------------------------------------------------- */
+
+/* ---- routing preferences: who changed them, and the account a send goes out on --------------- */
+
+/* ---- dashboards (src/screens/Home.tsx, NewlyCreated.tsx, src/widgets/CatalogDialog.tsx) ---- */
+
+.dash-empty {
+  margin: var(--rlx-space-6) 0;
+}
+
+/* The store's one-time word, and agents' requests: quiet rows, not banners. */
+.dash-note,
+.dash-request {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--rlx-space-2) var(--rlx-space-3);
+  padding: var(--rlx-space-3) var(--rlx-space-4);
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  border-radius: var(--rlx-radius-md);
+  background: var(--rlx-panel);
+}
+
+.dash-note {
+  margin-bottom: var(--rlx-space-4);
+}
+
+.dash-note p,
+.dash-request__text {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.dash-requests,
+.dash-list {
+  list-style: none;
+  margin: 0 0 var(--rlx-space-4);
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-2);
+}
+
+.dash-request__actions {
+  margin: 0;
+  flex: none;
+}
+
+/* Newly created and Unplaced: one row per widget, its one action, and ⋯. */
+.dash-row {
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-3);
+  padding: var(--rlx-space-3) var(--rlx-space-4);
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  border-radius: var(--rlx-radius-md);
+  background: var(--rlx-panel);
+}
+
+/* The title and, on hover or focus, its details on one line: no blank line while they're hidden. */
+.dash-row__text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: var(--rlx-space-2);
+}
+
+.dash-row__title,
+.dash-row__meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dash-row__meta {
+  flex: 1 1 0;
+  font-size: var(--rlx-text-sm);
+}
+
+.dash-row__actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-1);
+}
+
+.dash-unplaced {
+  margin-top: var(--rlx-space-4);
+}
+
+/* The sidebar's dashboards. */
+.dash-nav__head {
+  margin: 0 0 var(--rlx-space-1);
+  padding: 0 var(--rlx-space-2);
+  color: var(--rlx-muted);
+  font-size: var(--rlx-text-sm);
+}
+
+.dash-nav {
+  margin-bottom: var(--rlx-space-3);
+}
+
+/* A request waits on this dashboard. */
+.dash-nav__waiting {
+  width: 6px;
+  height: 6px;
+  background: var(--rlx-warning);
+}
+
+.side-link__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.side-link--quiet {
+  color: var(--rlx-muted);
+}
+
+/* The catalog. */
+.catalog__search {
+  margin-top: 0;
+}
+
+.catalog__search input {
+  width: 100%;
+}
+
+.catalog__title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--rlx-space-2);
+}
+
+.catalog__ask {
+  margin-top: var(--rlx-space-4);
+}
+
+.catalog__about {
+  margin: 0 0 var(--rlx-space-3);
+}
+
+.catalog__field {
+  margin: var(--rlx-space-3) 0;
+}
+
+.catalog__field input[type="text"] {
+  width: 100%;
+}
+
+.catalog__days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--rlx-space-1) var(--rlx-space-3);
+}
+
+.catalog__days .check {
+  margin-bottom: 0;
+}
+
+.catalog__hint,
+.catalog__problem,
+.dash-dialog__problem {
+  margin: var(--rlx-space-2) 0 0;
+  font-size: var(--rlx-text-sm);
+}
+
+.dash-dialog__choice {
+  display: flex;
+  margin-bottom: var(--rlx-space-2);
+}
+
+/* The time tiles' extras. */
+.clock__zone {
+  margin-top: var(--rlx-space-2);
+  font-size: var(--rlx-text-sm);
+}
+
+.alarm {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--rlx-space-1);
+}
+
+.alarm__days,
+.alarm__hint {
+  margin: 0;
+  font-size: var(--rlx-text-sm);
+  text-align: center;
+}
+
+.alarm .check {
+  margin: var(--rlx-space-1) 0;
+}
+
+.more-menu__check {
+  display: inline-flex;
+  width: 14px;
+  margin-right: var(--rlx-space-2);
+  vertical-align: middle;
+}

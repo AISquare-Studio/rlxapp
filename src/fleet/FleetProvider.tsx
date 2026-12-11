@@ -1,0 +1,119 @@
+/**
+ * The fleet shell's state for the window: one FleetSource (./source.ts) with the window's
+ * presence driving it, where new agents start (fleet.host), and the actions with their outcome.
+ */
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useApp } from "../state/context.ts";
+import { failureText } from "../terminal/types.ts";
+import { FleetContext, currentPresence, failedOutcome, outcomeText, type FleetContextValue, type SpawnHost } from "./context.ts";
+import { PolledFleetSource, REFRESH, type FleetSource } from "./source.ts";
+import { isLive, type FleetAction, type HostSetting } from "./types.ts";
+
+export function FleetProvider({ children, source: given }: { children: ReactNode; source?: FleetSource }) {
+  const { fleet: backend, toast, now } = useApp();
+  const source = useMemo(() => given ?? new PolledFleetSource(backend), [given, backend]);
+  const state = useSyncExternalStore(source.subscribe, source.getState);
+  const [hostSetting, setHostSetting] = useState<HostSetting | null>(null);
+  const [spawnOpen, setSpawnOpen] = useState<{ projectId?: string } | null>(null);
+  const [visible, setVisible] = useState(() => currentPresence() !== "hidden");
+  const [allProjects, setAllProjects] = useState(false);
+  const asked = useRef(false);
+
+  useEffect(() => {
+    source.start(currentPresence());
+    const update = () => {
+      const presence = currentPresence();
+      source.setPresence(presence);
+      setVisible(presence !== "hidden");
+    };
+    document.addEventListener("visibilitychange", update);
+    window.addEventListener("focus", update);
+    window.addEventListener("blur", update);
+    return () => {
+      document.removeEventListener("visibilitychange", update);
+      window.removeEventListener("focus", update);
+      window.removeEventListener("blur", update);
+      // Stopped, not disposed: React (StrictMode in development) may start it again.
+      source.stop();
+    };
+  }, [source]);
+
+  // When rlx was last asked for fleet.host, or answered (a set's answer included), on the
+  // window's clock: the window coming back asks again only once that is stale.
+  const hostAt = useRef(Number.NEGATIVE_INFINITY);
+  const readHost = useCallback(async () => {
+    hostAt.current = now();
+    const setting = await backend.host().catch(() => null);
+    hostAt.current = now();
+    setHostSetting(setting);
+    return setting;
+  }, [backend, now]);
+  const readHostIfStale = useCallback(() => {
+    if (now() - hostAt.current >= REFRESH.focusStaleMs) void readHost();
+  }, [now, readHost]);
+
+  // fleet.host from the listing when rlx gives it (0.11.0's spawn_host); else, once the fleet
+  // is read, `config get` once.
+  const spawnHost = state.projects.find((p) => p.spawnHost)?.spawnHost ?? null;
+  useEffect(() => {
+    if (spawnHost || state.status === null || asked.current) return;
+    asked.current = true;
+    void readHost();
+  }, [spawnHost, state.status, readHost]);
+
+  const setHost = useCallback(
+    async (value: string) => {
+      const setting = await backend.setHost(value).catch((error: unknown) => ({ state: "unknown" as const, detail: failureText(error) }));
+      hostAt.current = now();
+      setHostSetting(setting);
+      source.refresh();
+      // A failed set says nothing of the setting: ask rlx again, so the choice isn't stuck.
+      if (setting.state === "unknown") void readHost();
+      return setting;
+    },
+    [backend, source, readHost, now],
+  );
+
+  const act = useCallback(
+    async (action: FleetAction, done: string) => {
+      const outcome = await backend.act(action).catch(failedOutcome);
+      if (outcome.ok) toast(done, "success");
+      else if (action.kind !== "spawn") toast(outcomeText(outcome), "error");
+      source.changed(action.project);
+      return outcome;
+    },
+    [backend, source, toast],
+  );
+
+  const host = useMemo<SpawnHost>(() => {
+    const setValue = hostSetting?.state === "set" ? hostSetting.value : null;
+    const value = (spawnHost ?? setValue) === "rlxd" ? "rlxd" : "tmux";
+    const supported = spawnHost ? true : hostSetting === null ? null : hostSetting.state === "set";
+    return { value, known: Boolean(spawnHost ?? setValue), supported, running: value === "rlxd" ? true : state.server };
+  }, [spawnHost, hostSetting, state.server]);
+
+  const liveCount = useMemo(() => state.projects.reduce((n, p) => n + p.agents.filter(isLive).length, 0), [state.projects]);
+
+  const value = useMemo<FleetContextValue>(
+    () => ({
+      source,
+      state,
+      backend,
+      host,
+      hostSetting,
+      readHost,
+      readHostIfStale,
+      setHost,
+      act,
+      spawnOpen,
+      openSpawn: (projectId?: string) => setSpawnOpen({ projectId }),
+      closeSpawn: () => setSpawnOpen(null),
+      liveCount,
+      visible,
+      allProjects,
+      setAllProjects,
+    }),
+    [source, state, backend, host, hostSetting, readHost, readHostIfStale, setHost, act, spawnOpen, liveCount, visible, allProjects],
+  );
+  return <FleetContext.Provider value={value}>{children}</FleetContext.Provider>;
+}
