@@ -171,10 +171,29 @@ pub fn is_mcp(args: &[std::ffi::OsString]) -> bool {
 /// (rlxd). On macOS the Dock icon goes too, until the window comes back.
 fn hide_main<R: Runtime>(window: &tauri::Window<R>) {
     let _ = window.hide();
-    // Hidden: the dashboards watcher stops looking.
+    // Hidden: the dashboards watcher stops looking, and the fleet's follow stream ends.
     dashboards::window_shown(window.app_handle(), false);
+    pause_fleet(window.app_handle());
     #[cfg(target_os = "macos")]
     let _ = window.app_handle().set_dock_visibility(false);
+}
+
+/// The window was closed to hidden or minimised: the fleet's follow stream ends (src/rlx/follow.rs),
+/// off the main thread (ending it waits for the child). Unless the window shows again by then:
+/// the stream the UI started for it stays.
+fn pause_fleet<R: Runtime>(app: &AppHandle<R>) {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let shows = app.get_webview_window("main").is_some_and(|window| {
+            window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false)
+        });
+        if shows {
+            return;
+        }
+        if let Some(shell) = app.try_state::<rlx::Shell>() {
+            shell.pause_follow();
+        }
+    });
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -208,6 +227,15 @@ pub fn run() {
             {
                 dashboards::window_shown(window.app_handle(), true);
             }
+            // Minimised (it loses focus, and on some systems only resizes): the fleet's follow
+            // stream ends on every OS, whether or not the webview sees itself hidden. The UI
+            // follows again when the window shows.
+            if matches!(event, WindowEvent::Focused(false) | WindowEvent::Resized(_))
+                && window.label() == "main"
+                && window.is_minimized().unwrap_or(false)
+            {
+                pause_fleet(window.app_handle());
+            }
         })
         .invoke_handler(tauri::generate_handler![
             app_info,
@@ -221,6 +249,8 @@ pub fn run() {
             rlx::fleet_read,
             rlx::fleet_watch,
             rlx::fleet_unwatch,
+            rlx::fleet_follow,
+            rlx::fleet_unfollow,
             rlx::fleet_act,
             rlx::fleet_board,
             rlx::fleet_host,
@@ -263,6 +293,10 @@ fn on_run_event<R: Runtime>(app: &AppHandle<R>, event: &tauri::RunEvent) {
     // while the window was hidden is put back first.
     if let tauri::RunEvent::Exit = event {
         dashboards::put_back_on_exit(app);
+        // The fleet's follow stream ends with the app (rlx would also notice its parent gone).
+        if let Some(shell) = app.try_state::<rlx::Shell>() {
+            shell.stop_follow();
+        }
     }
     // Opening the app again (Finder, Spotlight, the Dock) while it runs hidden brings the
     // window back.
@@ -485,6 +519,8 @@ mod tests {
                 "allow-fleet-read",
                 "allow-fleet-watch",
                 "allow-fleet-unwatch",
+                "allow-fleet-follow",
+                "allow-fleet-unfollow",
                 "allow-fleet-act",
                 "allow-fleet-board",
                 "allow-fleet-host",

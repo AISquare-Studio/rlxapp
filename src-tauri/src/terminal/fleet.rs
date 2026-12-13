@@ -101,6 +101,12 @@ pub struct FleetAgent {
 }
 
 impl FleetRow {
+    /// Has the agent ended? Its `ended_at`, or its state: `fleet ls --follow` writes nothing, so
+    /// a dead agent's row reads `exited` before rlx records its `ended_at` (rlx fdd9fbcee).
+    pub fn ended(&self) -> bool {
+        self.agent.ended_at.is_some() || self.state.as_deref() == Some("exited")
+    }
+
     /// The socket the agent's pane is on: where rlx asks it, else where it was spawned, else
     /// its socket's name.
     fn socket(&self) -> Option<Socket> {
@@ -139,7 +145,7 @@ pub fn join(panes: &[PaneInfo], listings: &[FleetListing]) -> Vec<Agent> {
         for row in &listing.agents {
             let host = Host::of(row.host.as_deref());
             let session = row.tmux_session.as_ref().or(listing.tmux_session.as_ref());
-            let ended = row.agent.ended_at.is_some() || row.held;
+            let ended = row.ended() || row.held;
             let (target, size) = match host {
                 Host::Tmux => {
                     let pane = row
@@ -348,6 +354,16 @@ pub fn run_read<S: AsRef<std::ffi::OsStr>>(
     run_as(rlx, env, args, limit, true)
 }
 
+/// `rlx` with the tool environment and the one home (`RLX_HOME`, [`home::of`]): every rlx
+/// process the app starts, the follow stream's included (src/rlx/follow.rs), starts from this.
+pub fn command(rlx: &Path, env: &ToolEnv) -> std::process::Command {
+    let mut command = env.command(rlx);
+    if let Some(home) = home::of(env) {
+        command.env(home::HOME_VAR, home);
+    }
+    command
+}
+
 fn run_as<S: AsRef<std::ffi::OsStr>>(
     rlx: &Path,
     env: &ToolEnv,
@@ -355,10 +371,7 @@ fn run_as<S: AsRef<std::ffi::OsStr>>(
     limit: Duration,
     kill_when_over: bool,
 ) -> Option<Reply> {
-    let mut command = env.command(rlx);
-    if let Some(home) = home::of(env) {
-        command.env(home::HOME_VAR, home);
-    }
+    let mut command = command(rlx, env);
     command.args(args);
     let mut child = command
         .stdin(Stdio::null())

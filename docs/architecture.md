@@ -573,14 +573,24 @@ rlx.app is the GUI of rlx's TUI: the window opens on the fleet, and everything i
 
 **No demo data in the native app.** src/compose/native.ts builds the native services. It builds no fake: no FakeEngine, and no preview fleet. The browser preview (src/compose/preview.ts) and the tests use the fakes. src/compose/native.test.ts checks both. It counts constructions, and it walks the static import graph from native.ts and main.tsx and finds no fake. Runs isn't real yet, so the native app hides it.
 
-**One fleet source.** The UI reads the fleet through `FleetSource` (src/fleet/source.ts). A read answers in the lines that rlx 0.11.0's `rlx --json fleet ls --all --every-project [--follow]` will print:
+**One fleet source.** The UI reads the fleet through `FleetSource` (src/fleet/source.ts). Both its sources answer in the lines `rlx --json fleet ls --all --every-project [--follow]` prints (rlx 0.11.0, rlx fdd9fbcee):
 - a snapshot per project, keyed on `project.id` (never the codename);
 - `removed`;
 - `synced`.
 
-`applyLines` merges them. A follow source can later replace today's `PolledFleetSource` behind the same interface.
+`applyLines` merges them. The app's source is `FollowFleetSource`: the follow stream below, with `PolledFleetSource` as its fallback. The browser preview has no stream, so it reads as before.
 
-**When it reads.** One `rlx --json fleet ls --all` costs about 0.34 s of CPU, so there is no short fixed poll. A read happens only for one of these:
+**The follow stream.** ONE long-lived `rlx --json fleet ls --all --every-project --follow` child, owned by the core (src-tauri/src/rlx/follow.rs).
+- *What it prints* (bare `--json`, NDJSON): a snapshot per sidebar project, exactly what `rlx --json fleet ls --all <id>` prints, then `{"synced": true, "projects": N}` once. After that a line comes only when a project's app-visible facts change, or it is added (a snapshot) or gone (`{"project": {"id"}, "codename", "removed": true}`), at most one per project every 0.5 s. A line that isn't one of the three (not JSON, an error object) is skipped and counted. A line over 4 MiB ends the child, and the UI falls back.
+- *How it starts*: with the same rlx path, environment and `RLX_HOME` as every rlx call (`fleet::command`), stdin `/dev/null`, stdout piped, stderr read with the first 8 KiB kept. At most one at a time: a start ends the follower there is (kill, then reap) under the same lock. A child that ends by itself is reaped with the lock taken only for each look, so a stop or a start never waits on it. The start batch has a read's limit: no `synced` within 15 s (a wedged tmux server, a locked store) and the core ends the child as a death (`stalled`); it may hold at most 64 MiB until then.
+- *What the UI gets*: the reader frames the lines (a line may come in pieces, `\r\n` or `\n`), holds the start batch until `synced` and sends it whole, then each later batch as it comes. Each batch goes through a read's builder (`Shell::build_follow`): one tmux pane listing for the batch, rlxd's `pty.list` only when a snapshot has a running rlxd agent, then `listing::project`. A snapshot names its group by id only, so one `rlx --json project list` (a read: killed and reaped past its 15 s) names the groups: once for the start batch, and once for a later batch that brings a project the app hasn't seen; never per line. The listed-target gate, each agent's host, the sessions and the activity marks are kept as a read keeps them, so the sidebar shows the same thing either way (src-tauri/src/rlx/tests.rs compares the two, a named group included). A project without a codename is left out, as a read leaves it out; one that loses its codename mid-stream is removed. One gap: rlx prints a project again only when its agents change (rlx fdd9fbcee), so a project moved to another group, a group renamed, a pin or a nickname, with no agent change, shows at the stream's next start (the window shown again, Refresh), where the polled source showed it at its next full read. A spawn-host change after a set starts the stream again (`reread`, no retry).
+- *Lifetime*: it runs only while the window shows. Hidden or minimised, the UI ends it (`fleet_unfollow`). The core also ends it, and tells the UI, when the window is closed to hidden or minimised (a minimised window loses focus or resizes on every OS, whether or not the webview sees itself hidden), and at exit (`RunEvent::Exit`). Ending it kills the app's own `Child`, then waits for it; nothing is found by name. Showing again starts it again: the new start batch ends in `synced`, and a project it didn't name is dropped. rlx's follower ends by itself when its parent goes, on SIGTERM or SIGINT, or when its stdout closes; on Windows a quiet closed pipe can't be seen, so the app always ends its child itself.
+- *While it follows*: no slow timer, no watcher and no notice-driven read. The app's own actions show up through the stream. Refresh starts the stream again: its start batch is a fresh full read.
+- *Fallback*: exit 2 before any line (rlx 0.10.x has no `--follow` and no `--every-project`: a usage error) makes the polled source the source per run (rlx is resolved once per run), under the rules below. Follow is tried again only when the user asks (Refresh); a stream that then syncs clears it, so hiding and showing follows again. Any other end is a death, whether after lines or before the first one (another exit code, a signal, a cap, no `synced` within 15 s, a spawn or a core call that failed: a start that failed for now): the polled source reads at once, and follow starts again after 2 s, 5 s, 15 s, then every 60 s (the core's backoff, where a start before then answers `wait`; the UI's own for follow calls that failed in a row). A stream that lived 60 s past `synced` starts the backoff over; so does Refresh. While a new stream starts, the polled reads pause (timer, watcher and actions); they resume if it ends before its start batch, and stop once a whole batch comes. A stream's end can reach the UI before the core's `following` answer (the two take separate paths): the reads it started then go on.
+- *Read-only*: it starts no tmux, rlxd or rlx service and writes nothing (rlx fdd9fbcee: read-only, as `fleet ls` is), so a dead agent's row reads `exited` before rlx records its `ended_at` and `exit_status`. The core treats `exited` as ended wherever it looked at `ended_at` alone: the sidebar's rule (an exited agent shows only while its dead pane is up), the terminal join (no target) and whether rlxd is asked.
+- *Clock-only changes print nothing*: a limited agent's "limit resets in 2h 10m (12:30)" is counted down in the UI from `limitResetsAt` (rlx's distance rules), on the shared minute ticker, only while such a detail shows.
+
+**When it reads** (the polled source: the fallback, and the browser preview). One `rlx --json fleet ls --all` costs about 0.34 s of CPU, so there is no short fixed poll. A read happens only for one of these:
 - *A notice from the watcher*: a window added, closed or renamed, or a session changed. A burst settles for 1.5 s, with at least 5 s between reads.
 - *Focus, or showing again*, when the last read is over 10 s old. It is a full read if the last full one is over 5 min old.
 - *The app's own actions*: that project, right after.
@@ -596,7 +606,7 @@ A full read is `project list` plus one `fleet ls` per project. Any other read as
 
 A 10 s grace covers output racing the read. So a quiet tmux fleet costs a `tmux list-panes` or two per timer tick, and no rlx call until a project's last read is 5 min old.
 
-**The watcher.** One listen-only tmux control client on the fleet's server:
+**The watcher** (the polled source's; none while following). One listen-only tmux control client on the fleet's server:
 
 `tmux -u -N -L asq -C attach-session -E -t <$id> -f ignore-size,no-output`
 
@@ -612,6 +622,7 @@ A 10 s grace covers output racing the read. So a quiet tmux fleet costs a `tmux 
 
 | What | argv | Read from the answer |
 |---|---|---|
+| The follow stream | `fleet ls --all --every-project --follow` | NDJSON. A snapshot: the Agents row's object, its `project` rlx's ProjectInfo (`id` string, required; `root`, `codename`, `nickname`, `onboarded_at`, `pinned_at` string or null; the group by id only, so its name comes from a `project list`: one per start batch, and one for a batch bringing a project not seen yet). `{"project": {"id"}, "codename", "removed": true}`. `{"synced": true, "projects": N}` |
 | Projects | `project list` | an array; each: `id` string (required); `codename`, `name`, `nickname`, `root`, `group`, `onboarded_at` string or null; `pinned` bool or null |
 | Agents | `fleet ls --all --project=<id>` | `project.id` string; `name`, `codename`, `tmux_session`, `spawn_host` (0.11.0) string or null; `agents` array. Per row: `state`, `detail`, `tmux_session`, `socket_at`, `host` (0.11.0; missing or null means tmux) string or null; `held` bool or null (null is false); `agent.id` and `agent.label` string (required); `agent.{role, pane_id, pty_id (0.11.0), tmux_socket, socket_path, task_id, branch, cwd, persona, created_at, ended_at, paused_at}` string or null; `agent.account_slot` and `agent.exit_status` integer or null; `agent.worktree` bool or null; `session` object or null, with `{model, effort, limit_resets_at, persona}` string or null |
 | Board | `board --project=<id>` | `tasks[]`: `id` string (required); `number` integer or null; `title`, `status` string (missing is empty; null fails); `role`, `claimed_by`, `updated_at`, `detail` string or null. `events[]`: `kind` string (missing is empty); `ts` string or null; `payload.text` string, read if present |
@@ -675,6 +686,17 @@ With the real fleet, rlx's CPU comes on top of the app's, about 0.34 s per `flee
 - *Busy project* (a pane printed since its last read): one `fleet ls` per tick. That is about 1.1% of a core per busy project while focused and 0.6% in the background.
 - *Hidden*: nothing.
 
-Notices and actions add a read per real change. The follow stream (rlx 0.11.0 #91) removes this per-read cost.
+Notices and actions add a read per real change. The follow stream removes this per-read cost where rlx has it.
+
+**Following** (2026-12-13, Apple M4 Pro, macOS 27.2). Measured with `following_a_quiet_stream_costs_the_app_no_more_than_idle_polled_reads` in src-tauri/src/rlx/tests.rs (ignored; run by hand, alone). A stand-in rlx prints the real cadence on a private tmux server: a start batch for 3 projects and 15 agents, then nothing for 60 s, then one change. The CPU is the app core's own (a debug test build, every thread, to the nanosecond: `proc_pid_rusage`), over the same 60 s as today's idle polled source in a focused window (a full read, then a timed read every 30 s).
+
+| Source, 60 s quiet (three runs) | App core CPU | % of a core | rlx starts |
+|---|---|---|---|
+| Following (and the one change) | 2.4 ms, 2.9 ms, 8.1 ms | 0.004, 0.005, 0.014 | 0 |
+| Polled, focused (two timed reads) | 5.3 ms, 5.4 ms, 14.2 ms | 0.009, 0.009, 0.024 | 4 |
+
+The third run is after the start limit and the group names (one `project list` per start batch, before the measured minute), on a busier machine: both sides higher. Following is below polled in every run (0.45-0.57 of it).
+
+While it follows, the webview runs no fleet timer at all; the polled source runs its 30 s or 60 s timer. rlx's side of the stream (about 0.24 to 0.3 s of CPU per quiet minute for 15 agents in 3 projects) is rlx's to measure. The release build on the full app (scripts/mac-fleet-idle.sh, above) wasn't rerun for this.
 
 With `--view terminal` the script opens agent-1's view and gives its terminal focus; §19 has what a focused terminal costs. `--gpu-trace`, `--ab N` and `--ab-focus N` are the dashboard check's measures (`scripts/lib/idle-measure.sh`), and the report counts the page's frames, WebGL draws and DOM updates per second in each state.

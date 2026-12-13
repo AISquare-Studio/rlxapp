@@ -13,7 +13,7 @@ import { Fact, Missing } from "./AgentView.tsx";
 import { BoardTab } from "./Board.tsx";
 import { findProject, useFleet } from "./context.ts";
 import { RoleIcon, StateChip } from "./look.tsx";
-import { managerOf, projectCounts, useFleetCrumb } from "./model.ts";
+import { managerOf, projectCounts, useDetail, useFleetCrumb } from "./model.ts";
 import { START_FLEET, isLive, type FleetAgent, type FleetProject } from "./types.ts";
 
 const TABS: { id: ProjectTab; label: string }[] = [
@@ -95,13 +95,14 @@ function ManagerTab({ project }: { project: FleetProject }) {
 function ManagerLine({ project, manager }: { project: FleetProject; manager: FleetAgent }) {
   const { navigate } = useApp();
   const { primary, gate, dialog } = useAgentActions(project, manager);
+  const detail = useDetail(manager);
   const live = isLive(manager);
   return (
     <div className="manager-line">
       <span className="manager-line__who">
         <RoleIcon role="manager" /> {manager.label} <StateChip state={manager.state} />
       </span>
-      {manager.detail ? <span className="muted manager-line__detail">{manager.detail}</span> : null}
+      {detail ? <span className="muted manager-line__detail">{detail}</span> : null}
       <span className="manager-line__actions">
         {!live && primary ? (
           <button type="button" className="button button--sm button--primary" disabled={primary.disabled} title={primary.title} onClick={primary.onSelect}>

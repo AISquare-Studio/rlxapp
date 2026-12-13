@@ -58,8 +58,8 @@ export interface FleetProject {
 
 /**
  * One line of the fleet, as `rlx --json fleet ls --all --every-project [--follow]` prints them
- * (rlx 0.11.0, #91): a project's snapshot, a removed project, or `synced` after a full batch.
- * The interim reads answer in the same lines, so the follow stream can replace them.
+ * (rlx 0.11.0, rlx fdd9fbcee): a project's snapshot, a removed project, or `synced` after a full
+ * batch. The polled reads answer in the same lines, so both sources merge alike.
  */
 export type FleetLine = { kind: "project"; project: FleetProject } | { kind: "removed"; id: string } | { kind: "synced"; projects: number };
 
@@ -86,6 +86,28 @@ export interface ReadRequest {
 
 /** What the fleet server's watcher heard. */
 export type WatchNotice = { kind: "windows" } | { kind: "sessions" } | { kind: "ended" };
+
+/** What asking to follow did (src-tauri/src/rlx/follow.rs `FollowStart`). */
+export type FollowStart =
+  /** The stream runs: its events come to the listener. */
+  | { state: "following" }
+  /** No follow here (rlx before 0.11.0, no rlx, a private server): read instead. */
+  | { state: "unsupported"; reason: string }
+  /** The stream died lately, or this start failed (its spawn): ask again after `ms`. */
+  | { state: "wait"; ms: number };
+
+/** One event of the follow stream (src-tauri/src/rlx/follow.rs `FollowEvent`). */
+export type FollowEvent =
+  /** Lines, built as a read builds them; the start batch comes whole, ending in `synced`. */
+  | { kind: "lines"; status: TerminalStatus; server: boolean; problem: string | null; lines: FleetLine[]; skipped: number }
+  /**
+   * The stream ended. `window`: the core ended it (the window was closed to hidden or
+   * minimised), so follow again when it shows. `unsupported` (exit 2 before any line: rlx has no
+   * follow): read instead for the app's run. Otherwise a death, or a start that failed for now
+   * (`worked` false; `stalled`: no `synced` within a read's 15 s): read now, and follow again
+   * after `retryMs`.
+   */
+  | { kind: "ended"; why: "exited" | "cap" | "stalled" | "window"; worked: boolean; unsupported: boolean; code: number | null; retryMs: number | null; detail: string | null };
 
 /** What the app asks rlx to do (src-tauri/src/rlx/actions.rs `Action`). */
 export type FleetAction =
@@ -142,6 +164,14 @@ export interface FleetBackend {
   watch(onNotice: (notice: WatchNotice) => void): Promise<void>;
   /** Stops listening (the window is hidden). */
   unwatch(): Promise<void>;
+  /**
+   * Starts the one follow stream (`rlx --json fleet ls --all --every-project --follow`), ending
+   * any there is; its events go to `onEvent`. `retry`: the user asked, so an rlx found without
+   * follow, or a death's backoff, doesn't hold it back. A backend without it reads only.
+   */
+  follow?(onEvent: (event: FollowEvent) => void, retry: boolean): Promise<FollowStart>;
+  /** Ends the follow stream (the window is hidden). */
+  unfollow?(): Promise<void>;
   act(action: FleetAction): Promise<ActionOutcome>;
   board(project: string): Promise<Board>;
   host(): Promise<HostSetting>;

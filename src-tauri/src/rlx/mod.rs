@@ -7,14 +7,16 @@
 //!   [`Watcher`], a listen-only tmux control client), focus, its own actions, and a slow timer
 //!   while the window shows. A read can be for some projects only, by `project.id`.
 //! - **One source.** A read answers in the lines `rlx --json fleet ls --all --every-project`
-//!   will print (rlx 0.11.0): a snapshot per project keyed on `project.id`, then `synced`. The
-//!   follow stream replaces the reads later without changing what the UI merges.
+//!   prints (rlx 0.11.0): a snapshot per project keyed on `project.id`, then `synced`. Where rlx
+//!   has `--follow`, ONE long-lived follower ([`follow`]) prints them live and the UI reads only
+//!   as its fallback; each of its lines goes through the same builder as a read's.
 //! - **Nothing starts here.** rlx starts and stops agents (`rlx fleet …`); the app never starts
 //!   or ends a tmux server, rlxd or a pane. A spawn, restart or resume that would make rlx
 //!   start the tmux server from inside the app is refused ([`Shell::starts_on_a_running_host`]):
 //!   a restart or resume by the agent's own host, a spawn by `fleet.host`.
 
 pub mod actions;
+pub mod follow;
 pub mod listing;
 #[cfg(all(test, unix))]
 mod tests;
@@ -26,6 +28,7 @@ use crate::terminal::fleet::{self, Ptys};
 use crate::terminal::tmux::control::{Notice, Watcher};
 use crate::terminal::{NO_RLX, Terminals, Tools};
 use actions::{Action, Board, BoardJson, HostSetting, Outcome};
+use follow::{Follow, FollowEvent, FollowStart};
 use listing::{FleetProject, ProjectEntry};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -124,6 +127,10 @@ pub enum FleetLine {
     Project {
         project: FleetProject,
     },
+    /// The follow stream's: a project gone from the sidebar.
+    Removed {
+        id: String,
+    },
     /// After a full read: every project there is was in this batch.
     Synced {
         projects: usize,
@@ -170,6 +177,8 @@ pub struct Shell {
     on_rlxd: Mutex<HashSet<String>>,
     /// ACTIVITY_GRACE, unless a test set another.
     grace: Mutex<Option<u64>>,
+    /// The follow stream's one child, while it runs.
+    follow: Follow,
 }
 
 /// One project's agents, as its last answered read listed them.
@@ -385,20 +394,247 @@ impl Shell {
         if full && problem.is_none() {
             lines.push(FleetLine::Synced { projects: count });
         }
-        let status = match tmux_status {
-            Status::Ready => Status::Ready,
-            // No server: still rlx's word, for agents on rlxd and the ended ones.
-            _ if any_agent => Status::Ready,
-            Status::NoFleet => Status::NoFleet,
-            Status::Unavailable { .. } if count > 0 => Status::Ready,
-            other => other,
-        };
         Ok(FleetRead {
-            status,
+            status: status_of(tmux_status, any_agent, count),
             server,
             problem,
             lines,
         })
+    }
+
+    /// Starts the follow stream (ending any there is): its events go to `send`, each batch
+    /// built by `build` (the app's: [`Shell::build_follow`] on its managed state). No follow
+    /// for a private server, no rlx or a test build told of no fleet: the UI reads instead.
+    pub fn follow(
+        &self,
+        terminals: &Terminals,
+        retry: bool,
+        build: follow::Build,
+        send: follow::Sender,
+    ) -> FollowStart {
+        let unsupported = |reason: &str| FollowStart::Unsupported {
+            reason: reason.to_owned(),
+        };
+        if let Some(reason) = terminals.unconnected() {
+            self.follow.stop();
+            return unsupported(reason);
+        }
+        let tools = match terminals.tools() {
+            Ok(tools) => tools,
+            Err(error) => {
+                self.follow.stop();
+                return unsupported(&error.to_string());
+            }
+        };
+        let Some(rlx) = tools.rlx.filter(|_| tools.fleet) else {
+            self.follow.stop();
+            return unsupported(NO_RLX);
+        };
+        let command = fleet::command(rlx, tools.tmux.env());
+        self.follow.start(rlx, command, retry, build, send)
+    }
+
+    /// Ends the follow stream (the UI's window is hidden, or the app quits).
+    pub fn stop_follow(&self) -> bool {
+        self.follow.stop()
+    }
+
+    /// Ends the follow stream because the window was closed to hidden or minimised, telling
+    /// the UI, which follows again when the window shows.
+    pub fn pause_follow(&self) {
+        self.follow.pause();
+    }
+
+    /// The follower's pid, while one runs (tests).
+    #[cfg(test)]
+    pub fn follower_pid(&self) -> Option<u32> {
+        self.follow.pid()
+    }
+
+    /// One batch of the follow stream, built as a read builds its lines: each snapshot joined
+    /// with the server's panes (listed once per batch) and, when it has a running rlxd agent,
+    /// rlxd's PTYs; the listed-target gate, hosts, sessions and activity marks kept as a read
+    /// keeps them. A batch with `synced` is every project there is. A snapshot names its group
+    /// by id only, so `project list` names them (its LIST_LIMIT): once for the start batch, and
+    /// once for a later batch that brings a project the app hasn't seen; never per line. A
+    /// snapshot out of the fleet (its codename gone) is a removal, as a read drops it.
+    pub fn build_follow(
+        &self,
+        terminals: &Terminals,
+        lines: Vec<follow::Line>,
+        skipped: usize,
+    ) -> FollowEvent {
+        let Ok(tools) = terminals.tools() else {
+            return FollowEvent::Lines {
+                status: Status::Unavailable {
+                    reason: NO_RLX.into(),
+                },
+                server: false,
+                problem: None,
+                lines: Vec::new(),
+                skipped,
+            };
+        };
+        let synced = lines
+            .iter()
+            .any(|l| matches!(l, follow::Line::Synced { .. }));
+        let unseen = !synced && {
+            let known = lock(&self.projects);
+            lines.iter().any(|l| {
+                matches!(l, follow::Line::Project(s)
+                    if s.entry.in_fleet() && !known.iter().any(|e| e.id == s.entry.id))
+            })
+        };
+        // Group names, by project id. Not listed (rlx failed): each keeps the one it had.
+        let groups: Option<HashMap<String, Option<String>>> = (synced || unseen)
+            .then_some(tools.rlx)
+            .flatten()
+            // A read: one past its limit is killed and reaped, never left behind.
+            .and_then(|rlx| {
+                fleet::run_read(
+                    rlx,
+                    tools.tmux.env(),
+                    &["--json", "project", "list"],
+                    LIST_LIMIT,
+                )
+            })
+            .filter(fleet::Reply::ok)
+            .and_then(|r| serde_json::from_slice::<Vec<ProjectEntry>>(&r.stdout).ok())
+            .map(|listed| listed.into_iter().map(|e| (e.id, e.group)).collect());
+        let tmux_status = tools.tmux.status();
+        let (panes, server) = match tools.tmux.list_panes() {
+            Ok(panes) => (panes, true),
+            Err(_) => (Vec::new(), false),
+        };
+        *lock(&self.layout) = layout_of(&panes);
+        let ptys = if lines
+            .iter()
+            .any(|l| matches!(l, follow::Line::Project(s) if listing::has_rlxd_agent(&s.read)))
+        {
+            match tools.rlxd.list_panes() {
+                Ok(ptys) => Ptys::Listed(
+                    ptys.into_iter()
+                        .filter_map(|p| PtyId::parse(&p.pty_id).ok().map(|id| (id, p.cols, p.rows)))
+                        .collect(),
+                ),
+                Err(_) => Ptys::Unknown,
+            }
+        } else {
+            Ptys::Unknown
+        };
+        let now = unix_now();
+        let mut out = Vec::with_capacity(lines.len());
+        let mut built: Vec<FleetProject> = Vec::new();
+        let mut gone: Vec<String> = Vec::new();
+        {
+            let mut entries = lock(&self.projects);
+            let mut read_at = lock(&self.read_at);
+            let mut on_rlxd = lock(&self.on_rlxd);
+            // A synced batch is every project: its entries replace the known ones, in its order.
+            let mut batch: Vec<ProjectEntry> = Vec::new();
+            for line in lines {
+                // Only fleet projects, as a read lists them (`project list`'s codename): one that
+                // left the fleet is gone from the sidebar.
+                let line = match line {
+                    follow::Line::Project(s) if !s.entry.in_fleet() => {
+                        let id = s.entry.id;
+                        if !entries.iter().any(|e| e.id == id) && !built.iter().any(|p| p.id == id)
+                        {
+                            continue;
+                        }
+                        follow::Line::Removed { id }
+                    }
+                    line => line,
+                };
+                match line {
+                    follow::Line::Project(snapshot) => {
+                        let follow::Snapshot { mut entry, read } = *snapshot;
+                        entry.group = match groups.as_ref().and_then(|g| g.get(&entry.id)) {
+                            Some(group) => group.clone(),
+                            None => entries
+                                .iter()
+                                .find(|e| e.id == entry.id)
+                                .and_then(|e| e.group.clone()),
+                        };
+                        read_at.insert(entry.id.clone(), now);
+                        if listing::has_rlxd_agent(&read) {
+                            on_rlxd.insert(entry.id.clone());
+                        } else {
+                            on_rlxd.remove(&entry.id);
+                        }
+                        let project = listing::project(&entry, Some(&read), &panes, &ptys);
+                        let into = if synced { &mut batch } else { &mut *entries };
+                        match into.iter_mut().find(|e| e.id == entry.id) {
+                            Some(known) => *known = entry,
+                            None => into.push(entry),
+                        }
+                        gone.retain(|id| *id != project.id);
+                        built.retain(|p| p.id != project.id);
+                        built.push(project.clone());
+                        out.push(FleetLine::Project { project });
+                    }
+                    follow::Line::Removed { id } => {
+                        entries.retain(|e| e.id != id);
+                        batch.retain(|e| e.id != id);
+                        built.retain(|p| p.id != id);
+                        read_at.remove(&id);
+                        on_rlxd.remove(&id);
+                        gone.push(id.clone());
+                        out.push(FleetLine::Removed { id });
+                    }
+                    follow::Line::Synced { .. } => {
+                        out.push(FleetLine::Synced {
+                            projects: batch.len(),
+                        });
+                    }
+                }
+            }
+            if synced {
+                *entries = batch;
+            }
+        }
+        if let Some(host) = built.iter().find_map(|p| p.spawn_host.clone()) {
+            *lock(&self.host) = Some(host);
+        }
+        {
+            let mut sessions = lock(&self.sessions);
+            if synced {
+                sessions.clear();
+            }
+            sessions.retain(|_, id| !gone.contains(id));
+            for project in &built {
+                if let Some(session) = &project.tmux_session {
+                    sessions.insert(session.clone(), project.id.clone());
+                }
+            }
+        }
+        self.forget(&gone);
+        self.remember(&built, synced, &HashSet::new(), terminals);
+        let (any_agent, count) = {
+            let known = lock(&self.known);
+            (
+                known.values().any(|k| !k.hosts.is_empty()),
+                lock(&self.projects).len(),
+            )
+        };
+        FollowEvent::Lines {
+            status: status_of(tmux_status, any_agent, count),
+            server,
+            problem: None,
+            lines: out,
+            skipped,
+        }
+    }
+
+    /// Drops projects gone from the follow stream from the listed-target gate.
+    fn forget(&self, gone: &[String]) {
+        if gone.is_empty() {
+            return;
+        }
+        let mut known = lock(&self.known);
+        for id in gone {
+            known.remove(id);
+        }
     }
 
     /// Keeps each answered project's agents (their panes, PTYs and hosts) and sets the
@@ -607,6 +843,19 @@ impl Shell {
     }
 }
 
+/// The fleet's status for the UI: the tmux server's, but rlx's word stands when it listed
+/// agents (on rlxd, or ended) or projects without a server.
+fn status_of(tmux: Status, any_agent: bool, projects: usize) -> Status {
+    match tmux {
+        Status::Ready => Status::Ready,
+        // No server: still rlx's word, for agents on rlxd and the ended ones.
+        _ if any_agent => Status::Ready,
+        Status::NoFleet => Status::NoFleet,
+        Status::Unavailable { .. } if projects > 0 => Status::Ready,
+        other => other,
+    }
+}
+
 /// `rlx --json fleet ls --all --project=<id>` for each project, in parallel; None for a
 /// project rlx didn't answer for.
 fn listings(
@@ -701,6 +950,38 @@ pub async fn fleet_watch<R: Runtime>(
 pub async fn fleet_unwatch<R: Runtime>(app: AppHandle<R>) -> Result<(), TerminalError> {
     blocking(app, |shell, _| {
         shell.unwatch();
+        Ok(())
+    })
+    .await
+}
+
+/// Starts the follow stream: its events arrive on `events`. `retry`: the user asked (Refresh),
+/// so an rlx found without `--follow`, or a death's backoff, doesn't hold it back.
+#[tauri::command]
+pub async fn fleet_follow<R: Runtime>(
+    app: AppHandle<R>,
+    events: Channel<FollowEvent>,
+    retry: bool,
+) -> Result<FollowStart, TerminalError> {
+    let send: follow::Sender = Arc::new(move |event| {
+        let _ = events.send(event);
+    });
+    let on = app.clone();
+    let build: follow::Build = Box::new(move |lines, skipped| {
+        on.state::<Shell>()
+            .build_follow(&on.state::<Terminals>(), lines, skipped)
+    });
+    blocking(app, move |shell, terminals| {
+        Ok(shell.follow(terminals, retry, build, send))
+    })
+    .await
+}
+
+/// Ends the follow stream (the window is hidden).
+#[tauri::command]
+pub async fn fleet_unfollow<R: Runtime>(app: AppHandle<R>) -> Result<(), TerminalError> {
+    blocking(app, |shell, _| {
+        shell.stop_follow();
         Ok(())
     })
     .await
