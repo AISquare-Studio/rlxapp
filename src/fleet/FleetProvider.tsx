@@ -67,7 +67,8 @@ export function FleetProvider({ children, source: given }: { children: ReactNode
       const setting = await backend.setHost(value).catch((error: unknown) => ({ state: "unknown" as const, detail: failureText(error) }));
       hostAt.current = now();
       setHostSetting(setting);
-      source.refresh();
+      // The listing's spawn host: read again (the stream doesn't print it again by itself).
+      source.reread();
       // A failed set says nothing of the setting: ask rlx again, so the choice isn't stuck.
       if (setting.state === "unknown") void readHost();
       return setting;

@@ -93,7 +93,7 @@ export type FollowStart =
   | { state: "following" }
   /** No follow here (rlx before 0.11.0, no rlx, a private server): read instead. */
   | { state: "unsupported"; reason: string }
-  /** The stream died lately: ask again after `ms`. */
+  /** The stream died lately, or this start failed (its spawn): ask again after `ms`. */
   | { state: "wait"; ms: number };
 
 /** One event of the follow stream (src-tauri/src/rlx/follow.rs `FollowEvent`). */
@@ -104,9 +104,10 @@ export type FollowEvent =
    * The stream ended. `window`: the core ended it (the window was closed to hidden or
    * minimised), so follow again when it shows. `unsupported` (exit 2 before any line: rlx has no
    * follow): read instead for the app's run. Otherwise a death, or a start that failed for now
-   * (`worked` false): read now, and follow again after `retryMs`.
+   * (`worked` false; `stalled`: no `synced` within a read's 15 s): read now, and follow again
+   * after `retryMs`.
    */
-  | { kind: "ended"; why: "exited" | "cap" | "window"; worked: boolean; unsupported: boolean; code: number | null; retryMs: number | null; detail: string | null };
+  | { kind: "ended"; why: "exited" | "cap" | "stalled" | "window"; worked: boolean; unsupported: boolean; code: number | null; retryMs: number | null; detail: string | null };
 
 /** What the app asks rlx to do (src-tauri/src/rlx/actions.rs `Action`). */
 export type FleetAction =

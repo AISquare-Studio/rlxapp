@@ -11,12 +11,16 @@
  *   it too when the window closes to hidden or is minimised, and at exit). Showing again starts
  *   it again; its start batch ends in `synced`, and a project it didn't name is gone.
  * - rlx without follow (0.10.x refuses `--every-project`: exit 2 before any line): the polled
- *   source below for the app's run, under today's REFRESH rules. Follow is asked again only on
- *   Refresh (the core also tries another rlx path).
- * - Any other end (the stream dying after it worked, or a start that failed for now: another
- *   exit before the first line): polled reads at once, and follow again after the core's backoff
- *   (2 s, 5 s, 15 s, then every 60 s).
- * - Refresh while following starts the stream again: its start batch is a fresh full read.
+ *   source below, per run (rlx is resolved once per run), under today's REFRESH rules. Follow is
+ *   asked again only on Refresh; once a stream proves itself (its `synced`), that is forgotten.
+ * - Any other end: the stream dying after it worked, or a start that failed for now (another
+ *   exit before the first line, a spawn or a core call that failed, or no `synced` within a
+ *   read's 15 s): polled reads at once, and follow again after the core's backoff (2 s, 5 s,
+ *   15 s, then every 60 s). While a new stream starts the reads pause; they resume if it ends
+ *   before its start batch.
+ * - Refresh while following starts the stream again: its start batch is a fresh full read. So
+ *   does a change only a full read shows (`reread`: the spawn host after a set; rlx prints a
+ *   project again only when its agents change), without Refresh's retry.
  *
  * `PolledFleetSource` (the fallback, and the browser preview's source) reads on cause, because
  * one `rlx --json fleet ls --all` costs ~0.34 s of CPU (a 2 s poll would burn ~17% of a core):
@@ -60,6 +64,9 @@ export interface FleetSource {
   changed(project?: string): void;
   /** The user asked: read everything now. */
   refresh(): void;
+  /** Something only a full read shows changed (the spawn host, after a set): read it again. No
+   *  user Refresh: a backoff, or an rlx without follow, stands. */
+  reread(): void;
   /** Stops reading and listening until start() again (the window's provider unmounts). */
   stop(): void;
   dispose(): void;
@@ -224,6 +231,10 @@ export class PolledFleetSource implements FleetSource {
     this.read({});
   }
 
+  reread(): void {
+    this.refresh();
+  }
+
   stop(): void {
     this.started = false;
     this.clearTimers();
@@ -345,7 +356,7 @@ export class FollowFleetSource implements FleetSource {
   private presence: Presence = "hidden";
   private started = false;
   private disposed = false;
-  /** rlx has no follow, for the app's run: only Refresh asks again. */
+  /** rlx has no follow, for the app's run: only Refresh asks again, and a stream that syncs clears it. */
   private unsupported = false;
   /** The current stream's number: events of another are dropped. */
   private stream = 0;
@@ -355,6 +366,8 @@ export class FollowFleetSource implements FleetSource {
   /** The fallback, while it reads. */
   private readonly polled: PolledFleetSource;
   private polledOff: Unsubscribe | null = null;
+  /** The fallback's reads wait while a new stream starts (kept: its subscription and state). */
+  private polledPaused = false;
   /** The core's follow and unfollow, in the order they were asked. */
   private calls: Promise<unknown> = Promise.resolve();
 
@@ -418,6 +431,17 @@ export class FollowFleetSource implements FleetSource {
     this.begin(true);
   }
 
+  reread(): void {
+    if (!this.started || this.disposed) return;
+    if (this.polling && !this.polledPaused) this.polled.refresh();
+    // rlx prints a project again only when its agents change: start the stream again (a fresh
+    // start batch), as Refresh does but without its retry.
+    if (this.following) {
+      this.following = false;
+      this.begin(false);
+    }
+  }
+
   stop(): void {
     this.started = false;
     this.clearRetry();
@@ -464,26 +488,34 @@ export class FollowFleetSource implements FleetSource {
           if (start.state === "following" && !this.following) this.unfollow();
           return;
         }
-        if (start.state === "following") return;
+        if (start.state === "following") {
+          // The reads wait for its start batch (or its end, which resumes them).
+          this.pausePolled();
+          return;
+        }
         this.following = false;
         if (start.state === "unsupported") this.unsupported = true;
         this.fallBack(false);
         if (start.state === "wait") this.retryIn(start.ms);
       })
       .catch(() => {
+        // The core call failed (no answer, an IPC error): a start that failed for now.
         if (stream !== this.stream) return;
         this.following = false;
-        this.unsupported = true;
         this.fallBack(false);
+        this.retryIn(RETRY_MS);
       });
   }
 
   private onEvent(stream: number, event: FollowEvent): void {
     if (stream !== this.stream || this.disposed || !this.started) return;
     if (event.kind === "lines") {
+      const synced = event.lines.some((line) => line.kind === "synced");
+      // A stream that syncs proves rlx follows: an earlier "unsupported" is forgotten.
+      if (synced) this.unsupported = false;
       if (this.polling) {
         // Back from the fallback once a whole batch came: the reads stop.
-        if (!event.lines.some((line) => line.kind === "synced")) return;
+        if (!synced) return;
         this.stopPolled();
       }
       this.set({ status: event.status, server: event.server, problem: event.problem, projects: applyLines(this.state.projects, event.lines), readAt: this.clock.now(), reading: false });
@@ -508,7 +540,11 @@ export class FollowFleetSource implements FleetSource {
   /** Reads instead: the polled source starts from what is shown and reads at once. */
   private fallBack(readNow: boolean): void {
     if (this.polling) {
-      if (readNow) this.polled.refresh();
+      if (this.polledPaused) {
+        // Its start reads at once.
+        this.polledPaused = false;
+        this.polled.start(this.presence);
+      } else if (readNow) this.polled.refresh();
       return;
     }
     this.polled.seed(this.state);
@@ -520,6 +556,13 @@ export class FollowFleetSource implements FleetSource {
     if (!this.polledOff) return;
     this.polledOff();
     this.polledOff = null;
+    this.polledPaused = false;
+    this.polled.stop();
+  }
+
+  private pausePolled(): void {
+    if (!this.polling || this.polledPaused) return;
+    this.polledPaused = true;
     this.polled.stop();
   }
 
@@ -545,6 +588,7 @@ export class FollowFleetSource implements FleetSource {
   }
 
   private unfollow(): void {
+    // Assumes one FollowFleetSource per backend: unfollow names no stream, so two would end each other's child.
     const unfollow = this.backend.unfollow?.bind(this.backend);
     if (unfollow) void this.queue(unfollow).catch(() => undefined);
   }

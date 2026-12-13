@@ -657,3 +657,154 @@ while kill -0 $PPID 2>/dev/null; do sleep 0.2; done"#,
     );
     assert!(gone_within(pid, Duration::from_secs(3)));
 }
+
+#[test]
+fn no_synced_within_the_start_limit_ends_the_child_as_a_death() {
+    let rlx = StandIn::new(STREAM_UNIX, STREAM_WINDOWS);
+    // One snapshot, then nothing more (a wedged tmux server, a locked store).
+    rlx.write(
+        "batch.ndjson",
+        &format!("{}\n", snapshot("prj_a", "alpha", &["working"])),
+    );
+    let limit = Duration::from_millis(800);
+    let follow = Follow::with_limits(limit, BATCH_CAP);
+    let (send, rx) = sink();
+    let asked = Instant::now();
+    assert_eq!(
+        follow.start(&rlx.bin, rlx.command(), false, plain(), send),
+        FollowStart::Following
+    );
+    let pid = follow.pid().expect("a child");
+    // The held snapshot never comes alone: the first event is the end.
+    let ended = rx.recv_timeout(WAIT).expect("it ends");
+    let took = asked.elapsed();
+    assert!(
+        matches!(
+            ended,
+            FollowEvent::Ended {
+                why: EndWhy::Stalled,
+                worked: true,
+                unsupported: false,
+                code: None,
+                retry_ms: Some(2_000),
+                ..
+            }
+        ),
+        "{ended:?}"
+    );
+    assert!(
+        took >= limit && took < limit + Duration::from_secs(5),
+        "ended after {took:?}, its limit {limit:?}"
+    );
+    assert!(gone_within(pid, Duration::from_secs(3)));
+    assert_eq!(follow.pid(), None);
+    // A death: before its backoff, a start waits.
+    let (send, _rx) = sink();
+    assert!(matches!(
+        follow.start(&rlx.bin, rlx.command(), false, plain(), send),
+        FollowStart::Wait { .. }
+    ));
+    // A stream that syncs in time is left alone past the limit.
+    rlx.write("batch.ndjson", &format!("{}\n", synced(0)));
+    lock(&follow.slot).due = None;
+    let (send, rx) = sink();
+    follow.start(&rlx.bin, rlx.command(), false, plain(), send);
+    assert_eq!(lines_of(&rx.recv_timeout(WAIT).unwrap()), ["synced:0"]);
+    let pid = follow.pid().expect("a child");
+    assert!(
+        rx.recv_timeout(limit * 2).is_err(),
+        "no end for a synced stream"
+    );
+    assert!(alive(pid));
+    assert!(follow.stop());
+    assert!(gone_within(pid, Duration::from_secs(3)));
+}
+
+#[test]
+fn a_spawn_that_fails_is_a_death_never_unsupported() {
+    let rlx = StandIn::new(STREAM_UNIX, STREAM_WINDOWS);
+    rlx.write("batch.ndjson", &format!("{}\n", synced(0)));
+    let follow = Follow::default();
+    // The same rlx path, but nothing that runs (a folder): the spawn fails on every OS.
+    let broken = || Command::new(&rlx.dir);
+    let (send, rx) = sink();
+    assert_eq!(
+        follow.start(&rlx.bin, broken(), false, plain(), send),
+        FollowStart::Wait { ms: 2_000 }
+    );
+    assert_eq!(follow.pid(), None);
+    assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+    lock(&follow.slot).due = None;
+    let (send, _rx) = sink();
+    assert_eq!(
+        follow.start(&rlx.bin, broken(), false, plain(), send),
+        FollowStart::Wait { ms: 5_000 }
+    );
+    // It runs again: once due, the same rlx follows.
+    lock(&follow.slot).due = None;
+    let (send, rx) = sink();
+    assert_eq!(
+        follow.start(&rlx.bin, rlx.command(), false, plain(), send),
+        FollowStart::Following
+    );
+    assert_eq!(lines_of(&rx.recv_timeout(WAIT).unwrap()), ["synced:0"]);
+    assert!(follow.stop());
+}
+
+#[test]
+fn a_start_batch_over_its_cap_ends_the_child_and_falls_back() {
+    let rlx = StandIn::new(STREAM_UNIX, STREAM_WINDOWS);
+    // Snapshots and no `synced`, past a 2 KB cap.
+    let batch: String = (0..20)
+        .map(|i| {
+            format!(
+                "{}\n",
+                snapshot(&format!("prj_{i}"), &format!("p{i}"), &["working"])
+            )
+        })
+        .collect();
+    rlx.write("batch.ndjson", &batch);
+    let follow = Follow::with_limits(WAIT * 4, 2_000);
+    let (send, rx) = sink();
+    follow.start(&rlx.bin, rlx.command(), false, plain(), send);
+    let ended = rx.recv_timeout(WAIT).expect("ended at the cap");
+    assert!(
+        matches!(
+            ended,
+            FollowEvent::Ended {
+                why: EndWhy::Cap,
+                worked: true,
+                unsupported: false,
+                retry_ms: Some(2_000),
+                ..
+            }
+        ),
+        "{ended:?}"
+    );
+    assert_eq!(follow.pid(), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stop_while_the_reader_reaps_a_lingering_child_is_not_kept_waiting() {
+    // It closes its stdout and stays: the reader reaps it for up to REAP_LIMIT.
+    let rlx = StandIn::new(
+        "exec 1>&-; while kill -0 $PPID 2>/dev/null; do sleep 0.2; done",
+        "",
+    );
+    let follow = Follow::default();
+    let (send, rx) = sink();
+    follow.start(&rlx.bin, rlx.command(), false, plain(), send);
+    let pid = follow.pid().expect("a child");
+    // The reader sees the end and starts reaping.
+    std::thread::sleep(Duration::from_millis(300));
+    let asked = Instant::now();
+    assert!(follow.stop());
+    let took = asked.elapsed();
+    assert!(took < Duration::from_secs(1), "stop waited {took:?}");
+    assert!(gone_within(pid, Duration::from_secs(3)));
+    assert!(
+        rx.recv_timeout(Duration::from_millis(500)).is_err(),
+        "an end the UI asked for says nothing"
+    );
+}

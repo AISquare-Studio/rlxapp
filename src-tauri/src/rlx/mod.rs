@@ -454,7 +454,10 @@ impl Shell {
     /// One batch of the follow stream, built as a read builds its lines: each snapshot joined
     /// with the server's panes (listed once per batch) and, when it has a running rlxd agent,
     /// rlxd's PTYs; the listed-target gate, hosts, sessions and activity marks kept as a read
-    /// keeps them. A batch with `synced` is every project there is. Never an rlx call.
+    /// keeps them. A batch with `synced` is every project there is. A snapshot names its group
+    /// by id only, so `project list` names them (its LIST_LIMIT): once for the start batch, and
+    /// once for a later batch that brings a project the app hasn't seen; never per line. A
+    /// snapshot out of the fleet (its codename gone) is a removal, as a read drops it.
     pub fn build_follow(
         &self,
         terminals: &Terminals,
@@ -472,15 +475,37 @@ impl Shell {
                 skipped,
             };
         };
+        let synced = lines
+            .iter()
+            .any(|l| matches!(l, follow::Line::Synced { .. }));
+        let unseen = !synced && {
+            let known = lock(&self.projects);
+            lines.iter().any(|l| {
+                matches!(l, follow::Line::Project(s)
+                    if s.entry.in_fleet() && !known.iter().any(|e| e.id == s.entry.id))
+            })
+        };
+        // Group names, by project id. Not listed (rlx failed): each keeps the one it had.
+        let groups: Option<HashMap<String, Option<String>>> = (synced || unseen)
+            .then_some(tools.rlx)
+            .flatten()
+            .and_then(|rlx| {
+                fleet::run(
+                    rlx,
+                    tools.tmux.env(),
+                    &["--json", "project", "list"],
+                    LIST_LIMIT,
+                )
+            })
+            .filter(fleet::Reply::ok)
+            .and_then(|r| serde_json::from_slice::<Vec<ProjectEntry>>(&r.stdout).ok())
+            .map(|listed| listed.into_iter().map(|e| (e.id, e.group)).collect());
         let tmux_status = tools.tmux.status();
         let (panes, server) = match tools.tmux.list_panes() {
             Ok(panes) => (panes, true),
             Err(_) => (Vec::new(), false),
         };
         *lock(&self.layout) = layout_of(&panes);
-        let synced = lines
-            .iter()
-            .any(|l| matches!(l, follow::Line::Synced { .. }));
         let ptys = if lines
             .iter()
             .any(|l| matches!(l, follow::Line::Project(s) if listing::has_rlxd_agent(&s.read)))
@@ -507,19 +532,29 @@ impl Shell {
             // A synced batch is every project: its entries replace the known ones, in its order.
             let mut batch: Vec<ProjectEntry> = Vec::new();
             for line in lines {
+                // Only fleet projects, as a read lists them (`project list`'s codename): one that
+                // left the fleet is gone from the sidebar.
+                let line = match line {
+                    follow::Line::Project(s) if !s.entry.in_fleet() => {
+                        let id = s.entry.id;
+                        if !entries.iter().any(|e| e.id == id) && !built.iter().any(|p| p.id == id)
+                        {
+                            continue;
+                        }
+                        follow::Line::Removed { id }
+                    }
+                    line => line,
+                };
                 match line {
                     follow::Line::Project(snapshot) => {
                         let follow::Snapshot { mut entry, read } = *snapshot;
-                        // Only fleet projects, as a read lists them (`project list`'s codename).
-                        if !entry.in_fleet() {
-                            continue;
-                        }
-                        if entry.group.is_none() {
-                            entry.group = entries
+                        entry.group = match groups.as_ref().and_then(|g| g.get(&entry.id)) {
+                            Some(group) => group.clone(),
+                            None => entries
                                 .iter()
                                 .find(|e| e.id == entry.id)
-                                .and_then(|e| e.group.clone());
-                        }
+                                .and_then(|e| e.group.clone()),
+                        };
                         read_at.insert(entry.id.clone(), now);
                         if listing::has_rlxd_agent(&read) {
                             on_rlxd.insert(entry.id.clone());

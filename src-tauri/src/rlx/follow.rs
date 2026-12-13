@@ -14,11 +14,12 @@
 //!   the UI), and at exit. Ending it kills the app's own [`Child`] and waits for it; nothing is
 //!   found by name. rlx also ends by itself when its parent goes, on every OS (rlx fdd9fbcee).
 //! - **Fallback.** Exit 2 before any line ([`USAGE`]: rlx 0.10.x refuses `--every-project` as a
-//!   usage error) makes that rlx path [`FollowStart::Unsupported`] for the app's run: the UI
-//!   reads as it did before, and follow is asked again only for another rlx path or when the
-//!   user asks (`retry`). Any other end, before the first line (a start that failed for now) or
-//!   after lines, is a death: the UI reads at once, and following may start again after
-//!   [`backoff`] (2 s, 5 s, 15 s, then 60 s).
+//!   usage error) makes that rlx [`FollowStart::Unsupported`] for the app's run (the rlx path is
+//!   fixed per run): the UI reads as it did before, and follow is asked again only when the user
+//!   asks (`retry`). Any other end is a death: before the first line (another exit, a signal,
+//!   a spawn that failed: a start that failed for now), no `synced` within the start limit
+//!   ([`EndWhy::Stalled`], a read's own limit), over a cap, or after lines. The UI reads at once,
+//!   and following may start again after [`backoff`] (2 s, 5 s, 15 s, then 60 s).
 //! - **Read-only.** It starts nothing (no tmux, rlxd or rlx service) and writes nothing; rlx's
 //!   follower is read-only, as `fleet ls` is.
 
@@ -27,6 +28,8 @@ use serde::{Deserialize, Serialize};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -46,6 +49,10 @@ pub const USAGE: i32 = 2;
 /// The longest line read: over it the child is ended and the UI falls back.
 pub const LINE_CAP: usize = 4 * 1024 * 1024;
 
+/// The most the start batch holds until its `synced` (its lines' bytes): over it the child is
+/// ended, as over [`LINE_CAP`].
+pub const BATCH_CAP: usize = 64 * 1024 * 1024;
+
 /// How much of the child's stderr is kept (the rest is read and dropped, so it never blocks).
 const STDERR_CAP: usize = 8 * 1024;
 
@@ -56,6 +63,7 @@ const STABLE: Duration = Duration::from_secs(60);
 const REAP_LIMIT: Duration = Duration::from_secs(3);
 
 /// How long to wait before following again after the `deaths`-th death in a row.
+#[must_use]
 pub fn backoff(deaths: u32) -> Duration {
     Duration::from_secs(match deaths {
         0 | 1 => 2,
@@ -73,7 +81,7 @@ pub enum FollowStart {
     Following,
     /// No follow here (an rlx without it, no rlx, a private server): read instead.
     Unsupported { reason: String },
-    /// The stream died lately: follow again after `ms`.
+    /// The stream died lately, or this start failed (its spawn): follow again after `ms`.
     Wait { ms: u64 },
 }
 
@@ -83,8 +91,10 @@ pub enum FollowStart {
 pub enum EndWhy {
     /// The child exited by itself (or closed its stdout).
     Exited,
-    /// A line ran over [`LINE_CAP`]: the child was ended.
+    /// A line ran over [`LINE_CAP`], or the start batch over [`BATCH_CAP`]: the child was ended.
     Cap,
+    /// No `synced` within the start limit (a read's own, 15 s): the child was ended.
+    Stalled,
     /// The window was closed to hidden or minimised: the core ended it. Start again when the
     /// window shows; it is no death.
     Window,
@@ -258,6 +268,23 @@ pub type Build = Box<dyn FnMut(Vec<Line>, usize) -> FollowEvent + Send>;
 #[derive(Default)]
 pub struct Follow {
     slot: Arc<Mutex<Slot>>,
+    limits: Limits,
+}
+
+/// How long a start may take to its `synced`, and how much its batch may hold.
+#[derive(Clone, Copy)]
+struct Limits {
+    start: Duration,
+    batch: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            start: super::LIST_LIMIT,
+            batch: BATCH_CAP,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -281,7 +308,10 @@ struct Running {
     lines: bool,
     synced_at: Option<Instant>,
     stderr: Arc<Mutex<Vec<u8>>>,
-    stderr_reader: std::thread::JoinHandle<()>,
+    /// Its stderr was read to the end.
+    stderr_done: Arc<AtomicBool>,
+    /// Dropped at `synced` (or with the stream): the start limit's watch ends.
+    watch: Option<mpsc::Sender<()>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -294,19 +324,8 @@ fn end_child(child: &mut Child) {
     let _ = child.wait();
 }
 
-/// Reaps a child that closed its stdout, killing it if it is still there after `limit`.
-fn reap(child: &mut Child, limit: Duration) -> Option<i32> {
-    let start = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return status.code(),
-            Ok(None) if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(20)),
-            _ => {
-                end_child(child);
-                return None;
-            }
-        }
-    }
+fn millis(wait: Duration) -> u64 {
+    u64::try_from(wait.as_millis()).unwrap_or(u64::MAX)
 }
 
 impl Slot {
@@ -317,9 +336,30 @@ impl Slot {
         end_child(&mut running.child);
         Some(running)
     }
+
+    /// Counts a death (a stream that lived [`STABLE`] past its `synced` starts the count over),
+    /// and says how long until following may start again.
+    fn died(&mut self, synced_at: Option<Instant>) -> Duration {
+        if synced_at.is_some_and(|at| at.elapsed() >= STABLE) {
+            self.deaths = 0;
+        }
+        self.deaths += 1;
+        let wait = backoff(self.deaths);
+        self.due = Some(Instant::now() + wait);
+        wait
+    }
 }
 
 impl Follow {
+    /// A follower with its own start limit and batch cap (tests).
+    #[cfg(test)]
+    pub fn with_limits(start: Duration, batch: usize) -> Self {
+        Self {
+            slot: Arc::default(),
+            limits: Limits { start, batch },
+        }
+    }
+
     /// Starts following with `command` (the rlx at `rlx`, its environment set; its argv is
     /// added here), after ending any follower there is. `retry`: the user asked, so an rlx
     /// found unsupported, or a death's backoff, doesn't hold it back.
@@ -347,7 +387,7 @@ impl Follow {
                 let left = due.saturating_duration_since(Instant::now());
                 if !left.is_zero() {
                     return FollowStart::Wait {
-                        ms: u64::try_from(left.as_millis()).unwrap_or(u64::MAX).max(1),
+                        ms: millis(left).max(1),
                     };
                 }
             }
@@ -357,27 +397,33 @@ impl Follow {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = match command.spawn() {
-            Ok(child) => child,
-            Err(error) => {
-                return FollowStart::Unsupported {
-                    reason: format!("rlx couldn't start: {error}"),
-                };
+        let spawned = command.spawn().ok().and_then(|mut child| {
+            match (child.stdout.take(), child.stderr.take()) {
+                (Some(stdout), Some(stderr)) => Some((child, stdout, stderr)),
+                _ => {
+                    end_child(&mut child);
+                    None
+                }
             }
-        };
-        let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
-            end_child(&mut child);
-            return FollowStart::Unsupported {
-                reason: "rlx's output couldn't be read.".into(),
-            };
+        });
+        // A spawn that failed (the system short of processes, the binary being replaced) is a
+        // start that failed for now: a death, never "unsupported". The UI's reads say why.
+        let Some((child, stdout, stderr)) = spawned else {
+            let wait = slot.died(None);
+            return FollowStart::Wait { ms: millis(wait) };
         };
         slot.generation += 1;
         let generation = slot.generation;
         let kept = Arc::new(Mutex::new(Vec::new()));
-        let stderr_reader = {
-            let kept = kept.clone();
-            std::thread::spawn(move || keep_stderr(stderr, &kept))
-        };
+        let stderr_done = Arc::new(AtomicBool::new(false));
+        {
+            let (kept, done) = (kept.clone(), stderr_done.clone());
+            std::thread::spawn(move || {
+                keep_stderr(stderr, &kept);
+                done.store(true, Ordering::Release);
+            });
+        }
+        let (watch, watching) = mpsc::channel::<()>();
         slot.running = Some(Running {
             child,
             rlx: rlx.to_owned(),
@@ -385,11 +431,20 @@ impl Follow {
             lines: false,
             synced_at: None,
             stderr: kept,
-            stderr_reader,
+            stderr_done,
+            watch: Some(watch),
         });
         drop(slot);
-        let slot = self.slot.clone();
-        std::thread::spawn(move || read_stream(&slot, generation, stdout, build));
+        // The start limit: no `synced` by then (a wedged tmux server, a locked store), and the
+        // child is ended as a death, as a read that long gives up.
+        let (slot, limit) = (self.slot.clone(), self.limits.start);
+        std::thread::spawn(move || {
+            if watching.recv_timeout(limit) == Err(RecvTimeoutError::Timeout) {
+                stall(&slot, generation);
+            }
+        });
+        let (slot, batch_cap) = (self.slot.clone(), self.limits.batch);
+        std::thread::spawn(move || read_stream(&slot, generation, stdout, build, batch_cap));
         FollowStart::Following
     }
 
@@ -436,12 +491,51 @@ fn keep_stderr(mut stderr: ChildStderr, kept: &Mutex<Vec<u8>>) {
     }
 }
 
+/// The start limit passed with no `synced`: the child is ended, and it is a death.
+fn stall(slot: &Mutex<Slot>, generation: u64) {
+    let mut guard = lock(slot);
+    let starting = guard.generation == generation
+        && guard
+            .running
+            .as_ref()
+            .is_some_and(|r| r.synced_at.is_none());
+    if !starting {
+        return;
+    }
+    let Some(running) = guard.end_running() else {
+        return;
+    };
+    let wait = guard.died(None);
+    let ended = guard.generation;
+    drop(guard);
+    let detail = stderr_text(&running.stderr, &running.stderr_done);
+    // Sent unless the UI asked for a start or an end meanwhile.
+    let guard = lock(slot);
+    if guard.generation == ended {
+        (running.send)(FollowEvent::Ended {
+            why: EndWhy::Stalled,
+            worked: running.lines,
+            unsupported: false,
+            code: None,
+            retry_ms: Some(millis(wait)),
+            detail,
+        });
+    }
+}
+
 /// The reader: frames and parses the lines, holds the start batch until `synced`, builds and
 /// sends each batch, and at the end reaps the child and says how it ended.
-fn read_stream(slot: &Mutex<Slot>, generation: u64, mut stdout: ChildStdout, mut build: Build) {
+fn read_stream(
+    slot: &Mutex<Slot>,
+    generation: u64,
+    mut stdout: ChildStdout,
+    mut build: Build,
+    batch_cap: usize,
+) {
     let current = || lock(slot).generation == generation;
     let mut splitter = Splitter::new(LINE_CAP);
     let mut held: Vec<Line> = Vec::new();
+    let mut held_bytes = 0usize;
     let mut synced = false;
     let mut skipped = 0usize;
     let mut buf = vec![0u8; 64 * 1024];
@@ -459,7 +553,12 @@ fn read_stream(slot: &Mutex<Slot>, generation: u64, mut stdout: ChildStdout, mut
         let mut parsed = Vec::with_capacity(raw.len());
         for line in raw {
             match parse(&line) {
-                Some(line) => parsed.push(line),
+                Some(parsed_line) => {
+                    if !synced {
+                        held_bytes += line.len();
+                    }
+                    parsed.push(parsed_line);
+                }
                 None => skipped += 1,
             }
         }
@@ -476,8 +575,12 @@ fn read_stream(slot: &Mutex<Slot>, generation: u64, mut stdout: ChildStdout, mut
                 running.lines = true;
                 if ends_batch && running.synced_at.is_none() {
                     running.synced_at = Some(Instant::now());
+                    running.watch = None;
                 }
             }
+        }
+        if held_bytes > batch_cap {
+            break EndWhy::Cap;
         }
         // The start batch is sent whole, with its `synced`: the UI drops what it didn't name.
         let batch = if synced {
@@ -500,20 +603,47 @@ fn read_stream(slot: &Mutex<Slot>, generation: u64, mut stdout: ChildStdout, mut
             _ => return,
         }
     };
+    // The end. The child stays in the slot (a start or stop meanwhile ends it, and this reader
+    // then says nothing), but the lock is held only for each look: reaping a child that lingers
+    // (up to REAP_LIMIT) and its stderr's last words never keep a stop or a start waiting.
+    let reaping = Instant::now();
+    let code = loop {
+        {
+            let mut guard = lock(slot);
+            if guard.generation != generation {
+                return;
+            }
+            let Some(running) = guard.running.as_mut() else {
+                return;
+            };
+            match running.child.try_wait() {
+                Ok(Some(status)) if why != EndWhy::Cap => break status.code(),
+                Ok(None) if why != EndWhy::Cap && reaping.elapsed() < REAP_LIMIT => {}
+                _ => {
+                    end_child(&mut running.child);
+                    break None;
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let (kept, done) = {
+        let guard = lock(slot);
+        match guard.running.as_ref() {
+            Some(running) if guard.generation == generation => {
+                (running.stderr.clone(), running.stderr_done.clone())
+            }
+            _ => return,
+        }
+    };
+    let detail = stderr_text(&kept, &done);
     let mut slot = lock(slot);
     if slot.generation != generation {
         return;
     }
-    let Some(mut running) = slot.running.take() else {
+    let Some(running) = slot.running.take() else {
         return;
     };
-    let code = if why == EndWhy::Cap {
-        end_child(&mut running.child);
-        None
-    } else {
-        reap(&mut running.child, REAP_LIMIT)
-    };
-    let detail = stderr_text(&running.stderr, &running.stderr_reader);
     // Only a usage error before any line says this rlx has no follow; any other early end is
     // a start that failed for now, and is backed off like a death.
     let refused = !running.lines && why == EndWhy::Exited && code == Some(USAGE);
@@ -528,18 +658,13 @@ fn read_stream(slot: &Mutex<Slot>, generation: u64, mut stdout: ChildStdout, mut
             detail,
         }
     } else {
-        if running.synced_at.is_some_and(|at| at.elapsed() >= STABLE) {
-            slot.deaths = 0;
-        }
-        slot.deaths += 1;
-        let wait = backoff(slot.deaths);
-        slot.due = Some(Instant::now() + wait);
+        let wait = slot.died(running.synced_at);
         FollowEvent::Ended {
             why,
             worked: running.lines,
             unsupported: false,
             code,
-            retry_ms: Some(u64::try_from(wait.as_millis()).unwrap_or(u64::MAX)),
+            retry_ms: Some(millis(wait)),
             detail,
         }
     };
@@ -548,9 +673,9 @@ fn read_stream(slot: &Mutex<Slot>, generation: u64, mut stdout: ChildStdout, mut
 
 /// The child's stderr, as text, when it said something. Its reader may still be draining it
 /// (a grandchild can hold the pipe open): it gets a moment, no more.
-fn stderr_text(kept: &Mutex<Vec<u8>>, reader: &std::thread::JoinHandle<()>) -> Option<String> {
+fn stderr_text(kept: &Mutex<Vec<u8>>, done: &AtomicBool) -> Option<String> {
     let start = Instant::now();
-    while !reader.is_finished() && start.elapsed() < Duration::from_millis(200) {
+    while !done.load(Ordering::Acquire) && start.elapsed() < Duration::from_millis(200) {
         std::thread::sleep(Duration::from_millis(10));
     }
     let text = String::from_utf8_lossy(&lock(kept)).trim().to_owned();

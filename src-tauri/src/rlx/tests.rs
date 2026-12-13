@@ -150,8 +150,8 @@ fn listing(server: &TestServer, manager: &str, coder: &str) -> String {
 
 const PROJECTS: &str = r#"[
   {"id": "prj_demo", "root": "/work/demo", "linked_repos": [], "codename": "demo",
-   "onboarded_at": "2026-12-01T10:00:00Z", "group_id": null, "position": 0, "pinned_at": null,
-   "nickname": null, "name": "demo-app", "group": null, "pinned": false},
+   "onboarded_at": "2026-12-01T10:00:00Z", "group_id": "grp_work", "position": 0,
+   "pinned_at": null, "nickname": null, "name": "demo-app", "group": "Work", "pinned": false},
   {"id": "prj_notes", "root": "/work/notes", "codename": null, "name": "notes", "pinned": false}
 ]"#;
 
@@ -1284,6 +1284,7 @@ fn start_follow(
 fn follow_line(fleet: &str) -> String {
     let mut line: serde_json::Value = serde_json::from_str(fleet).unwrap();
     line["project"]["onboarded_at"] = serde_json::json!("2026-12-01T10:00:00Z");
+    line["project"]["group_id"] = serde_json::json!("grp_work");
     line["project"]["pinned_at"] = serde_json::Value::Null;
     line["project"]["nickname"] = serde_json::Value::Null;
     line.to_string()
@@ -1302,6 +1303,16 @@ fn the_follow_stream_is_built_as_a_read_is_and_keeps_the_listed_target_gate() {
     );
     let terminals = Arc::new(fleet_terminals(rig.server.backend(), &rig.rlx));
     let shell = Arc::new(Shell::default());
+    // `project list` names the groups (a snapshot names its group by id only): once for the
+    // start batch, once for a batch bringing a project not seen yet, never per line.
+    let lists = || {
+        rig.rlx
+            .calls()
+            .iter()
+            .filter(|a| **a == argv(&["--json", "project", "list"]))
+            .count()
+    };
+    rig.rlx.forget();
     let (started, rx) = start_follow(&shell, &terminals);
     assert_eq!(started, FollowStart::Following);
     let FollowEvent::Lines {
@@ -1318,12 +1329,18 @@ fn the_follow_stream_is_built_as_a_read_is_and_keeps_the_listed_target_gate() {
         (status, server, problem, skipped),
         (Status::Ready, true, None, 0)
     );
+    assert_eq!(lists(), 1);
+    let FleetLine::Project { project } = &lines[0] else {
+        panic!("{lines:?}")
+    };
+    assert_eq!(project.group.as_deref(), Some("Work"), "its group's name");
     // The sidebar shows the same thing either way: a polled read's lines are the same.
     let read = rig
         .shell
         .read(&rig.terminals, &ReadRequest::default())
         .unwrap();
     assert_eq!(lines, read.lines);
+    let listed = lists();
     let coder = Target::Tmux(PaneTarget {
         socket: rig.server.socket.clone(),
         pane_id: rig.coder.clone(),
@@ -1360,11 +1377,50 @@ fn the_follow_stream_is_built_as_a_read_is_and_keeps_the_listed_target_gate() {
         "an exited agent with no dead pane is ended"
     );
     assert_eq!(project.ended, 2);
+    assert_eq!(
+        project.group.as_deref(),
+        Some("Work"),
+        "kept, not listed again"
+    );
+    assert_eq!(lists(), listed);
     assert!(!opens(&coder), "its pane left the gate");
     assert!(opens(&manager));
+    // A project the app hasn't seen: `project list` once more, for its group.
+    let mut both: serde_json::Value = serde_json::from_str(PROJECTS).unwrap();
+    both.as_array_mut().unwrap().push(serde_json::json!({
+        "id": "prj_two", "root": "/work/two", "codename": "two", "group_id": "grp_ops",
+        "name": "two", "group": "Ops", "pinned": false
+    }));
+    rig.rlx.answer("project-list", &both.to_string(), 0);
+    let two = serde_json::json!({
+        "project": {"id": "prj_two", "root": "/work/two", "codename": "two",
+                    "onboarded_at": "2026-12-01T10:00:00Z", "group_id": "grp_ops",
+                    "pinned_at": null, "nickname": null},
+        "name": "two", "codename": "two", "tmux_session": "asq-two", "agents": []
+    });
+    rig.rlx
+        .stream("follow-1.ndjson", &format!("{two}\n{two}\n"));
+    let mut added = Vec::new();
+    while added.len() < 2 {
+        let FollowEvent::Lines { lines, .. } = rx.recv_timeout(LIMIT).expect("the new project")
+        else {
+            panic!("lines")
+        };
+        added.extend(lines);
+    }
+    for line in &added {
+        let FleetLine::Project { project } = line else {
+            panic!("{added:?}")
+        };
+        assert_eq!(
+            (project.id.as_str(), project.group.as_deref()),
+            ("prj_two", Some("Ops"))
+        );
+    }
+    assert_eq!(lists(), listed + 1, "once, not per line");
     // The project goes: so do its agents' panes.
     rig.rlx.stream(
-        "follow-1.ndjson",
+        "follow-2.ndjson",
         "{\"project\": {\"id\": \"prj_demo\"}, \"codename\": \"demo\", \"removed\": true}\n",
     );
     let FollowEvent::Lines { lines, .. } = rx.recv_timeout(LIMIT).expect("the removal") else {
@@ -1395,6 +1451,51 @@ fn the_follow_stream_is_built_as_a_read_is_and_keeps_the_listed_target_gate() {
             .status()
             .is_ok_and(|s| s.success())
     });
+}
+
+#[test]
+fn a_snapshot_out_of_the_fleet_mid_stream_is_a_removal() {
+    let Some(rig) = rig() else { return };
+    let fleet = listing(&rig.server, &rig.manager, &rig.coder);
+    rig.rlx.stream(
+        "follow.ndjson",
+        &format!(
+            "{}\n{{\"synced\": true, \"projects\": 1}}\n",
+            follow_line(&fleet)
+        ),
+    );
+    let terminals = Arc::new(fleet_terminals(rig.server.backend(), &rig.rlx));
+    let shell = Arc::new(Shell::default());
+    let (_, rx) = start_follow(&shell, &terminals);
+    rx.recv_timeout(LIMIT).expect("the start batch");
+    let manager = Target::Tmux(PaneTarget {
+        socket: rig.server.socket.clone(),
+        pane_id: rig.manager.clone(),
+    });
+    let opens = |target: &Target| match terminals.open(target, recorder().0) {
+        Ok(view) => {
+            terminals.close(view);
+            true
+        }
+        Err(_) => false,
+    };
+    assert!(opens(&manager));
+    // Its codename gone: out of the fleet, so out of the sidebar, as a read drops it.
+    let mut out: serde_json::Value = serde_json::from_str(&follow_line(&fleet)).unwrap();
+    out["codename"] = serde_json::Value::Null;
+    out["project"]["codename"] = serde_json::Value::Null;
+    rig.rlx.stream("follow-0.ndjson", &format!("{out}\n"));
+    let FollowEvent::Lines { lines, .. } = rx.recv_timeout(LIMIT).expect("the change") else {
+        panic!("lines")
+    };
+    assert_eq!(
+        lines,
+        [FleetLine::Removed {
+            id: "prj_demo".into()
+        }]
+    );
+    assert!(!opens(&manager), "its agents' panes left the gate");
+    assert!(shell.stop_follow());
 }
 
 #[test]

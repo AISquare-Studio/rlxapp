@@ -687,6 +687,90 @@ describe("FollowFleetSource: the follow stream, with the polled reads as its fal
     r.source.dispose();
   });
 
+  it("no start batch within the core's limit (it stalled): reads at once, then follow again after the backoff", async () => {
+    const r = followRig();
+    r.source.start("focused");
+    await r.clock.advance(0);
+    expect(r.source.getState().reading).toBe(true);
+    await r.clock.advance(15_000);
+    expect(r.fake.reads).toHaveLength(0);
+    r.end({ why: "stalled", worked: true, unsupported: false, code: null, retryMs: 2_000, detail: null });
+    await r.clock.advance(0);
+    expect(r.source.polling).toBe(true);
+    expect(r.fake.reads.map((x) => x.request)).toEqual([{}]);
+    expect(r.source.getState().reading).toBe(false);
+    expect(ids(r.source)).toEqual(FLEET.map((p) => p.id));
+    await r.clock.advance(2_000);
+    expect(r.starts.map((x) => x.retry)).toEqual([false, false]);
+    r.batch(FLEET);
+    expect(r.source.polling).toBe(false);
+    r.source.dispose();
+  });
+
+  it("rlx said unsupported, then a Refresh that syncs: that is forgotten, so hidden and shown follows again, and a later death retries", async () => {
+    const r = followRig();
+    r.answer(() => ({ state: "unsupported", reason: "no follow" }));
+    r.source.start("focused");
+    await r.clock.advance(0);
+    expect(r.source.polling).toBe(true);
+    r.answer(() => ({ state: "following" }));
+    r.source.refresh();
+    await r.clock.advance(0);
+    r.batch(FLEET);
+    expect(r.source.polling).toBe(false);
+    r.source.setPresence("hidden");
+    await r.clock.advance(0);
+    r.source.setPresence("focused");
+    await r.clock.advance(0);
+    expect(r.starts.map((x) => x.retry)).toEqual([false, true, false]);
+    expect(r.following()).toBe(true);
+    r.batch(FLEET);
+    r.die();
+    await r.clock.advance(0);
+    expect(r.source.polling).toBe(true);
+    await r.clock.advance(2_000);
+    expect(r.starts).toHaveLength(4);
+    expect(r.following()).toBe(true);
+    r.source.dispose();
+  });
+
+  it("the core's follow call failing (an IPC error) is a start that failed for now: reads at once, follow again after 2 s", async () => {
+    const r = followRig();
+    r.answer(() => {
+      throw new Error("the core didn't answer");
+    });
+    r.source.start("focused");
+    await r.clock.advance(0);
+    expect(r.source.polling).toBe(true);
+    expect(r.fake.reads.map((x) => x.request)).toEqual([{}]);
+    r.answer(() => ({ state: "following" }));
+    await r.clock.advance(2_000);
+    expect(r.starts.map((x) => x.retry)).toEqual([false, false]);
+    r.batch(FLEET);
+    expect(r.source.polling).toBe(false);
+    r.source.dispose();
+  });
+
+  it("a change only a full read shows (the spawn host, after a set): the stream starts again, without Refresh's retry; while reading, a read", async () => {
+    const r = followRig();
+    r.source.start("focused");
+    await r.clock.advance(0);
+    r.batch(FLEET);
+    r.source.reread();
+    await r.clock.advance(0);
+    expect(r.starts.map((x) => x.retry)).toEqual([false, false]);
+    expect(r.fake.reads).toHaveLength(0);
+    r.batch(FLEET);
+    r.die();
+    await r.clock.advance(0);
+    const reads = r.fake.reads.length;
+    r.source.reread();
+    await r.clock.advance(0);
+    expect(r.fake.reads).toHaveLength(reads + 1);
+    expect(r.starts).toHaveLength(2);
+    r.source.dispose();
+  });
+
   it("a death mid-stream: reads at once, then follow again after 2 s, 5 s, 15 s, then every 60 s; a whole batch stops the reads", async () => {
     const r = followRig();
     r.source.start("background");
@@ -708,6 +792,14 @@ describe("FollowFleetSource: the follow stream, with the polled reads as its fal
     // Each follow again came the core's backoff after its death.
     const deathsAt = [0, 60_000, 120_000, 180_000, 240_000];
     expect(at.map((t, i) => t - deathsAt[i]!)).toEqual([2_000, 5_000, 15_000, 60_000, 60_000]);
+    // Between a retry's `following` and its start batch the reads wait: no timer, notice or action reads.
+    const waiting = r.fake.reads.length;
+    await r.clock.advance(10 * MINUTE);
+    expect(r.fake.listening()).toBe(false);
+    r.fake.lateNotice({ kind: "sessions" });
+    r.source.changed("app");
+    await r.clock.advance(MINUTE);
+    expect(r.fake.reads).toHaveLength(waiting);
     // The last one works: once its whole batch is in, no more reads.
     r.batch(FLEET.slice(0, 2));
     expect(r.source.polling).toBe(false);

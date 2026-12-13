@@ -179,10 +179,17 @@ fn hide_main<R: Runtime>(window: &tauri::Window<R>) {
 }
 
 /// The window was closed to hidden or minimised: the fleet's follow stream ends (src/rlx/follow.rs),
-/// off the main thread (ending it waits for the child).
+/// off the main thread (ending it waits for the child). Unless the window shows again by then:
+/// the stream the UI started for it stays.
 fn pause_fleet<R: Runtime>(app: &AppHandle<R>) {
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let shows = app.get_webview_window("main").is_some_and(|window| {
+            window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false)
+        });
+        if shows {
+            return;
+        }
         if let Some(shell) = app.try_state::<rlx::Shell>() {
             shell.pause_follow();
         }
