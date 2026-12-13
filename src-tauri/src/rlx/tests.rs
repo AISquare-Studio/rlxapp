@@ -904,10 +904,13 @@ fn fleet_host_is_read_and_written_only_through_rlx_config() {
         r#"{"error":"invalid_value","ref":"fleet.host"}"#,
         1,
     );
-    assert!(matches!(
+    // rlx caee40c4b's invalid_value carries no detail: said from its ref, not the bare code.
+    assert_eq!(
         rig.shell.set_host(&rig.terminals, "tmux").unwrap(),
-        HostSetting::Unknown { .. }
-    ));
+        HostSetting::Unknown {
+            detail: "fleet.host takes tmux or rlxd.".into()
+        }
+    );
     assert!(rig.shell.set_host(&rig.terminals, "screen").is_err());
     let calls = rig.rlx.calls();
     assert_eq!(

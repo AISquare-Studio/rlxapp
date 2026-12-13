@@ -238,13 +238,17 @@ pub fn parse_frame(line: &[u8]) -> Result<Frame, TerminalError> {
     }
 }
 
+/// What an `unauthorized` hello says: rlxd answers a bad token and a hello it can't read alike.
+const HELLO_REFUSED: &str = "rlxd refused the connection (token or hello)";
+
 /// Why a hello was refused, for the user.
 fn hello_refused(error: &ErrorBody) -> TerminalError {
     match error.code.as_str() {
         codes::INCOMPATIBLE_PROTOCOL | codes::INVALID_PARAMS | codes::INVALID_REQUEST => {
             TerminalError::Unavailable(NEEDS.into())
         }
-        codes::UNAUTHORIZED => TerminalError::Rlxd("rlxd refused the home's token".into()),
+        // rlxd answers any hello it can't read with unauthorized, so it may not be the token.
+        codes::UNAUTHORIZED => TerminalError::Rlxd(HELLO_REFUSED.into()),
         _ => TerminalError::Rlxd(error.message.clone()),
     }
 }
@@ -412,10 +416,11 @@ mod tests {
                 TerminalError::Unavailable(NEEDS.into())
             );
         }
-        assert!(matches!(
+        // rlxd answers any hello it can't read with unauthorized: not the token's fault alone.
+        assert_eq!(
             hello_refused(&error(codes::UNAUTHORIZED)),
-            TerminalError::Rlxd(_)
-        ));
+            TerminalError::Rlxd("rlxd refused the connection (token or hello)".into())
+        );
     }
 
     /// A listener on a temp home's socket that takes the connection and never answers, not

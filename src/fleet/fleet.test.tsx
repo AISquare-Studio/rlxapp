@@ -14,6 +14,7 @@ import { PREVIEW_PTY } from "../terminal/backend.ts";
 import type { PreviewFleetOptions } from "./preview.ts";
 import { PAUSE_NEEDS, START_FLEET, TMUX_OWNED } from "./types.ts";
 import { COPIED_MS, CopyCommand } from "./FleetScreen.tsx";
+import { outcomeText } from "./context.ts";
 
 vi.mock("@xterm/xterm", async () => ({ Terminal: (await import("../test/fakeXterm.ts")).FakeTerminal }));
 vi.mock("@xterm/addon-webgl", async () => ({ WebglAddon: (await import("../test/fakeXterm.ts")).FakeAddon }));
@@ -462,6 +463,42 @@ describe("Spawn", () => {
     await waitFor(() => expect((screen.getByRole("button", { name: "Spawn" }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole("button", { name: "Spawn" }));
     expect((await screen.findByTestId("spawn-refusal")).textContent).toBe(hint);
+  });
+});
+
+describe("rlx error wording (rlx caee40c4b)", () => {
+  const RETRY = "2026-12-13T18:05:00+00:00";
+  const local = new Date(Date.parse(RETRY)).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const DETAIL = "that would be 4 live agents while the machine is busy (load 12.0; busy_floor = 3)";
+  const busy = { ok: false, error: "capacity_busy", ref: null, hint: `retry_at ${RETRY}`, detail: DETAIL, data: null };
+
+  it("a capacity refusal whose hint is only its retry time says its detail, and the time in local time", () => {
+    expect(outcomeText(busy)).toBe(`${DETAIL} Try again after ${local}.`);
+    expect(outcomeText({ ...busy, hint: "retry_at soon" })).toBe(DETAIL);
+    expect(outcomeText({ ...busy, detail: null })).toBe(`capacity_busy Try again after ${local}.`);
+    // Any other hint is still said first, verbatim.
+    expect(outcomeText({ ...busy, error: "host_unavailable", hint: "Install tmux, then restart the agent" })).toBe("Install tmux, then restart the agent");
+  });
+
+  it("a held Spawn says why, never a bare timestamp", async () => {
+    const { nav, acts } = await open();
+    acts.mockResolvedValueOnce(busy);
+    await within(nav).findByRole("button", { name: /^demo-app:/ });
+    fireEvent.click(within(nav).getByRole("button", { name: "Spawn agent" }));
+    await screen.findByTestId("spawn-dialog");
+    fireEvent.click(screen.getByRole("button", { name: "Spawn" }));
+    expect((await screen.findByTestId("spawn-refusal")).textContent).toBe(`${DETAIL} Try again after ${local}.`);
+  });
+
+  it("a held Restart says why in its toast, never a bare timestamp", async () => {
+    const { nav, acts } = await open();
+    acts.mockResolvedValueOnce(busy);
+    await openAgent(nav, "coder-login");
+    menu("coder-login actions", "Restart…");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Restart coder-login" }));
+    });
+    expect(toastTexts()).toEqual([`${DETAIL} Try again after ${local}.`]);
   });
 });
 

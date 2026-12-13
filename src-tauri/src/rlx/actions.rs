@@ -385,7 +385,9 @@ pub fn host_set_argv(value: &str) -> Result<Vec<String>, String> {
 }
 
 /// Reads `config get|set fleet.host`'s answer: `{"fleet.host": "tmux"|"rlxd"}`, or
-/// `{"error": "unknown_key", "ref": "fleet.host"}` on rlx before 0.11.0.
+/// `{"error": "unknown_key", "ref": "fleet.host"}` on rlx before 0.11.0. An `invalid_value`
+/// says its detail, else what [`invalid_value_text`] words from its `ref` (rlx caee40c4b
+/// prints none); any other answer its hint, else its detail, else its code.
 pub fn read_host(outcome: &Outcome) -> HostSetting {
     if outcome.error.as_deref() == Some("unknown_key") {
         return HostSetting::Unsupported;
@@ -393,6 +395,12 @@ pub fn read_host(outcome: &Outcome) -> HostSetting {
     match outcome.data.get(HOST_KEY).and_then(Value::as_str) {
         Some(value) if outcome.ok => HostSetting::Set {
             value: value.to_owned(),
+        },
+        _ if outcome.error.as_deref() == Some(INVALID_VALUE) => HostSetting::Unknown {
+            detail: outcome
+                .detail
+                .clone()
+                .unwrap_or_else(|| invalid_value_text(outcome.reference.as_deref(), cfg!(windows))),
         },
         _ => HostSetting::Unknown {
             detail: outcome
@@ -402,6 +410,23 @@ pub fn read_host(outcome: &Outcome) -> HostSetting {
                 .or_else(|| outcome.error.clone())
                 .unwrap_or_else(|| "rlx didn't say.".into()),
         },
+    }
+}
+
+/// rlx's code for a setting it won't take (`config set`).
+pub const INVALID_VALUE: &str = "invalid_value";
+
+/// What an `invalid_value` with no detail says, worded from its `ref`: rlx caee40c4b prints only
+/// `{"error": "invalid_value", "ref": "fleet.host"}`, for a host it doesn't know and for tmux on
+/// native Windows (`windows`) alike.
+pub fn invalid_value_text(reference: Option<&str>, windows: bool) -> String {
+    match reference {
+        Some(HOST_KEY) if windows => {
+            "fleet.host takes tmux or rlxd; native Windows has no tmux.".to_owned()
+        }
+        Some(HOST_KEY) => "fleet.host takes tmux or rlxd.".to_owned(),
+        Some(key) => format!("rlx refused that value for {key}."),
+        None => "rlx refused that value.".to_owned(),
     }
 }
 
@@ -963,10 +988,34 @@ mod tests {
             read(1, br#"{"error":"unknown_key","ref":"fleet.host"}"#),
             HostSetting::Unsupported
         );
+        // rlx caee40c4b's invalid_value has no detail (a host it doesn't know, or tmux on native
+        // Windows): worded from its ref, never the bare code. A detail, when there is one, wins.
         assert_eq!(
             read(1, br#"{"error":"invalid_value","ref":"fleet.host"}"#),
             HostSetting::Unknown {
-                detail: "invalid_value".into()
+                detail: invalid_value_text(Some("fleet.host"), cfg!(windows))
+            }
+        );
+        assert_eq!(
+            invalid_value_text(Some("fleet.host"), false),
+            "fleet.host takes tmux or rlxd."
+        );
+        assert_eq!(
+            invalid_value_text(Some("fleet.host"), true),
+            "fleet.host takes tmux or rlxd; native Windows has no tmux."
+        );
+        assert_eq!(
+            invalid_value_text(Some("ui.bell"), false),
+            "rlx refused that value for ui.bell."
+        );
+        assert_eq!(invalid_value_text(None, false), "rlx refused that value.");
+        assert_eq!(
+            read(
+                1,
+                br#"{"error":"invalid_value","ref":"fleet.host","hint":"h","detail":"screen is not a host"}"#
+            ),
+            HostSetting::Unknown {
+                detail: "screen is not a host".into()
             }
         );
         assert_eq!(
