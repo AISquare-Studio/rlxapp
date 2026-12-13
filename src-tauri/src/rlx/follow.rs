@@ -19,7 +19,7 @@
 //!   another rlx path or when the user asks (`retry`). An end after lines is a death: the UI
 //!   reads at once, and following may start again after [`backoff`] (2 s, 5 s, 15 s, then 60 s).
 //! - **Read-only.** It starts nothing (no tmux, rlxd or rlx service) and writes nothing; rlx's
-//!   follower is read-only by its contract.
+//!   follower is read-only, as `fleet ls` is.
 
 use super::listing::{self, ProjectEntry};
 use serde::{Deserialize, Serialize};
