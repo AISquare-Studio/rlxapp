@@ -1454,6 +1454,66 @@ fn the_follow_stream_is_built_as_a_read_is_and_keeps_the_listed_target_gate() {
 }
 
 #[test]
+fn project_list_failing_while_following_keeps_the_stream_and_each_group_it_had() {
+    let Some(rig) = rig() else { return };
+    let fleet = listing(&rig.server, &rig.manager, &rig.coder);
+    rig.rlx.stream(
+        "follow.ndjson",
+        &format!(
+            "{}\n{{\"synced\": true, \"projects\": 1}}\n",
+            follow_line(&fleet)
+        ),
+    );
+    let terminals = Arc::new(fleet_terminals(rig.server.backend(), &rig.rlx));
+    let group = |event: FollowEvent| -> Option<String> {
+        let FollowEvent::Lines { lines, problem, .. } = event else {
+            panic!("lines: {event:?}")
+        };
+        assert_eq!(problem, None);
+        match &lines[0] {
+            FleetLine::Project { project } => project.group.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    // A fresh run, rlx unable to list its projects: the batch still comes, its group unknown.
+    rig.rlx.answer("project-list", "", 1);
+    let fresh = Arc::new(Shell::default());
+    let (_, rx) = start_follow(&fresh, &terminals);
+    assert_eq!(
+        group(rx.recv_timeout(LIMIT).expect("the start batch")),
+        None
+    );
+    assert!(fresh.stop_follow());
+    // Listed once, then the stream starts again with the list failing: each keeps its group.
+    rig.rlx.answer("project-list", PROJECTS, 0);
+    let shell = Arc::new(Shell::default());
+    let (_, rx) = start_follow(&shell, &terminals);
+    assert_eq!(
+        group(rx.recv_timeout(LIMIT).unwrap()).as_deref(),
+        Some("Work")
+    );
+    rig.rlx.answer("project-list", "", 1);
+    let (_, rx) = start_follow(&shell, &terminals);
+    assert_eq!(
+        group(rx.recv_timeout(LIMIT).expect("the start batch")).as_deref(),
+        Some("Work")
+    );
+    // The stream goes on: a later change comes, and the follower still runs.
+    let mut dead: serde_json::Value = serde_json::from_str(&fleet).unwrap();
+    dead["agents"][1]["state"] = serde_json::json!("exited");
+    rig.rlx.stream(
+        "follow-0.ndjson",
+        &format!("{}\n", follow_line(&dead.to_string())),
+    );
+    assert_eq!(
+        group(rx.recv_timeout(LIMIT).expect("the change")).as_deref(),
+        Some("Work")
+    );
+    assert!(shell.follower_pid().is_some());
+    assert!(shell.stop_follow());
+}
+
+#[test]
 fn a_snapshot_out_of_the_fleet_mid_stream_is_a_removal() {
     let Some(rig) = rig() else { return };
     let fleet = listing(&rig.server, &rig.manager, &rig.coder);

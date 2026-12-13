@@ -312,6 +312,8 @@ struct Running {
     stderr_done: Arc<AtomicBool>,
     /// Dropped at `synced` (or with the stream): the start limit's watch ends.
     watch: Option<mpsc::Sender<()>>,
+    /// The start limit ended it: [`stall`] says so, and the reader says nothing more.
+    stalled: bool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -433,6 +435,7 @@ impl Follow {
             stderr: kept,
             stderr_done,
             watch: Some(watch),
+            stalled: false,
         });
         drop(slot);
         // The start limit: no `synced` by then (a wedged tmux server, a locked store), and the
@@ -492,35 +495,26 @@ fn keep_stderr(mut stderr: ChildStderr, kept: &Mutex<Vec<u8>>) {
 }
 
 /// The start limit passed with no `synced`: the child is ended, and it is a death.
+/// The child is ended under the lock but stays in the slot while its stderr's last words come,
+/// so a start, stop or window pause meanwhile still finds it (and says what it says).
 fn stall(slot: &Mutex<Slot>, generation: u64) {
-    let mut guard = lock(slot);
-    let starting = guard.generation == generation
-        && guard
-            .running
-            .as_ref()
-            .is_some_and(|r| r.synced_at.is_none());
-    if !starting {
-        return;
-    }
-    let Some(running) = guard.end_running() else {
-        return;
+    let (kept, done) = {
+        let mut guard = lock(slot);
+        if guard.generation != generation {
+            return;
+        }
+        let Some(running) = guard.running.as_mut() else {
+            return;
+        };
+        if running.synced_at.is_some() {
+            return;
+        }
+        running.stalled = true;
+        end_child(&mut running.child);
+        (running.stderr.clone(), running.stderr_done.clone())
     };
-    let wait = guard.died(None);
-    let ended = guard.generation;
-    drop(guard);
-    let detail = stderr_text(&running.stderr, &running.stderr_done);
-    // Sent unless the UI asked for a start or an end meanwhile.
-    let guard = lock(slot);
-    if guard.generation == ended {
-        (running.send)(FollowEvent::Ended {
-            why: EndWhy::Stalled,
-            worked: running.lines,
-            unsupported: false,
-            code: None,
-            retry_ms: Some(millis(wait)),
-            detail,
-        });
-    }
+    let detail = stderr_text(&kept, &done);
+    report(slot, generation, EndWhy::Stalled, None, detail);
 }
 
 /// The reader: frames and parses the lines, holds the start batch until `synced`, builds and
@@ -572,6 +566,9 @@ fn read_stream(
                 return;
             }
             if let Some(running) = slot.running.as_mut() {
+                if running.stalled {
+                    return;
+                }
                 running.lines = true;
                 if ends_batch && running.synced_at.is_none() {
                     running.synced_at = Some(Instant::now());
@@ -599,7 +596,9 @@ fn read_stream(
         let event = build(batch, skipped);
         let slot = lock(slot);
         match slot.running.as_ref() {
-            Some(running) if slot.generation == generation => (running.send)(event),
+            Some(running) if slot.generation == generation && !running.stalled => {
+                (running.send)(event);
+            }
             _ => return,
         }
     };
@@ -613,7 +612,7 @@ fn read_stream(
             if guard.generation != generation {
                 return;
             }
-            let Some(running) = guard.running.as_mut() else {
+            let Some(running) = guard.running.as_mut().filter(|r| !r.stalled) else {
                 return;
             };
             match running.child.try_wait() {
@@ -630,16 +629,33 @@ fn read_stream(
     let (kept, done) = {
         let guard = lock(slot);
         match guard.running.as_ref() {
-            Some(running) if guard.generation == generation => {
+            Some(running) if guard.generation == generation && !running.stalled => {
                 (running.stderr.clone(), running.stderr_done.clone())
             }
             _ => return,
         }
     };
     let detail = stderr_text(&kept, &done);
+    report(slot, generation, why, code, detail);
+}
+
+/// Says how the stream of `generation` ended (a death, or rlx without follow), unless a start,
+/// stop or pause took it meanwhile. Only the one that ended it reports: the start limit for a
+/// stall, the reader otherwise.
+fn report(
+    slot: &Mutex<Slot>,
+    generation: u64,
+    why: EndWhy,
+    code: Option<i32>,
+    detail: Option<String>,
+) {
     let mut slot = lock(slot);
     if slot.generation != generation {
         return;
+    }
+    match slot.running.as_ref() {
+        Some(running) if running.stalled == (why == EndWhy::Stalled) => {}
+        _ => return,
     }
     let Some(running) = slot.running.take() else {
         return;

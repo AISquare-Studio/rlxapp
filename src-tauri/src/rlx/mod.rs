@@ -489,8 +489,9 @@ impl Shell {
         let groups: Option<HashMap<String, Option<String>>> = (synced || unseen)
             .then_some(tools.rlx)
             .flatten()
+            // A read: one past its limit is killed and reaped, never left behind.
             .and_then(|rlx| {
-                fleet::run(
+                fleet::run_read(
                     rlx,
                     tools.tmux.env(),
                     &["--json", "project", "list"],

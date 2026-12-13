@@ -451,9 +451,18 @@ function followRig(projects = FLEET) {
   let answer: (retry: boolean) => FollowStart = () => ({ state: "following" });
   let delay = 0;
   let deaths = 0;
+  let endsFirst: Omit<Extract<FollowEvent, { kind: "ended" }>, "kind"> | null = null;
   fake.backend.follow = (onEvent, retry) => {
     starts.push({ at: clock.now(), retry });
     const start = answer(retry);
+    if (endsFirst) {
+      // The stream's end comes before the answer: Tauri orders a Channel's events and an
+      // invoke's answer on separate paths.
+      const ended = endsFirst;
+      endsFirst = null;
+      onEvent({ kind: "ended", ...ended });
+      return Promise.resolve(start);
+    }
     const answered = () => {
       if (start.state === "following") listener = onEvent;
       return start;
@@ -481,6 +490,10 @@ function followRig(projects = FLEET) {
     /** The core's start takes this long to answer. */
     slowStart(ms: number) {
       delay = ms;
+    },
+    /** The next stream ends before its `following` answer arrives. */
+    endsFirst(event: Omit<Extract<FollowEvent, { kind: "ended" }>, "kind">) {
+      endsFirst = event;
     },
     /** The start batch: a snapshot per project, then `synced`. */
     batch(ps: FleetProject[]) {
@@ -734,17 +747,71 @@ describe("FollowFleetSource: the follow stream, with the polled reads as its fal
     r.source.dispose();
   });
 
-  it("the core's follow call failing (an IPC error) is a start that failed for now: reads at once, follow again after 2 s", async () => {
+  it("the core's follow call failing (an IPC error) is a start that failed for now: reads at once, follow again after 2 s, 5 s, 15 s, then every 60 s", async () => {
     const r = followRig();
-    r.answer(() => {
+    const fail = () => {
       throw new Error("the core didn't answer");
-    });
+    };
+    r.answer(fail);
     r.source.start("focused");
     await r.clock.advance(0);
     expect(r.source.polling).toBe(true);
-    expect(r.fake.reads.map((x) => x.request)).toEqual([{}]);
+    expect(r.fake.reads[0]!.request).toEqual({});
+    await r.clock.advance(2_000 + 5_000 + 15_000 + 60_000 + 60_000);
+    expect(r.starts.map((x) => x.at)).toEqual([0, 2_000, 7_000, 22_000, 82_000, 142_000]);
+    expect(r.starts.some((x) => x.retry)).toBe(false);
+    // It answers again: following, and the waits start over.
     r.answer(() => ({ state: "following" }));
+    await r.clock.advance(60_000);
+    expect(r.starts).toHaveLength(7);
+    r.batch(FLEET);
+    expect(r.source.polling).toBe(false);
+    r.answer(fail);
+    r.die();
     await r.clock.advance(2_000);
+    expect(r.starts).toHaveLength(8);
+    await r.clock.advance(2_000);
+    expect(r.starts).toHaveLength(9);
+    r.source.dispose();
+  });
+
+  it("rlx's exit 2 arriving before the core's `following` answer: the reads go on (timer at 30 s and 60 s, actions), with no Refresh", async () => {
+    const r = followRig();
+    r.endsFirst({ why: "exited", worked: false, unsupported: true, code: 2, retryMs: null, detail: "Error: No such option: --every-project" });
+    r.source.start("focused");
+    await r.clock.advance(0);
+    expect(r.source.polling).toBe(true);
+    expect(r.fake.reads).toHaveLength(1);
+    await r.clock.advance(30_000);
+    expect(r.fake.reads).toHaveLength(2);
+    await r.clock.advance(30_000);
+    expect(r.fake.reads).toHaveLength(3);
+    r.source.setPresence("background");
+    await r.clock.advance(60_000);
+    expect(r.fake.reads).toHaveLength(4);
+    r.source.changed("app");
+    await r.clock.advance(0);
+    expect(r.fake.reads).toHaveLength(5);
+    expect(r.fake.reads.at(-1)!.request).toEqual({ projects: ["app"], changed: true });
+    expect(r.starts).toHaveLength(1);
+    r.source.dispose();
+  });
+
+  it("a death arriving before the core's `following` answer: the reads go on (timer, actions) until the retry follows, with no Refresh", async () => {
+    const r = followRig();
+    // Its 60 s: a fourth death in a row, say.
+    r.endsFirst({ why: "exited", worked: false, unsupported: false, code: 1, retryMs: 60_000, detail: null });
+    r.source.start("focused");
+    await r.clock.advance(0);
+    expect(r.source.polling).toBe(true);
+    expect(r.fake.reads).toHaveLength(1);
+    await r.clock.advance(30_000);
+    expect(r.fake.reads).toHaveLength(2);
+    r.source.changed("app");
+    await r.clock.advance(0);
+    expect(r.fake.reads).toHaveLength(3);
+    expect(r.starts).toHaveLength(1);
+    await r.clock.advance(30_000);
     expect(r.starts.map((x) => x.retry)).toEqual([false, false]);
     r.batch(FLEET);
     expect(r.source.polling).toBe(false);

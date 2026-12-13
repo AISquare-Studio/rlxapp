@@ -349,6 +349,9 @@ export class PolledFleetSource implements FleetSource {
 /** A death's wait when the core didn't say one. */
 const RETRY_MS = 2_000;
 
+/** The waits after core follow calls that failed in a row (no answer, an IPC error). */
+const CALL_RETRY_MS = [2_000, 5_000, 15_000, 60_000];
+
 /** The app's source: the follow stream, with PolledFleetSource as its fallback (see the top of this file). */
 export class FollowFleetSource implements FleetSource {
   private state: FleetState = EMPTY_FLEET;
@@ -370,6 +373,8 @@ export class FollowFleetSource implements FleetSource {
   private polledPaused = false;
   /** The core's follow and unfollow, in the order they were asked. */
   private calls: Promise<unknown> = Promise.resolve();
+  /** Follow calls that failed in a row: the next waits longer. */
+  private failedCalls = 0;
 
   private readonly backend: FleetBackend;
   private readonly clock: Clock;
@@ -488,9 +493,11 @@ export class FollowFleetSource implements FleetSource {
           if (start.state === "following" && !this.following) this.unfollow();
           return;
         }
+        this.failedCalls = 0;
         if (start.state === "following") {
-          // The reads wait for its start batch (or its end, which resumes them).
-          this.pausePolled();
+          // The reads wait for its start batch (or its end, which resumes them). Not when its end
+          // came first (the answer and the events take separate paths): the reads go on.
+          if (this.following) this.pausePolled();
           return;
         }
         this.following = false;
@@ -503,7 +510,8 @@ export class FollowFleetSource implements FleetSource {
         if (stream !== this.stream) return;
         this.following = false;
         this.fallBack(false);
-        this.retryIn(RETRY_MS);
+        this.failedCalls += 1;
+        this.retryIn(CALL_RETRY_MS[Math.min(this.failedCalls, CALL_RETRY_MS.length) - 1]!);
       });
   }
 
