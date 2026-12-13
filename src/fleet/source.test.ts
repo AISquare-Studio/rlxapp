@@ -663,6 +663,30 @@ describe("FollowFleetSource: the follow stream, with the polled reads as its fal
     r.source.dispose();
   });
 
+  it("another end before any line (a start that failed for now): reads at once, then follow again after the backoff", async () => {
+    const r = followRig();
+    r.source.start("focused");
+    await r.clock.advance(0);
+    r.end({ why: "exited", worked: false, unsupported: false, code: 1, retryMs: 2_000, detail: "the store is busy" });
+    await r.clock.advance(0);
+    expect(r.source.polling).toBe(true);
+    expect(r.fake.reads.map((x) => x.request)).toEqual([{}]);
+    await r.clock.advance(1_999);
+    expect(r.starts).toHaveLength(1);
+    await r.clock.advance(1);
+    expect(r.starts).toEqual([
+      { at: 0, retry: false },
+      { at: 2_000, retry: false },
+    ]);
+    // It works this time: once its whole batch is in, the reads stop.
+    r.batch(FLEET);
+    expect(r.source.polling).toBe(false);
+    const reads = r.fake.reads.length;
+    await r.clock.advance(10 * MINUTE);
+    expect(r.fake.reads).toHaveLength(reads);
+    r.source.dispose();
+  });
+
   it("a death mid-stream: reads at once, then follow again after 2 s, 5 s, 15 s, then every 60 s; a whole batch stops the reads", async () => {
     const r = followRig();
     r.source.start("background");

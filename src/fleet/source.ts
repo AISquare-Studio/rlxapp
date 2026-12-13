@@ -10,11 +10,12 @@
  * - It follows only while the window shows: hidden or minimised ends the child (the core ends
  *   it too when the window closes to hidden or is minimised, and at exit). Showing again starts
  *   it again; its start batch ends in `synced`, and a project it didn't name is gone.
- * - rlx without follow (0.10.x refuses `--every-project`: an end before any line): the polled
+ * - rlx without follow (0.10.x refuses `--every-project`: exit 2 before any line): the polled
  *   source below for the app's run, under today's REFRESH rules. Follow is asked again only on
  *   Refresh (the core also tries another rlx path).
- * - The stream dying after it worked: polled reads at once, and follow again after the core's
- *   backoff (2 s, 5 s, 15 s, then every 60 s).
+ * - Any other end (the stream dying after it worked, or a start that failed for now: another
+ *   exit before the first line): polled reads at once, and follow again after the core's backoff
+ *   (2 s, 5 s, 15 s, then every 60 s).
  * - Refresh while following starts the stream again: its start batch is a fresh full read.
  *
  * `PolledFleetSource` (the fallback, and the browser preview's source) reads on cause, because
@@ -499,7 +500,7 @@ export class FollowFleetSource implements FleetSource {
       this.fallBack(true);
       return;
     }
-    // A death: read now, and follow again after the backoff.
+    // A death, or a start that failed for now: read now, and follow again after the backoff.
     this.fallBack(true);
     this.retryIn(event.retryMs ?? RETRY_MS);
   }

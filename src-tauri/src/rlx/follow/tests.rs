@@ -91,6 +91,10 @@ const STREAM_WINDOWS: &str =
 const OLD_UNIX: &str = r#"echo "Error: No such option: --every-project" >&2; exit 2"#;
 const OLD_WINDOWS: &str = "echo Error: No such option: --every-project 1>&2\r\nexit /b 2";
 
+/// A start that fails for now (the store busy, say): exit 1 before any line.
+const FLAKY_UNIX: &str = r#"echo "Error: the store is busy" >&2; exit 1"#;
+const FLAKY_WINDOWS: &str = "echo Error: the store is busy 1>&2\r\nexit /b 1";
+
 /// Builds lines as the core would with no panes: enough to see what the stream said.
 fn plain() -> Build {
     Box::new(|lines, skipped| FollowEvent::Lines {
@@ -420,7 +424,7 @@ fn a_second_follow_ends_the_first_before_it_starts() {
 }
 
 #[test]
-fn an_end_before_any_line_is_unsupported_for_that_rlx_until_the_user_asks() {
+fn exit_2_before_any_line_is_unsupported_for_that_rlx_until_the_user_asks() {
     let rlx = StandIn::new(OLD_UNIX, OLD_WINDOWS);
     let follow = Follow::default();
     let (send, rx) = sink();
@@ -473,6 +477,80 @@ fn an_end_before_any_line_is_unsupported_for_that_rlx_until_the_user_asks() {
     assert_eq!(rlx.calls(), 2);
 }
 
+#[test]
+fn another_exit_before_any_line_is_backed_off_like_a_death_never_unsupported() {
+    let rlx = StandIn::new(FLAKY_UNIX, FLAKY_WINDOWS);
+    let follow = Follow::default();
+    let mut waits = Vec::new();
+    for round in 0..3 {
+        if round > 0 {
+            // Before its time: a wait and no process; never "unsupported".
+            let (send, _rx) = sink();
+            let early = follow.start(&rlx.bin, rlx.command(), false, plain(), send);
+            assert!(matches!(early, FollowStart::Wait { .. }), "{early:?}");
+            assert_eq!(rlx.calls(), round);
+            lock(&follow.slot).due = None;
+        }
+        let (send, rx) = sink();
+        assert_eq!(
+            follow.start(&rlx.bin, rlx.command(), false, plain(), send),
+            FollowStart::Following,
+            "the same rlx is tried again once the backoff is up"
+        );
+        let ended = rx.recv_timeout(WAIT).expect("it ends");
+        let FollowEvent::Ended {
+            why,
+            worked,
+            unsupported,
+            code,
+            retry_ms,
+            detail,
+        } = ended
+        else {
+            panic!("{ended:?}")
+        };
+        assert_eq!(
+            (why, worked, unsupported, code),
+            (EndWhy::Exited, false, false, Some(1))
+        );
+        assert!(detail.is_some_and(|d| d.contains("store is busy")));
+        waits.push(retry_ms.expect("a retry"));
+    }
+    assert_eq!(waits, [2_000, 5_000, 15_000]);
+    assert_eq!(rlx.calls(), 3);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_end_by_a_signal_or_the_cap_before_any_line_is_backed_off_too() {
+    for body in [
+        "kill -9 $$".to_owned(),
+        format!(
+            "head -c {} /dev/zero | tr '\\0' 'x'; while kill -0 $PPID 2>/dev/null; do sleep 0.2; done",
+            LINE_CAP + 10
+        ),
+    ] {
+        let rlx = StandIn::new(&body, "");
+        let follow = Follow::default();
+        let (send, rx) = sink();
+        follow.start(&rlx.bin, rlx.command(), false, plain(), send);
+        let ended = rx.recv_timeout(WAIT).expect("it ends");
+        assert!(
+            matches!(
+                ended,
+                FollowEvent::Ended {
+                    worked: false,
+                    unsupported: false,
+                    code: None,
+                    retry_ms: Some(2_000),
+                    ..
+                }
+            ),
+            "{body}: {ended:?}"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_death_after_lines_falls_back_and_backs_off_2_5_15_then_60_seconds() {
@@ -516,9 +594,8 @@ fn a_death_after_lines_falls_back_and_backs_off_2_5_15_then_60_seconds() {
         waits.push(retry_ms.expect("a retry"));
     }
     assert_eq!(waits, [2_000, 5_000, 15_000, 60_000, 60_000]);
-    // A death on the retry before any line is still a death, not "unsupported": it worked.
+    // A retry that fails before any line, not with a usage error, is one more death.
     let early = StandIn::new("exit 1", "");
-    lock(&follow.slot).worked = Some(early.bin.clone());
     lock(&follow.slot).due = None;
     let (send, rx) = sink();
     follow.start(&early.bin, early.command(), false, plain(), send);

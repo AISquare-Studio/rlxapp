@@ -102,8 +102,9 @@ export type FollowEvent =
   | { kind: "lines"; status: TerminalStatus; server: boolean; problem: string | null; lines: FleetLine[]; skipped: number }
   /**
    * The stream ended. `window`: the core ended it (the window was closed to hidden or
-   * minimised), so follow again when it shows. `unsupported`: read instead for the app's run.
-   * Otherwise a death: read now, and follow again after `retryMs`.
+   * minimised), so follow again when it shows. `unsupported` (exit 2 before any line: rlx has no
+   * follow): read instead for the app's run. Otherwise a death, or a start that failed for now
+   * (`worked` false): read now, and follow again after `retryMs`.
    */
   | { kind: "ended"; why: "exited" | "cap" | "window"; worked: boolean; unsupported: boolean; code: number | null; retryMs: number | null; detail: string | null };
 

@@ -13,11 +13,12 @@
 //!   the core when the window is closed to hidden or minimised ([`Follow::pause`], which tells
 //!   the UI), and at exit. Ending it kills the app's own [`Child`] and waits for it; nothing is
 //!   found by name. rlx also ends by itself when its parent goes, on every OS (rlx fdd9fbcee).
-//! - **Fallback.** An end before any line from an rlx that never printed one this run (rlx
-//!   0.10.x refuses `--every-project` with exit 2) makes that rlx path [`FollowStart::Unsupported`]
-//!   for the app's run: the UI reads as it did before, and follow is asked again only for
-//!   another rlx path or when the user asks (`retry`). An end after lines is a death: the UI
-//!   reads at once, and following may start again after [`backoff`] (2 s, 5 s, 15 s, then 60 s).
+//! - **Fallback.** Exit 2 before any line ([`USAGE`]: rlx 0.10.x refuses `--every-project` as a
+//!   usage error) makes that rlx path [`FollowStart::Unsupported`] for the app's run: the UI
+//!   reads as it did before, and follow is asked again only for another rlx path or when the
+//!   user asks (`retry`). Any other end, before the first line (a start that failed for now) or
+//!   after lines, is a death: the UI reads at once, and following may start again after
+//!   [`backoff`] (2 s, 5 s, 15 s, then 60 s).
 //! - **Read-only.** It starts nothing (no tmux, rlxd or rlx service) and writes nothing; rlx's
 //!   follower is read-only, as `fleet ls` is.
 
@@ -38,6 +39,9 @@ pub const FOLLOW_ARGS: [&str; 6] = [
     "--every-project",
     "--follow",
 ];
+
+/// rlx's exit code for a usage error: before any line, this rlx has no `--follow`.
+pub const USAGE: i32 = 2;
 
 /// The longest line read: over it the child is ended and the UI falls back.
 pub const LINE_CAP: usize = 4 * 1024 * 1024;
@@ -106,10 +110,10 @@ pub enum FollowEvent {
         why: EndWhy,
         /// It had printed a line.
         worked: bool,
-        /// This rlx has no follow: read instead for the app's run.
+        /// This rlx has no follow (exit 2 before any line): read instead for the app's run.
         unsupported: bool,
         code: Option<i32>,
-        /// A death: follow again after this long.
+        /// A death (any other end, before the first line or after): follow again after this long.
         retry_ms: Option<u64>,
         /// The start of its stderr, when it said something.
         detail: Option<String>,
@@ -262,10 +266,8 @@ struct Slot {
     /// sends nothing more.
     generation: u64,
     running: Option<Running>,
-    /// The rlx path that ended before any line, never having printed one: no follow for it.
+    /// The rlx path that refused `--follow` (exit 2 before any line): no follow for it.
     unsupported: Option<PathBuf>,
-    /// The rlx path that printed lines this run: an early end of it is a death, not "unsupported".
-    worked: Option<PathBuf>,
     /// Deaths in a row, and when following may start again.
     deaths: u32,
     due: Option<Instant>,
@@ -470,8 +472,6 @@ fn read_stream(slot: &Mutex<Slot>, generation: u64, mut stdout: ChildStdout, mut
             if slot.generation != generation {
                 return;
             }
-            let rlx = slot.running.as_ref().map(|r| r.rlx.clone());
-            slot.worked = rlx;
             if let Some(running) = slot.running.as_mut() {
                 running.lines = true;
                 if ends_batch && running.synced_at.is_none() {
@@ -514,8 +514,10 @@ fn read_stream(slot: &Mutex<Slot>, generation: u64, mut stdout: ChildStdout, mut
         reap(&mut running.child, REAP_LIMIT)
     };
     let detail = stderr_text(&running.stderr, &running.stderr_reader);
-    let early = !running.lines && slot.worked.as_deref() != Some(running.rlx.as_path());
-    let event = if early {
+    // Only a usage error before any line says this rlx has no follow; any other early end is
+    // a start that failed for now, and is backed off like a death.
+    let refused = !running.lines && why == EndWhy::Exited && code == Some(USAGE);
+    let event = if refused {
         slot.unsupported = Some(running.rlx.clone());
         FollowEvent::Ended {
             why,
