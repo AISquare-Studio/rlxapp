@@ -82,7 +82,8 @@ impl Drop for StandIn {
 /// Prints `batch.ndjson`, then waits until it is ended, or until its parent (the test) is
 /// gone, as rlx does: a short sleep outlives a killed sh by 0.2 s at most, cmd's short pings
 /// a killed cmd by a second.
-const STREAM_UNIX: &str = r#"cat "{dir}/batch.ndjson"; while kill -0 $PPID 2>/dev/null; do sleep 0.2; done"#;
+const STREAM_UNIX: &str =
+    r#"cat "{dir}/batch.ndjson"; while kill -0 $PPID 2>/dev/null; do sleep 0.2; done"#;
 const STREAM_WINDOWS: &str =
     "type \"{dir}\\batch.ndjson\"\r\n:wait\r\nping -n 2 127.0.0.1 > nul\r\ngoto wait";
 

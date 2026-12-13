@@ -9,7 +9,7 @@ import { MoreMenu } from "../ui/MoreMenu.tsx";
 import { useAgentActions } from "./agentActions.tsx";
 import { findProject, useFleet } from "./context.ts";
 import { RoleIcon, StateChip } from "./look.tsx";
-import { HOST_TITLE, useFleetCrumb, when } from "./model.ts";
+import { HOST_TITLE, useDetail, useFleetCrumb, when } from "./model.ts";
 import { isLive, type FleetAgent, type FleetProject } from "./types.ts";
 
 /** A screen for an agent or project the fleet doesn't list (any more). */
@@ -40,6 +40,7 @@ export function AgentView({ projectId, label }: { projectId: string; label: stri
 function AgentHeader({ project, agent }: { project: FleetProject; agent: FleetAgent }) {
   const { navigate } = useApp();
   const { primary, more, gate, dialog } = useAgentActions(project, agent);
+  const detail = useDetail(agent);
   const crumbs = [...useFleetCrumb(), { label: project.name, onSelect: () => navigate({ name: "project", projectId: project.id }) }];
   return (
     <div className="agent-head">
@@ -69,7 +70,7 @@ function AgentHeader({ project, agent }: { project: FleetProject; agent: FleetAg
         <details className="agent-details">
           <summary>Details</summary>
           <dl className="fleet-facts">
-            {agent.detail ? <Fact name="Now" value={agent.detail} /> : null}
+            {detail ? <Fact name="Now" value={detail} /> : null}
             {agent.taskId ? <Fact name="Task" value={agent.taskId} mono /> : null}
             {agent.branch ? <Fact name="Branch" value={agent.branch} mono /> : null}
             {agent.cwd ? <Fact name="Folder" value={agent.cwd} mono /> : null}

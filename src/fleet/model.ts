@@ -7,6 +7,7 @@ import { useApp } from "../state/context.ts";
 import type { Screen } from "../state/model.ts";
 import type { TerminalHost } from "../terminal/types.ts";
 import type { IconName } from "../ui/Icon.tsx";
+import { useTick } from "../widgets/ticker.ts";
 import { LABEL_MAX, LABEL_RULE, isLive, type FleetAction, type FleetAgent, type FleetProject } from "./types.ts";
 
 /** What starts a fleet, from a terminal in the project's folder (the app never runs it). */
@@ -123,6 +124,49 @@ export function spawnAction(fields: { project: string; role: string; label: stri
   if (fields.account.trim()) action.account = fields.account.trim();
   if (fields.prompt.trim()) action.prompt = fields.prompt;
   return action;
+}
+
+/**
+ * rlx's countdown in a limited agent's detail (`limit resets in 2h 10m (12:30)`, rlx
+ * fdd9fbcee's COUNTDOWN): the one part of a snapshot that changes with the clock alone, so the
+ * follow stream prints no line for it. The screens count it down here, from `limitResetsAt`.
+ */
+const COUNTDOWN = /limit resets (?:in [0-9dhm ]*[0-9dhm]|now)( \([^)]*\))?/;
+
+/** How far off `until` is, in rlx's words (core.claude_accounts.format_reset, rlx fdd9fbcee). */
+export function resetDistance(until: number, now: number): string {
+  const remaining = until - now;
+  if (remaining <= 0) return "now";
+  const totalMinutes = Math.floor(remaining / 60_000);
+  const days = Math.floor(totalMinutes / (24 * 60));
+  const hours = Math.floor((totalMinutes % (24 * 60)) / 60);
+  const minutes = totalMinutes % 60;
+  if (remaining < 60 * 60_000) return `in ${Math.max(minutes, 1)}m`;
+  if (days === 0) return minutes === 0 ? `in ${hours}h` : `in ${hours}h ${String(minutes).padStart(2, "0")}m`;
+  return hours === 0 ? `in ${days}d` : `in ${days}d ${hours}h`;
+}
+
+/** Whether an agent's detail counts down (so it repaints every minute). */
+export function countsDown(agent: Pick<FleetAgent, "detail" | "limitResetsAt">): boolean {
+  return Boolean(agent.detail && agent.limitResetsAt && COUNTDOWN.test(agent.detail));
+}
+
+/** An agent's detail as of `now`: its limit countdown counted from `limitResetsAt`, the rest as rlx wrote it. */
+export function liveDetail(agent: Pick<FleetAgent, "detail" | "limitResetsAt">, now: number): string | null {
+  const { detail, limitResetsAt } = agent;
+  if (!detail || !limitResetsAt) return detail;
+  const until = Date.parse(limitResetsAt);
+  if (Number.isNaN(until)) return detail;
+  return detail.replace(COUNTDOWN, (_match, clock: string | undefined) => {
+    const distance = resetDistance(until, now);
+    return distance === "now" ? "limit resets now" : `limit resets ${distance}${clock ?? ""}`;
+  });
+}
+
+/** An agent's detail as the screens show it: a limit countdown repaints every minute on the shared ticker (none while hidden). */
+export function useDetail(agent: FleetAgent): string | null {
+  const now = useTick(countsDown(agent) ? "minute" : null);
+  return liveDetail(agent, now);
 }
 
 /** A time as the screens show it; rlx's text when it isn't one. */

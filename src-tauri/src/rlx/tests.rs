@@ -206,7 +206,7 @@ fn the_sidebar_reads_rlx_s_projects_and_agents_and_a_listed_agent_opens() {
         .unwrap();
     assert_eq!(read.status, Status::Ready);
     assert!(read.server);
-    // Each project's line, then `synced`, as the follow stream will print them.
+    // Each project's line, then `synced`, as the follow stream prints them.
     assert_eq!(read.lines.last(), Some(&FleetLine::Synced { projects: 1 }));
     let found = projects(&read);
     assert_eq!(found.len(), 1, "only projects in the fleet");

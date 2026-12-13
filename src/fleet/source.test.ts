@@ -580,6 +580,30 @@ describe("FollowFleetSource: the follow stream, with the polled reads as its fal
     r.source.dispose();
   });
 
+  it("Refresh, or hidden and shown again, while the core is still starting: the newer stream is the one left running", async () => {
+    const r = followRig();
+    r.slowStart(500);
+    r.source.start("focused");
+    await r.clock.advance(100);
+    r.source.refresh();
+    await r.clock.advance(2_000);
+    expect(r.starts).toHaveLength(2);
+    expect(r.unfollows()).toBe(0);
+    expect(r.following()).toBe(true);
+    r.batch(FLEET);
+    expect(ids(r.source)).toEqual(["app", "api", "site", "old"]);
+    r.source.setPresence("hidden");
+    await r.clock.advance(0);
+    r.source.setPresence("focused");
+    await r.clock.advance(100);
+    r.source.setPresence("background");
+    r.source.setPresence("hidden");
+    r.source.setPresence("focused");
+    await r.clock.advance(5_000);
+    expect(r.following()).toBe(true);
+    r.source.dispose();
+  });
+
   it("the core ending it for the window (minimised): no read, and it follows again on the next presence change", async () => {
     const r = followRig();
     r.source.start("focused");

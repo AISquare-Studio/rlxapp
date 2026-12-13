@@ -458,8 +458,9 @@ export class FollowFleetSource implements FleetSource {
     this.queue(() => follow((event) => this.onEvent(stream, event), retry))
       .then((start: FollowStart) => {
         if (stream !== this.stream) {
-          // Ended (hidden, stopped) while it started: end it again, after its start.
-          if (start.state === "following") this.unfollow();
+          // Ended (hidden, stopped) while it started: end it again, after its start. Not when a
+          // newer stream is asked for (Refresh, shown again): that start already ended this one.
+          if (start.state === "following" && !this.following) this.unfollow();
           return;
         }
         if (start.state === "following") return;

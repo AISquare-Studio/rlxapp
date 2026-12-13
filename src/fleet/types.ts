@@ -58,8 +58,8 @@ export interface FleetProject {
 
 /**
  * One line of the fleet, as `rlx --json fleet ls --all --every-project [--follow]` prints them
- * (rlx 0.11.0, #91): a project's snapshot, a removed project, or `synced` after a full batch.
- * The interim reads answer in the same lines, so the follow stream can replace them.
+ * (rlx 0.11.0, rlx fdd9fbcee): a project's snapshot, a removed project, or `synced` after a full
+ * batch. The polled reads answer in the same lines, so both sources merge alike.
  */
 export type FleetLine = { kind: "project"; project: FleetProject } | { kind: "removed"; id: string } | { kind: "synced"; projects: number };
 
