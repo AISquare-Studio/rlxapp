@@ -35,12 +35,13 @@ impl FakeRlx {
             r#"#!/bin/sh
 for a in "$@"; do printf '%s\037' "$a"; done >> "{d}/calls"
 printf '\n' >> "{d}/calls"
-# The follow stream: follow.ndjson, then each follow-<n>.ndjson as it appears, until ended.
+# The follow stream: follow.ndjson, then each follow-<n>.ndjson as it appears, until ended or
+# its parent (the test) is gone, as rlx does.
 if [ "$6" = "--follow" ]; then
   if [ -f "{d}/follow.code" ]; then exit "$(cat "{d}/follow.code")"; fi
   cat "{d}/follow.ndjson"
   n=0
-  while :; do
+  while kill -0 $PPID 2>/dev/null; do
     if [ -f "{d}/follow-$n.ndjson" ]; then cat "{d}/follow-$n.ndjson"; n=$((n+1)); fi
     sleep 0.05
   done

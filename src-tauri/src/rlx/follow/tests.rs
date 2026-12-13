@@ -79,9 +79,10 @@ impl Drop for StandIn {
     }
 }
 
-/// Prints `batch.ndjson`, then waits until it is ended: sh's `exec sleep` IS the child; cmd's
-/// short pings outlive a killed cmd by a second at most.
-const STREAM_UNIX: &str = r#"cat "{dir}/batch.ndjson"; exec sleep 600"#;
+/// Prints `batch.ndjson`, then waits until it is ended, or until its parent (the test) is
+/// gone, as rlx does: a short sleep outlives a killed sh by 0.2 s at most, cmd's short pings
+/// a killed cmd by a second.
+const STREAM_UNIX: &str = r#"cat "{dir}/batch.ndjson"; while kill -0 $PPID 2>/dev/null; do sleep 0.2; done"#;
 const STREAM_WINDOWS: &str =
     "type \"{dir}\\batch.ndjson\"\r\n:wait\r\nping -n 2 127.0.0.1 > nul\r\ngoto wait";
 
@@ -286,7 +287,7 @@ fn the_start_batch_comes_whole_with_synced_then_each_change_and_removal() {
     let rlx = StandIn::new(
         r#"cat "{dir}/batch.ndjson"
 n=0
-while :; do
+while kill -0 $PPID 2>/dev/null; do
   if [ -f "{dir}/more-$n" ]; then cat "{dir}/more-$n"; n=$((n+1)); fi
   sleep 0.05
 done"#,
@@ -550,7 +551,8 @@ fn a_death_after_lines_falls_back_and_backs_off_2_5_15_then_60_seconds() {
 fn a_line_over_the_cap_ends_the_child_and_falls_back() {
     let rlx = StandIn::new(
         &format!(
-            r#"cat "{{dir}}/batch.ndjson"; head -c {} /dev/zero | tr '\0' 'x'; exec sleep 600"#,
+            r#"cat "{{dir}}/batch.ndjson"; head -c {} /dev/zero | tr '\0' 'x'
+while kill -0 $PPID 2>/dev/null; do sleep 0.2; done"#,
             LINE_CAP + 10
         ),
         "",
