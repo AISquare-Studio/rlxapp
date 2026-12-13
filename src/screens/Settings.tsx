@@ -272,12 +272,24 @@ const HOSTS = [
 /**
  * Where new agents start: rlx's `fleet.host`, read with `rlx config get` (or a listing's
  * spawn_host) and written with `rlx config set`, never by editing config.toml. An rlx before
- * 0.11.0 has no such key: tmux then, unchangeable.
+ * 0.11.0 has no such key: tmux then, unchangeable. Native Windows has no tmux, and rlx refuses
+ * `config set fleet.host tmux` there (invalid_value, rlx caee40c4b), so tmux isn't offered.
  */
 function FleetHostField() {
   const { hostSetting, readHost, readHostIfStale, setHost, host } = useFleet();
-  const { toast } = useApp();
+  const { toast, platform } = useApp();
   const [saving, setSaving] = useState(false);
+  const [windows, setWindows] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void platform.appInfo().then((info) => {
+      if (live) setWindows(info.os === "windows");
+    });
+    return () => {
+      live = false;
+    };
+  }, [platform]);
+  const hosts = windows ? HOSTS.filter((h) => h.id !== "tmux") : HOSTS;
   useEffect(() => {
     if (hostSetting === null) void readHost();
   }, [hostSetting, readHost]);
@@ -296,7 +308,7 @@ function FleetHostField() {
     <fieldset className="field-group" data-testid="fleet-host">
       <legend>New agents start in</legend>
       <div className="segmented">
-        {HOSTS.map((h) => (
+        {hosts.map((h) => (
           <label key={h.id} className={`segmented__option${value === h.id ? " is-active" : ""}`}>
             <input
               type="radio"
@@ -324,7 +336,7 @@ function FleetHostField() {
             ? "tmux: choosing needs rlx 0.11.0."
             : unknown
               ? `rlx didn't say: ${unknown}`
-              : "rlx's fleet.host. Agents already running stay where they are."}
+              : `rlx's fleet.host. Agents already running stay where they are.${windows ? " Native Windows has no tmux." : ""}`}
       </p>
     </fieldset>
   );

@@ -14,6 +14,18 @@
 //!   or ends a tmux server, rlxd or a pane. A spawn, restart or resume that would make rlx
 //!   start the tmux server from inside the app is refused ([`Shell::starts_on_a_running_host`]):
 //!   a restart or resume by the agent's own host, a spawn by `fleet.host`.
+//! - **The tmux rule, relaxed on macOS only.** An rlx that starts the tmux server disclaimed
+//!   from its caller (rlx caee40c4b: `tmux -D` through posix_spawn, so the server is its own
+//!   responsible process, not the app's) lets a tmux start go while the server is down, when
+//!   ALL hold ([`relaxed`]): the app runs on macOS; the project's last listing carried a
+//!   top-level `spawn_host` (the same rlx change); the tmux the app resolved is 3.2 or newer
+//!   (`tmux -V`, once per run; unknown is older); and the run isn't strict. rlx's start is
+//!   best-effort (it falls back to the old start, the app's), so after each such start the core
+//!   asks `rlx --json doctor` once ([`Shell::check_started_server`]): unless its 'fleet host
+//!   tmux' row says the server is its own, the run turns strict (today's rule, for the rest of
+//!   the run) and the person is told. Linux has no responsible process to disclaim: tmux
+//!   daemonizes and rlx adds nothing, so a scope or cgroup kill of the app could still reach a
+//!   server it started; the rule stays there. Windows has no tmux.
 //! - **Pause is one agent's.** `fleet pause <label>` goes only where rlx's own help says it
 //!   takes a LABEL ([`Shell::can_pause`], asked once per run); on rlx 0.10.x a bare `fleet pause`
 //!   pauses the whole fleet ([`actions`]).
@@ -48,6 +60,32 @@ const ACTION_LIMIT: Duration = Duration::from_secs(180);
 
 /// What the app says instead of starting a fleet (the stability rule, 2026-12-05).
 pub const START_FLEET: &str = "Start the fleet from a terminal first (rlx fleet spawn …)";
+
+/// The first tmux with `-D` (foreground server), which rlx needs to start the server
+/// disclaimed (rlx caee40c4b `start_disclaimed`); on an older one rlx starts it as before.
+const TMUX_DISCLAIMS: (u32, u32) = (3, 2);
+
+/// The relaxed tmux rule (the module doc): may rlx start the fleet's tmux server for a tmux
+/// start? Only when every condition holds; `tmux` (the resolved tmux's version) is asked last,
+/// and only then. Otherwise the tmux rule as it always was: [`START_FLEET`].
+fn relaxed(
+    on_macos: bool,
+    strict: bool,
+    spawn_host: bool,
+    tmux: impl FnOnce() -> Option<(u32, u32)>,
+) -> bool {
+    on_macos && !strict && spawn_host && tmux().is_some_and(|version| version >= TMUX_DISCLAIMS)
+}
+
+/// How an action that may start an agent goes, when it goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Start {
+    /// Its host runs (or it starts nothing): as ever.
+    AsEver,
+    /// A tmux start while the fleet's tmux server is down, under the relaxed rule: rlx starts
+    /// the server, and the core checks after who owns it.
+    StartsTmux,
+}
 
 /// What a restart or resume of an agent the last listing didn't show says.
 pub const NOT_LISTED_AGENT: &str =
@@ -187,6 +225,15 @@ pub struct Shell {
     pause: Mutex<Option<bool>>,
     /// How long `fleet pause --help` may take: LIST_LIMIT, unless a test set another.
     pause_help_limit: Mutex<Option<Duration>>,
+    /// The version of the tmux the app resolved (`tmux -V`): None until asked, at most once per
+    /// run and only on macOS; Some(None) when it couldn't be read, which counts as older.
+    tmux_version: Mutex<Option<Option<(u32, u32)>>>,
+    /// The relaxed tmux rule is off for the rest of the run: a tmux server rlx started from the
+    /// app wasn't shown to be its own responsible process. Set only after such a start, never
+    /// cleared.
+    strict: Mutex<bool>,
+    /// How long `rlx --json doctor` may take: LIST_LIMIT, unless a test set another.
+    doctor_limit: Mutex<Option<Duration>>,
 }
 
 /// One project's agents, as its last answered read listed them.
@@ -196,6 +243,9 @@ struct Known {
     targets: Vec<Target>,
     /// Each agent's host, by label.
     hosts: HashMap<String, Host>,
+    /// The listing carried a top-level `spawn_host`: an rlx that starts the tmux server
+    /// disclaimed (rlx caee40c4b; 0.10.x prints none).
+    spawn_host: bool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -399,6 +449,7 @@ impl Shell {
             .into_iter()
             .map(|project| FleetLine::Project { project })
             .collect();
+        self.mark_starts_tmux(terminals, &mut lines);
         if full && problem.is_none() {
             lines.push(FleetLine::Synced { projects: count });
         }
@@ -618,6 +669,7 @@ impl Shell {
         }
         self.forget(&gone);
         self.remember(&built, synced, &HashSet::new(), terminals);
+        self.mark_starts_tmux(terminals, &mut out);
         let (any_agent, count) = {
             let known = lock(&self.known);
             (
@@ -632,6 +684,66 @@ impl Shell {
             lines: out,
             skipped,
         }
+    }
+
+    /// Says on each project line whether the relaxed tmux rule applies to it, as the gate would
+    /// decide it now ([`Shell::starts_tmux`]): what the UI gates Spawn, Restart and Resume on.
+    /// Asks rlx nothing; tmux only its version, once per run, on macOS.
+    fn mark_starts_tmux(&self, terminals: &Terminals, lines: &mut [FleetLine]) {
+        for line in lines {
+            if let FleetLine::Project { project } = line {
+                project.starts_tmux = self.starts_tmux(terminals, &project.id);
+            }
+        }
+    }
+
+    /// Does the relaxed tmux rule apply to `project` ([`relaxed`])? Its spawn host is the one
+    /// its last answered listing carried.
+    fn starts_tmux(&self, terminals: &Terminals, project: &str) -> bool {
+        let spawn_host = lock(&self.known).get(project).is_some_and(|k| k.spawn_host);
+        let strict = *lock(&self.strict);
+        relaxed(cfg!(target_os = "macos"), strict, spawn_host, || {
+            self.tmux_version(terminals)
+        })
+    }
+
+    /// The resolved tmux's version, asked once per run (`tmux -V`) and kept; None (older) when
+    /// it couldn't be read, or there is no tmux to ask.
+    fn tmux_version(&self, terminals: &Terminals) -> Option<(u32, u32)> {
+        *lock(&self.tmux_version).get_or_insert_with(|| {
+            terminals
+                .tools()
+                .ok()
+                .and_then(|tools| tools.tmux.version())
+        })
+    }
+
+    /// After a start that went while the fleet's tmux server was down ([`Start::StartsTmux`]):
+    /// is the server rlx started its own responsible process? Asked of `rlx --json doctor`, once
+    /// (a read: killed past its limit), only when the server runs now: one that didn't come up
+    /// was never started, and there is nothing to own. Its own: nothing. Anything else (the row
+    /// warns, names another process, is missing, or doctor failed or timed out): the run turns
+    /// strict, and what to tell the person.
+    fn check_started_server(&self, terminals: &Terminals) -> Option<String> {
+        let tools = terminals.tools().ok()?;
+        if tools.tmux.status() != Status::Ready {
+            return None;
+        }
+        let rlx = tools.rlx?;
+        let limit = lock(&self.doctor_limit).unwrap_or(LIST_LIMIT);
+        let said = match fleet::run_read(rlx, tools.tmux.env(), &actions::doctor_argv(), limit) {
+            Some(reply) => actions::tmux_server_is_its_own(reply.code, &reply.stdout),
+            None => Err(actions::DOCTOR_SILENT.to_owned()),
+        };
+        let notice = said.err()?;
+        *lock(&self.strict) = true;
+        Some(notice)
+    }
+
+    /// How long `rlx --json doctor` may take (tests).
+    #[cfg(test)]
+    pub fn set_doctor_limit(&self, limit: Duration) {
+        *lock(&self.doctor_limit) = Some(limit);
     }
 
     /// Drops projects gone from the follow stream from the listed-target gate.
@@ -678,6 +790,7 @@ impl Shell {
                             .iter()
                             .map(|a| (a.label.clone(), a.host))
                             .collect(),
+                        spawn_host: project.spawn_host.is_some(),
                     },
                 );
             }
@@ -736,15 +849,27 @@ impl Shell {
     ///   didn't show is refused: its host isn't known.
     /// - Spawn starts on `fleet.host`: tmux needs the server up. When only the cached setting
     ///   says rlxd, rlx is asked again first (it may have changed in a terminal since).
+    /// - Where the relaxed tmux rule applies to the project ([`Shell::starts_tmux`]), a tmux
+    ///   start goes with the server down ([`Start::StartsTmux`]): rlx starts it disclaimed.
     ///
-    /// The refusal, when it wouldn't.
-    fn starts_on_a_running_host(&self, terminals: &Terminals, action: &Action) -> Option<Outcome> {
+    /// How it goes, or the refusal.
+    fn starts_on_a_running_host(
+        &self,
+        terminals: &Terminals,
+        action: &Action,
+    ) -> Result<Start, Box<Outcome>> {
         let tmux_up = || {
             terminals
                 .tools()
                 .is_ok_and(|tools| tools.tmux.status() == Status::Ready)
         };
-        let down = || Outcome::failed("host_not_running", START_FLEET);
+        let down = |project: &str| {
+            if self.starts_tmux(terminals, project) {
+                Ok(Start::StartsTmux)
+            } else {
+                Err(Box::new(Outcome::failed("host_not_running", START_FLEET)))
+            }
+        };
         match action {
             Action::Restart { project, label } | Action::Resume { project, label } => {
                 let host = lock(&self.known)
@@ -752,25 +877,25 @@ impl Shell {
                     .and_then(|k| k.hosts.get(label))
                     .copied();
                 match host {
-                    None => Some(Outcome::failed("not_listed", NOT_LISTED_AGENT)),
-                    Some(Host::Tmux) if !tmux_up() => Some(down()),
-                    Some(_) => None,
+                    None => Err(Box::new(Outcome::failed("not_listed", NOT_LISTED_AGENT))),
+                    Some(Host::Tmux) if !tmux_up() => down(project),
+                    Some(_) => Ok(Start::AsEver),
                 }
             }
-            Action::Spawn { .. } => {
+            Action::Spawn { project, .. } => {
                 if tmux_up() {
-                    return None;
+                    return Ok(Start::AsEver);
                 }
                 if lock(&self.host).as_deref() != Some("rlxd") {
-                    return Some(down());
+                    return down(project);
                 }
                 match self.host(terminals) {
-                    Ok(HostSetting::Set { value }) if value == "rlxd" => None,
-                    _ => Some(down()),
+                    Ok(HostSetting::Set { value }) if value == "rlxd" => Ok(Start::AsEver),
+                    _ => down(project),
                 }
             }
             // Pause, like Stop, starts nothing: no host to wait for.
-            Action::Stop { .. } | Action::Tell { .. } | Action::Pause { .. } => None,
+            Action::Stop { .. } | Action::Tell { .. } | Action::Pause { .. } => Ok(Start::AsEver),
         }
     }
 
@@ -815,9 +940,10 @@ impl Shell {
             Ok(argv) => argv,
             Err(why) => return Outcome::failed("refused", why),
         };
-        if let Some(refused) = self.starts_on_a_running_host(terminals, action) {
-            return refused;
-        }
+        let start = match self.starts_on_a_running_host(terminals, action) {
+            Ok(start) => start,
+            Err(refused) => return *refused,
+        };
         let pause = matches!(action, Action::Pause { .. });
         // A pause goes only where rlx's help said it takes a label: on rlx 0.10.x the label
         // would be its usage error, and a bare `fleet pause` the whole fleet's.
@@ -832,7 +958,7 @@ impl Shell {
             Ok(rlx) => rlx,
             Err(error) => return Outcome::failed("unavailable", error.to_string()),
         };
-        match fleet::run(rlx, tools.tmux.env(), &argv, ACTION_LIMIT) {
+        let mut outcome = match fleet::run(rlx, tools.tmux.env(), &argv, ACTION_LIMIT) {
             // Belt and braces: rlx read the label as a usage error after all (exit 2, raised
             // while parsing, before anything ran). No pause for the rest of the run; nothing
             // is retried.
@@ -845,7 +971,12 @@ impl Shell {
                 "no_answer",
                 "rlx is still working on it, or couldn't start. The list shows what it did.",
             ),
+        };
+        // rlx may have started the fleet's tmux server: who owns it, once.
+        if start == Start::StartsTmux {
+            outcome.notice = self.check_started_server(terminals);
         }
+        outcome
     }
 
     /// A project's board.

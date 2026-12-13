@@ -48,6 +48,7 @@ function project(id: string, states: string[]): FleetProject {
     captured: false,
     tmuxSession: `asq-${id}`,
     spawnHost: null,
+    startsTmux: false,
     listed: true,
     ended: 0,
     agents: states.map((state, i) => ({

@@ -1,8 +1,9 @@
 /**
  * Spawn: a new agent through `rlx fleet spawn` (the TUI's spawn form, cli/ui/spawn.py). It is
- * offered only while its host runs (the fleet's tmux server, or rlxd as the setting); otherwise
- * it says how to start the fleet, and starts nothing. rlx's refusal shows with its hint as rlx
- * wrote it.
+ * offered only while its host runs (the fleet's tmux server, or rlxd as the setting), or where the
+ * core says the relaxed tmux rule applies to the chosen project (`startsTmux`: rlx starts the
+ * server disclaimed); otherwise it says how to start the fleet, and starts nothing. rlx's refusal
+ * shows with its hint as rlx wrote it.
  */
 import { useEffect, useId, useRef, useState } from "react";
 import { useApp } from "../state/context.ts";
@@ -50,7 +51,10 @@ export function SpawnDialog({ projectId, onClose }: { projectId?: string; onClos
   const tasks = loaded?.project === project ? loaded.tasks : null;
 
   const problem = labelProblem(label);
-  const ready = Boolean(project) && host.running && !problem && !busy;
+  // A spawn on tmux with the server down goes only where the core says the relaxed rule applies.
+  const relaxed = projects.find((p) => p.id === project)?.startsTmux === true;
+  const gate = host.running || relaxed ? null : START_FLEET;
+  const ready = Boolean(project) && !gate && !problem && !busy;
   const spawn = async () => {
     if (!ready) return;
     setBusy(true);
@@ -80,7 +84,7 @@ export function SpawnDialog({ projectId, onClose }: { projectId?: string; onClos
           <button type="button" className="button" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" form={id} className="button button--primary" disabled={!ready} title={host.running ? undefined : START_FLEET}>
+          <button type="submit" form={id} className="button button--primary" disabled={!ready} title={gate ?? undefined}>
             {busy ? "Spawning…" : "Spawn"}
           </button>
         </>
@@ -95,9 +99,9 @@ export function SpawnDialog({ projectId, onClose }: { projectId?: string; onClos
           void spawn();
         }}
       >
-        {!host.running ? (
+        {gate ? (
           <p className="fleet-note" role="status" data-testid="spawn-gate">
-            {START_FLEET}
+            {gate}
           </p>
         ) : null}
         {refusal ? (

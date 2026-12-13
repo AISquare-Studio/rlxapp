@@ -6,9 +6,11 @@
  * Restart on every one but a paused one. Stop, Pause and Restart confirm; the rest don't. Restart
  * and Resume start the agent again on its OWN host, whatever fleet.host says (rlx 0.11.0's rule):
  * a tmux agent waits for the fleet's tmux server to run, so rlx never starts it from inside the
- * app. An rlxd agent doesn't wait: rlx starts rlxd detached from its caller. Stop and Pause start
- * nothing, so they wait for no host; rlx's own refusal is shown as it wrote it. The core checks
- * the same (src-tauri/src/rlx).
+ * app, unless the core says the relaxed tmux rule applies to its project (`startsTmux`: macOS, an
+ * rlx that starts the server disclaimed, tmux 3.2 or newer, the run not strict). An rlxd agent
+ * doesn't wait: rlx starts rlxd detached from its caller. Stop and Pause start nothing, so they
+ * wait for no host; rlx's own refusal is shown as it wrote it. The core checks the same
+ * (src-tauri/src/rlx).
  */
 import { useEffect, useState, type ReactNode } from "react";
 import type { MenuItem } from "../ui/MoreMenu.tsx";
@@ -36,7 +38,8 @@ export function useAgentActions(project: FleetProject, agent: FleetAgent): Agent
   const [dialog, setDialog] = useState<Dialog>(null);
   const live = isLive(agent);
   const paused = agent.state === "paused";
-  const gate = agent.host === "tmux" && !state.server ? START_FLEET : null;
+  // The core's word on the relaxed tmux rule: where it applies, rlx may start the server.
+  const gate = agent.host === "tmux" && !state.server && !project.startsTmux ? START_FLEET : null;
   const at = { project: project.id, label: agent.label };
   // Pause: a live agent's, and only while rlx said it pauses one agent.
   const pausable = live && canPause === true;

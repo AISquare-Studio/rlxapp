@@ -1,7 +1,8 @@
 //! The tmux backend: rlx's fleet panes, read and driven through tmux itself.
 //!
 //! Binding rules (docs/architecture.md "Terminals"): it never starts a tmux server (every
-//! call has `-N`) and never sends a command that ends or restarts anything (the allowlist
+//! call has `-N`, but `tmux -V`, which names no server) and never sends a command that ends or
+//! restarts anything (the allowlist
 //! refuses it); a view closing, or the app ending, leaves every server and pane as it was;
 //! an agent's window is sized only when the user asks.
 
@@ -119,6 +120,26 @@ impl TmuxBackend {
         }
     }
 
+    /// The tmux's version, `tmux -V` read as rlx reads it (`tmux 3.4`, `tmux 3.3a`,
+    /// `tmux next-3.6`: the first `<major>.<minor>`), or None when it can't be read. `-V` prints
+    /// and exits: it names no server, so it reaches none and starts none, and sends no command
+    /// for the allowlist to check.
+    pub fn version(&self) -> Option<(u32, u32)> {
+        let tmux = self.tmux().ok()?;
+        let child = self
+            .env
+            .command(tmux)
+            .arg("-V")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .ok()?;
+        let (ok, stdout, _) = wait_with_limit(child, CALL_LIMIT).ok()?;
+        ok.then(|| parse_version(&String::from_utf8_lossy(&stdout)))
+            .flatten()
+    }
+
     /// The panes on one server.
     pub fn list_panes_on(&self, socket: &Socket) -> Result<Vec<PaneInfo>, TerminalError> {
         let format = "#{pane_id}\t#{pane_width}\t#{pane_height}\t#{pane_dead}\t#{session_name}\t#{window_name}\t#{pane_current_command}";
@@ -216,6 +237,19 @@ impl TmuxBackend {
     pub fn client_pids(&self) -> Vec<u32> {
         self.inner().clients.values().map(|c| c.pid()).collect()
     }
+}
+
+/// `tmux -V`'s answer as (major, minor): its first `<digits>.<digits>`, as rlx's own
+/// `parse_version` reads it (`tmux 3.7c` is 3.7, `tmux next-3.5` 3.5); None without one.
+pub fn parse_version(said: &str) -> Option<(u32, u32)> {
+    let digits = |s: &str| -> String { s.chars().take_while(char::is_ascii_digit).collect() };
+    said.char_indices()
+        .filter(|(_, c)| c.is_ascii_digit())
+        .find_map(|(at, _)| {
+            let major = digits(&said[at..]);
+            let minor = digits(said[at + major.len()..].strip_prefix('.')?);
+            Some((major.parse().ok()?, minor.parse().ok()?))
+        })
 }
 
 /// Waits for `child` up to `limit`: (success, stdout, stderr). A call over the limit is a

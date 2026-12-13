@@ -243,6 +243,11 @@ pub struct Outcome {
     pub detail: Option<String>,
     /// rlx's whole answer, for the UI's summary of it.
     pub data: Value,
+    /// After a start that went while the fleet's tmux server was down (the relaxed tmux rule,
+    /// src/rlx/mod.rs): why the server rlx started may not be its own responsible process, as
+    /// `rlx --json doctor` said it ([`tmux_server_is_its_own`]). The run's tmux rule is strict
+    /// from then on, and the person is told, with this.
+    pub notice: Option<String>,
 }
 
 impl Outcome {
@@ -254,6 +259,7 @@ impl Outcome {
             hint: None,
             detail: Some(detail.into()),
             data: Value::Null,
+            notice: None,
         }
     }
 
@@ -276,7 +282,75 @@ impl Outcome {
                 })
             }),
             data,
+            notice: None,
         }
+    }
+}
+
+/// `rlx --json doctor`: a read, asked only after a start that went while the fleet's tmux
+/// server was down, never on a listing. Only its [`TMUX_HOST_ROW`] is read.
+pub fn doctor_argv() -> Vec<String> {
+    ["--json", "doctor"].map(String::from).into()
+}
+
+/// The doctor's row for the fleet's tmux server, there while one runs (rlx caee40c4b,
+/// `services/diagnostics.py` `_host_row`): `ok` with `…; responsible: own` in its detail when
+/// the server is its own responsible process, `warn` when an app is.
+pub const TMUX_HOST_ROW: &str = "fleet host tmux";
+
+/// What the doctor's detail says of a server that is its own responsible process.
+const RESPONSIBLE_OWN: &str = "responsible: own";
+
+/// What the person is told when rlx's doctor didn't answer (it failed to start, or ran past its
+/// limit and was killed).
+pub const DOCTOR_SILENT: &str =
+    "rlx doctor didn't answer, so who owns the fleet's tmux server can't be told.";
+
+/// One row of `rlx --json doctor`, the keys read here.
+#[derive(Deserialize)]
+struct DoctorRow {
+    name: String,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    detail: Option<String>,
+}
+
+/// Is the fleet's tmux server its own responsible process, as `rlx --json doctor` answered
+/// (`code`, `stdout`)? Bare `--json` prints the rows as one list and exits 0, or 1 when a check
+/// fails: both are read. Yes only for an `ok` [`TMUX_HOST_ROW`] whose detail names
+/// `responsible: own`. Otherwise what to tell the person: that row's detail as rlx wrote it (an
+/// app owns the server, or another process that isn't the server itself, or macOS couldn't say),
+/// or why there is no row to go by.
+pub fn tmux_server_is_its_own(code: Option<i32>, stdout: &[u8]) -> Result<(), String> {
+    const UNKNOWN: &str = "so who owns the fleet's tmux server can't be told.";
+    if !matches!(code, Some(0 | 1)) {
+        return Err(match code {
+            Some(code) => format!("rlx doctor failed (exit {code}), {UNKNOWN}"),
+            None => DOCTOR_SILENT.to_owned(),
+        });
+    }
+    let Ok(rows) = serde_json::from_slice::<Vec<Value>>(stdout) else {
+        return Err(format!("rlx doctor's answer didn't read, {UNKNOWN}"));
+    };
+    let Some(row) = rows
+        .into_iter()
+        .filter_map(|row| serde_json::from_value::<DoctorRow>(row).ok())
+        .find(|row| row.name == TMUX_HOST_ROW)
+    else {
+        return Err(format!(
+            "rlx doctor has no '{TMUX_HOST_ROW}' row, {UNKNOWN}"
+        ));
+    };
+    let detail = row.detail.unwrap_or_default();
+    let own = detail.split(';').any(|part| part.trim() == RESPONSIBLE_OWN);
+    match row.status.as_deref() {
+        Some("ok") if own => Ok(()),
+        status if detail.trim().is_empty() => Err(format!(
+            "rlx doctor's '{TMUX_HOST_ROW}' row is {} and says nothing more, {UNKNOWN}",
+            status.unwrap_or("unknown")
+        )),
+        _ => Err(detail),
     }
 }
 
@@ -728,6 +802,7 @@ mod tests {
             host_get_argv(),
             host_set_argv("rlxd").unwrap(),
             board_argv("prj_demo").unwrap(),
+            doctor_argv(),
         ] {
             sent.push(
                 argv[1..]
@@ -746,6 +821,7 @@ mod tests {
                 "board --project=prj_demo",
                 "config get",
                 "config set",
+                "doctor",
                 "fleet pause",
                 "fleet restart",
                 "fleet spawn",
