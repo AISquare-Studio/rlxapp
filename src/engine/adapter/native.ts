@@ -6,7 +6,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { DASHBOARDS_CHANGED, type ApplyResult, type DashboardOp, type DashboardsView } from "../../core/dashboards/types.ts";
-import type { ActionOutcome, Board, FleetAction, FleetRead, HostSetting, ReadRequest, WatchNotice } from "../../fleet/types.ts";
+import type { ActionOutcome, Board, FleetAction, FleetRead, FollowEvent, FollowStart, HostSetting, ReadRequest, WatchNotice } from "../../fleet/types.ts";
 import type { PaneTarget, TerminalInput, TerminalStatus, ViewEvent } from "../../terminal/types.ts";
 
 /** Shape returned by the Rust `app_info` command (src-tauri/src/lib.rs). */
@@ -102,6 +102,17 @@ export async function nativeFleetWatch(onNotice: (notice: WatchNotice) => void):
 
 export async function nativeFleetUnwatch(): Promise<void> {
   await invoke("fleet_unwatch");
+}
+
+/** Starts the fleet's follow stream; each event arrives on `onEvent`. */
+export async function nativeFleetFollow(onEvent: (event: FollowEvent) => void, retry: boolean): Promise<FollowStart> {
+  const events = new Channel<FollowEvent>();
+  events.onmessage = onEvent;
+  return invoke<FollowStart>("fleet_follow", { events, retry });
+}
+
+export async function nativeFleetUnfollow(): Promise<void> {
+  await invoke("fleet_unfollow");
 }
 
 export function nativeFleetAct(action: FleetAction): Promise<ActionOutcome> {

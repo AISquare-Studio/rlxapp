@@ -1,8 +1,24 @@
 /**
  * Where the fleet shell's picture of the fleet comes from: ONE interface, `FleetSource`.
  *
- * Today's source, `PolledFleetSource`, reads on cause, because one `rlx --json fleet ls --all`
- * costs ~0.34 s of CPU (a 2 s poll would burn ~17% of a core):
+ * `FollowFleetSource` (the app's) follows rlx 0.11.0's `rlx --json fleet ls --all
+ * --every-project --follow` (rlx fdd9fbcee): ONE long-lived child the Rust core owns
+ * (src-tauri/src/rlx/follow.rs), whose lines come as events, built as a read's lines are
+ * (FleetLine: a snapshot per project keyed on project.id, `removed`, `synced`) and merged by
+ * `applyLines`. While it follows there is no timer and no notice-driven read: the stream says
+ * what changed, the app's own actions included.
+ * - It follows only while the window shows: hidden or minimised ends the child (the core ends
+ *   it too when the window closes to hidden or is minimised, and at exit). Showing again starts
+ *   it again; its start batch ends in `synced`, and a project it didn't name is gone.
+ * - rlx without follow (0.10.x refuses `--every-project`: an end before any line): the polled
+ *   source below for the app's run, under today's REFRESH rules. Follow is asked again only on
+ *   Refresh (the core also tries another rlx path).
+ * - The stream dying after it worked: polled reads at once, and follow again after the core's
+ *   backoff (2 s, 5 s, 15 s, then every 60 s).
+ * - Refresh while following starts the stream again: its start batch is a fresh full read.
+ *
+ * `PolledFleetSource` (the fallback, and the browser preview's source) reads on cause, because
+ * one `rlx --json fleet ls --all` costs ~0.34 s of CPU (a 2 s poll would burn ~17% of a core):
  * - a window added, closed or renamed on the fleet's tmux server (the core's listen-only watcher),
  *   and a session created or closed;
  * - the window gaining focus or showing again, when the last read is stale;
@@ -12,14 +28,9 @@
  * printed nothing since their last read (tmux's window_activity); it adds any project whose
  * panes changed. A full read (`project list` too) happens at start, on a session change, on a stale
  * focus, and when the user asks.
- *
- * rlx 0.11.0's `rlx --json fleet ls --all --every-project --follow` (#91) prints the same
- * lines a read answers (FleetLine: a snapshot per project keyed on project.id, `removed`,
- * `synced`), so a follow source replaces this one behind the same interface: `applyLines` is
- * already what it merges with.
  */
 import { failureText, type TerminalStatus } from "../terminal/types.ts";
-import { PROCESS_STATES, type FleetBackend, type FleetLine, type FleetProject, type ReadRequest, type Unsubscribe, type WatchNotice } from "./types.ts";
+import { PROCESS_STATES, type FleetBackend, type FleetLine, type FleetProject, type FollowEvent, type FollowStart, type ReadRequest, type Unsubscribe, type WatchNotice } from "./types.ts";
 
 /** Whether the window shows, and has focus. */
 export type Presence = "focused" | "background" | "hidden";
@@ -172,6 +183,11 @@ export class PolledFleetSource implements FleetSource {
     return () => this.listeners.delete(listener);
   };
 
+  /** Starts from what another source showed (the follow source falling back): reads merge into it. */
+  seed(state: FleetState): void {
+    this.state = { ...state, reading: false };
+  }
+
   start(presence: Presence): void {
     if (this.started || this.disposed) return;
     this.started = true;
@@ -315,5 +331,219 @@ export class PolledFleetSource implements FleetSource {
         if (next) this.read(next);
         else this.schedule();
       });
+  }
+}
+
+/** A death's wait when the core didn't say one. */
+const RETRY_MS = 2_000;
+
+/** The app's source: the follow stream, with PolledFleetSource as its fallback (see the top of this file). */
+export class FollowFleetSource implements FleetSource {
+  private state: FleetState = EMPTY_FLEET;
+  private readonly listeners = new Set<() => void>();
+  private presence: Presence = "hidden";
+  private started = false;
+  private disposed = false;
+  /** rlx has no follow, for the app's run: only Refresh asks again. */
+  private unsupported = false;
+  /** The current stream's number: events of another are dropped. */
+  private stream = 0;
+  /** A stream is asked for or runs. */
+  private following = false;
+  private retryTimer: unknown = null;
+  /** The fallback, while it reads. */
+  private readonly polled: PolledFleetSource;
+  private polledOff: Unsubscribe | null = null;
+  /** The core's follow and unfollow, in the order they were asked. */
+  private calls: Promise<unknown> = Promise.resolve();
+
+  private readonly backend: FleetBackend;
+  private readonly clock: Clock;
+
+  constructor(backend: FleetBackend, clock: Clock = realClock, rules: RefreshRules = REFRESH) {
+    this.backend = backend;
+    this.clock = clock;
+    this.polled = new PolledFleetSource(backend, clock, rules);
+  }
+
+  getState = (): FleetState => this.state;
+
+  subscribe = (listener: () => void): Unsubscribe => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  /** Whether the fallback reads (tests, and the docs' cost check). */
+  get polling(): boolean {
+    return this.polledOff !== null;
+  }
+
+  start(presence: Presence): void {
+    if (this.started || this.disposed) return;
+    this.started = true;
+    this.presence = presence;
+    if (presence !== "hidden") this.begin(false);
+    // As the polled source always did: a first read even while hidden.
+    else if (this.unsupported) this.fallBack(false);
+  }
+
+  setPresence(next: Presence): void {
+    this.presence = next;
+    if (!this.started || this.disposed) return;
+    if (this.polling) this.polled.setPresence(next);
+    if (next === "hidden") {
+      this.clearRetry();
+      this.endStream();
+      return;
+    }
+    // Shown (again), or focus moved after the core ended the stream for the window: follow.
+    if (!this.unsupported) this.begin(false);
+  }
+
+  changed(project?: string): void {
+    // While following, the stream shows what the action did.
+    if (this.started && !this.disposed && this.polling) this.polled.changed(project);
+  }
+
+  refresh(): void {
+    if (!this.started || this.disposed) return;
+    if (this.presence === "hidden") {
+      if (this.polling) this.polled.refresh();
+      return;
+    }
+    // The user asked: follow again now (a fresh start batch), rlx without it and a backoff
+    // notwithstanding. The core ends the stream there is first.
+    this.following = false;
+    this.begin(true);
+  }
+
+  stop(): void {
+    this.started = false;
+    this.clearRetry();
+    this.endStream();
+    this.stopPolled();
+  }
+
+  dispose(): void {
+    this.stop();
+    this.disposed = true;
+    this.listeners.clear();
+    this.polled.dispose();
+  }
+
+  private set(patch: Partial<FleetState>): void {
+    this.state = { ...this.state, ...patch };
+    for (const listener of this.listeners) listener();
+  }
+
+  /** The core's follow and unfollow run one after another, so an end never overtakes a start. */
+  private queue<T>(call: () => Promise<T>): Promise<T> {
+    const next = this.calls.then(call, call);
+    this.calls = next.catch(() => undefined);
+    return next;
+  }
+
+  private begin(retry: boolean): void {
+    if (!this.started || this.disposed || this.presence === "hidden" || this.following) return;
+    this.clearRetry();
+    const follow = this.backend.follow?.bind(this.backend);
+    if (!follow || (this.unsupported && !retry)) {
+      this.unsupported = true;
+      this.fallBack(false);
+      return;
+    }
+    const stream = ++this.stream;
+    this.following = true;
+    if (!this.polling) this.set({ reading: true });
+    this.queue(() => follow((event) => this.onEvent(stream, event), retry))
+      .then((start: FollowStart) => {
+        if (stream !== this.stream) {
+          // Ended (hidden, stopped) while it started: end it again, after its start.
+          if (start.state === "following") this.unfollow();
+          return;
+        }
+        if (start.state === "following") return;
+        this.following = false;
+        if (start.state === "unsupported") this.unsupported = true;
+        this.fallBack(false);
+        if (start.state === "wait") this.retryIn(start.ms);
+      })
+      .catch(() => {
+        if (stream !== this.stream) return;
+        this.following = false;
+        this.unsupported = true;
+        this.fallBack(false);
+      });
+  }
+
+  private onEvent(stream: number, event: FollowEvent): void {
+    if (stream !== this.stream || this.disposed || !this.started) return;
+    if (event.kind === "lines") {
+      if (this.polling) {
+        // Back from the fallback once a whole batch came: the reads stop.
+        if (!event.lines.some((line) => line.kind === "synced")) return;
+        this.stopPolled();
+      }
+      this.set({ status: event.status, server: event.server, problem: event.problem, projects: applyLines(this.state.projects, event.lines), readAt: this.clock.now(), reading: false });
+      return;
+    }
+    this.following = false;
+    // The core ended it for the window: follow again when it shows.
+    if (event.why === "window") {
+      if (!this.polling) this.set({ reading: false });
+      return;
+    }
+    if (event.unsupported) {
+      this.unsupported = true;
+      this.fallBack(true);
+      return;
+    }
+    // A death: read now, and follow again after the backoff.
+    this.fallBack(true);
+    this.retryIn(event.retryMs ?? RETRY_MS);
+  }
+
+  /** Reads instead: the polled source starts from what is shown and reads at once. */
+  private fallBack(readNow: boolean): void {
+    if (this.polling) {
+      if (readNow) this.polled.refresh();
+      return;
+    }
+    this.polled.seed(this.state);
+    this.polledOff = this.polled.subscribe(() => this.set(this.polled.getState()));
+    this.polled.start(this.presence);
+  }
+
+  private stopPolled(): void {
+    if (!this.polledOff) return;
+    this.polledOff();
+    this.polledOff = null;
+    this.polled.stop();
+  }
+
+  private retryIn(ms: number): void {
+    this.clearRetry();
+    if (!this.started || this.disposed || this.presence === "hidden") return;
+    this.retryTimer = this.clock.setTimeout(() => {
+      this.retryTimer = null;
+      this.begin(false);
+    }, ms);
+  }
+
+  private clearRetry(): void {
+    if (this.retryTimer !== null) this.clock.clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+  }
+
+  private endStream(): void {
+    if (!this.following) return;
+    this.following = false;
+    this.stream += 1;
+    this.unfollow();
+  }
+
+  private unfollow(): void {
+    const unfollow = this.backend.unfollow?.bind(this.backend);
+    if (unfollow) void this.queue(unfollow).catch(() => undefined);
   }
 }

@@ -87,6 +87,26 @@ export interface ReadRequest {
 /** What the fleet server's watcher heard. */
 export type WatchNotice = { kind: "windows" } | { kind: "sessions" } | { kind: "ended" };
 
+/** What asking to follow did (src-tauri/src/rlx/follow.rs `FollowStart`). */
+export type FollowStart =
+  /** The stream runs: its events come to the listener. */
+  | { state: "following" }
+  /** No follow here (rlx before 0.11.0, no rlx, a private server): read instead. */
+  | { state: "unsupported"; reason: string }
+  /** The stream died lately: ask again after `ms`. */
+  | { state: "wait"; ms: number };
+
+/** One event of the follow stream (src-tauri/src/rlx/follow.rs `FollowEvent`). */
+export type FollowEvent =
+  /** Lines, built as a read builds them; the start batch comes whole, ending in `synced`. */
+  | { kind: "lines"; status: TerminalStatus; server: boolean; problem: string | null; lines: FleetLine[]; skipped: number }
+  /**
+   * The stream ended. `window`: the core ended it (the window was closed to hidden or
+   * minimised), so follow again when it shows. `unsupported`: read instead for the app's run.
+   * Otherwise a death: read now, and follow again after `retryMs`.
+   */
+  | { kind: "ended"; why: "exited" | "cap" | "window"; worked: boolean; unsupported: boolean; code: number | null; retryMs: number | null; detail: string | null };
+
 /** What the app asks rlx to do (src-tauri/src/rlx/actions.rs `Action`). */
 export type FleetAction =
   | { kind: "stop"; project: string; label: string; force?: boolean }
@@ -142,6 +162,14 @@ export interface FleetBackend {
   watch(onNotice: (notice: WatchNotice) => void): Promise<void>;
   /** Stops listening (the window is hidden). */
   unwatch(): Promise<void>;
+  /**
+   * Starts the one follow stream (`rlx --json fleet ls --all --every-project --follow`), ending
+   * any there is; its events go to `onEvent`. `retry`: the user asked, so an rlx found without
+   * follow, or a death's backoff, doesn't hold it back. A backend without it reads only.
+   */
+  follow?(onEvent: (event: FollowEvent) => void, retry: boolean): Promise<FollowStart>;
+  /** Ends the follow stream (the window is hidden). */
+  unfollow?(): Promise<void>;
   act(action: FleetAction): Promise<ActionOutcome>;
   board(project: string): Promise<Board>;
   host(): Promise<HostSetting>;

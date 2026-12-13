@@ -211,13 +211,15 @@ pub fn parse(stdout: &[u8]) -> Option<Read> {
 }
 
 /// Does the sidebar show this row? Running and paused agents, and an exited one while its
-/// window is still up (as `fleet ls` without `--all` keeps it).
+/// window is still up (as `fleet ls` without `--all` keeps it). An agent has ended when its
+/// `ended_at` is set or its state is `exited`: the follow stream writes nothing, so a dead
+/// agent reads `exited` before rlx records its `ended_at` (rlx fdd9fbcee).
 fn shown(row: &Row, panes: &[PaneInfo]) -> bool {
     let state = row.state.as_deref().unwrap_or("unknown");
     if row.agent.paused_at.is_some() || state == "paused" {
         return true;
     }
-    if row.agent.ended_at.is_none() {
+    if row.agent.ended_at.is_none() && state != "exited" {
         return true;
     }
     let session = row.tmux_session.as_deref();
@@ -239,12 +241,13 @@ fn order(a: &FleetAgent, b: &FleetAgent) -> std::cmp::Ordering {
 }
 
 /// Whether a `fleet ls` lists a running rlxd agent (a PTY to ask rlxd about). An ended row
-/// (`--all` keeps them) has none, so a fleet whose rlxd agents all ended never asks rlxd.
+/// (`--all` keeps them; `exited` before its `ended_at` is recorded too) has none, so a fleet
+/// whose rlxd agents all ended never asks rlxd.
 pub fn has_rlxd_agent(read: &Read) -> bool {
     read.placed.agents.iter().any(|row| {
         Host::of(row.host.as_deref()) == Host::Rlxd
             && row.agent.pty_id.is_some()
-            && row.agent.ended_at.is_none()
+            && !row.ended()
             && !row.held
     })
 }
@@ -577,6 +580,42 @@ mod tests {
         // rlxd no longer has it: no target, so the gate won't open it.
         let gone = project(&entry(), Some(&read), &panes, &Ptys::Listed(Vec::new()));
         assert_eq!(rows(&gone)[1], ("coder-pty".into(), Host::Rlxd, None, None));
+    }
+
+    #[test]
+    fn an_exited_row_whose_ended_at_is_not_recorded_yet_is_ended() {
+        // The follow stream writes nothing (rlx fdd9fbcee): a dead agent reads exited while its
+        // ended_at and exit_status are still null.
+        let json = format!(
+            r#"{{"project": {{"id": "prj_demo"}}, "name": "demo-app", "tmux_session": "asq-demo",
+                "agents": [
+                {{"agent": {{"id": "a1", "label": "coder-gone", "pane_id": "%5",
+                   "tmux_socket": "asq", "pty_id": null, "ended_at": null}},
+                  "state": "exited", "host": "tmux", "tmux_session": "asq-demo", "held": false}},
+                {{"agent": {{"id": "a2", "label": "coder-pty", "pane_id": null,
+                   "tmux_socket": null, "pty_id": "{PTY}", "ended_at": null}},
+                  "state": "exited", "host": "rlxd", "tmux_session": null, "held": false}},
+                {{"agent": {{"id": "a3", "label": "coder-dead", "pane_id": "%6",
+                   "tmux_socket": "asq", "pty_id": null, "ended_at": null}},
+                  "state": "exited", "host": "tmux", "tmux_session": "asq-demo", "held": false}}
+            ]}}"#
+        );
+        let read = parse(json.as_bytes()).unwrap();
+        assert!(
+            !has_rlxd_agent(&read),
+            "an exited rlxd agent has no PTY to ask rlxd about"
+        );
+        // %5 is gone; %6 is still up, dead: today's dead-pane rule keeps that row, with no
+        // target (its pane id may be another agent's next).
+        let panes = [pane("%6", "asq-demo", "coder-dead", true)];
+        let p = project(&entry(), Some(&read), &panes, &Ptys::Unknown);
+        let rows: Vec<_> = p
+            .agents
+            .iter()
+            .map(|a| (a.label.as_str(), a.state.as_str(), a.target.is_some()))
+            .collect();
+        assert_eq!(rows, [("coder-dead", "exited", false)]);
+        assert_eq!(p.ended, 2, "the other two are ended: counted, not shown");
     }
 
     #[test]

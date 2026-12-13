@@ -20,6 +20,8 @@
     "allow-fleet-read",
     "allow-fleet-watch",
     "allow-fleet-unwatch",
+    "allow-fleet-follow",
+    "allow-fleet-unfollow",
     "allow-fleet-act",
     "allow-fleet-board",
     "allow-fleet-host",

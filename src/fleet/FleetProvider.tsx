@@ -1,17 +1,18 @@
 /**
- * The fleet shell's state for the window: one FleetSource (./source.ts) with the window's
- * presence driving it, where new agents start (fleet.host), and the actions with their outcome.
+ * The fleet shell's state for the window: one FleetSource (./source.ts: the follow stream, with
+ * the polled reads as its fallback) with the window's presence driving it, where new agents
+ * start (fleet.host), and the actions with their outcome.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useApp } from "../state/context.ts";
 import { failureText } from "../terminal/types.ts";
 import { FleetContext, currentPresence, failedOutcome, outcomeText, type FleetContextValue, type SpawnHost } from "./context.ts";
-import { PolledFleetSource, REFRESH, type FleetSource } from "./source.ts";
+import { FollowFleetSource, REFRESH, type FleetSource } from "./source.ts";
 import { isLive, type FleetAction, type HostSetting } from "./types.ts";
 
 export function FleetProvider({ children, source: given }: { children: ReactNode; source?: FleetSource }) {
   const { fleet: backend, toast, now } = useApp();
-  const source = useMemo(() => given ?? new PolledFleetSource(backend), [given, backend]);
+  const source = useMemo(() => given ?? new FollowFleetSource(backend), [given, backend]);
   const state = useSyncExternalStore(source.subscribe, source.getState);
   const [hostSetting, setHostSetting] = useState<HostSetting | null>(null);
   const [spawnOpen, setSpawnOpen] = useState<{ projectId?: string } | null>(null);

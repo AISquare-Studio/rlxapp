@@ -18,6 +18,8 @@ fn main() {
         "fleet_read",
         "fleet_watch",
         "fleet_unwatch",
+        "fleet_follow",
+        "fleet_unfollow",
         "fleet_act",
         "fleet_board",
         "fleet_host",

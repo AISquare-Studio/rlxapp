@@ -12,8 +12,11 @@ use crate::terminal::rlxd::testkit::{LIMIT, TestRlxd};
 use crate::terminal::tmux::TmuxBackend;
 use crate::terminal::tmux::testkit::{Shown, TestServer, eventually, recorder};
 use crate::terminal::{NOT_LISTED, NOT_OPENED, Reach, TEST_BUILD, home, reach};
+use follow::{FollowEvent, FollowStart};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::channel;
+use std::time::{Duration, Instant};
 
 /// A fake rlx in `dir`: each call's argv is a line of `calls` (arguments joined by `\x1f`), and
 /// its answer is a file of `dir` picked by the subcommand. `<name>.code` holds an exit code.
@@ -32,6 +35,16 @@ impl FakeRlx {
             r#"#!/bin/sh
 for a in "$@"; do printf '%s\037' "$a"; done >> "{d}/calls"
 printf '\n' >> "{d}/calls"
+# The follow stream: follow.ndjson, then each follow-<n>.ndjson as it appears, until ended.
+if [ "$6" = "--follow" ]; then
+  if [ -f "{d}/follow.code" ]; then exit "$(cat "{d}/follow.code")"; fi
+  cat "{d}/follow.ndjson"
+  n=0
+  while :; do
+    if [ -f "{d}/follow-$n.ndjson" ]; then cat "{d}/follow-$n.ndjson"; n=$((n+1)); fi
+    sleep 0.05
+  done
+fi
 case "$2 $3" in
   "project list") name=project-list ;;
   "fleet ls") name=fleet-ls ;;
@@ -61,6 +74,13 @@ exit 0
         } else {
             std::fs::write(code_file, code.to_string()).unwrap();
         }
+    }
+
+    /// Writes a file the follow stream prints, whole (it may be read the moment it appears).
+    fn stream(&self, name: &str, text: &str) {
+        let tmp = self.dir.join(format!("{name}.tmp"));
+        std::fs::write(&tmp, text).unwrap();
+        std::fs::rename(tmp, self.dir.join(name)).unwrap();
     }
 
     /// Every call so far, as argv.
@@ -171,7 +191,7 @@ fn projects(read: &FleetRead) -> Vec<&FleetProject> {
         .iter()
         .filter_map(|line| match line {
             FleetLine::Project { project } => Some(project),
-            FleetLine::Synced { .. } => None,
+            FleetLine::Removed { .. } | FleetLine::Synced { .. } => None,
         })
         .collect()
 }
@@ -1239,4 +1259,321 @@ fn a_test_build_told_its_private_server_is_a_fleet_asks_the_rlx_on_its_path_and_
     );
     assert_eq!(rlx.calls()[0], argv(&["--json", "project", "list"]));
     assert!(server.alive());
+}
+
+/// The follow stream's start through the app's builder: `follow` with `build_follow` on shared
+/// state, its events on a channel.
+fn start_follow(
+    shell: &Arc<Shell>,
+    terminals: &Arc<Terminals>,
+) -> (FollowStart, std::sync::mpsc::Receiver<FollowEvent>) {
+    let (tx, rx) = channel();
+    let send: follow::Sender = Arc::new(move |event| {
+        let _ = tx.send(event);
+    });
+    let build: follow::Build = {
+        let (shell, terminals) = (shell.clone(), terminals.clone());
+        Box::new(move |lines, skipped| shell.build_follow(&terminals, lines, skipped))
+    };
+    (shell.follow(terminals, false, build, send), rx)
+}
+
+/// One snapshot line as the follow stream prints it: `fleet ls --all <id>`'s object, its
+/// `project` rlx's whole ProjectInfo (rlx fdd9fbcee).
+fn follow_line(fleet: &str) -> String {
+    let mut line: serde_json::Value = serde_json::from_str(fleet).unwrap();
+    line["project"]["onboarded_at"] = serde_json::json!("2026-12-01T10:00:00Z");
+    line["project"]["pinned_at"] = serde_json::Value::Null;
+    line["project"]["nickname"] = serde_json::Value::Null;
+    line.to_string()
+}
+
+#[test]
+fn the_follow_stream_is_built_as_a_read_is_and_keeps_the_listed_target_gate() {
+    let Some(rig) = rig() else { return };
+    let fleet = listing(&rig.server, &rig.manager, &rig.coder);
+    rig.rlx.stream(
+        "follow.ndjson",
+        &format!(
+            "{}\n{{\"synced\": true, \"projects\": 1}}\n",
+            follow_line(&fleet)
+        ),
+    );
+    let terminals = Arc::new(fleet_terminals(rig.server.backend(), &rig.rlx));
+    let shell = Arc::new(Shell::default());
+    let (started, rx) = start_follow(&shell, &terminals);
+    assert_eq!(started, FollowStart::Following);
+    let FollowEvent::Lines {
+        status,
+        server,
+        problem,
+        lines,
+        skipped,
+    } = rx.recv_timeout(LIMIT).expect("the start batch")
+    else {
+        panic!("lines first")
+    };
+    assert_eq!(
+        (status, server, problem, skipped),
+        (Status::Ready, true, None, 0)
+    );
+    // The sidebar shows the same thing either way: a polled read's lines are the same.
+    let read = rig
+        .shell
+        .read(&rig.terminals, &ReadRequest::default())
+        .unwrap();
+    assert_eq!(lines, read.lines);
+    let coder = Target::Tmux(PaneTarget {
+        socket: rig.server.socket.clone(),
+        pane_id: rig.coder.clone(),
+    });
+    let manager = Target::Tmux(PaneTarget {
+        socket: rig.server.socket.clone(),
+        pane_id: rig.manager.clone(),
+    });
+    let opens = |target: &Target| match terminals.open(target, recorder().0) {
+        Ok(view) => {
+            terminals.close(view);
+            true
+        }
+        Err(_) => false,
+    };
+    assert!(opens(&coder), "the stream's agents are in the gate");
+    // The coder dies as the follower sees it: exited, ended_at not recorded yet.
+    let mut dead: serde_json::Value = serde_json::from_str(&fleet).unwrap();
+    dead["agents"][1]["state"] = serde_json::json!("exited");
+    rig.rlx.stream(
+        "follow-0.ndjson",
+        &format!("{}\n", follow_line(&dead.to_string())),
+    );
+    let FollowEvent::Lines { lines, .. } = rx.recv_timeout(LIMIT).expect("the change") else {
+        panic!("lines")
+    };
+    let [FleetLine::Project { project }] = lines.as_slice() else {
+        panic!("one project's line: {lines:?}")
+    };
+    let labels: Vec<_> = project.agents.iter().map(|a| a.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        ["manager"],
+        "an exited agent with no dead pane is ended"
+    );
+    assert_eq!(project.ended, 2);
+    assert!(!opens(&coder), "its pane left the gate");
+    assert!(opens(&manager));
+    // The project goes: so do its agents' panes.
+    rig.rlx.stream(
+        "follow-1.ndjson",
+        "{\"project\": {\"id\": \"prj_demo\"}, \"codename\": \"demo\", \"removed\": true}\n",
+    );
+    let FollowEvent::Lines { lines, .. } = rx.recv_timeout(LIMIT).expect("the removal") else {
+        panic!("lines")
+    };
+    assert_eq!(
+        lines,
+        [FleetLine::Removed {
+            id: "prj_demo".into()
+        }]
+    );
+    assert!(!opens(&manager));
+    // One rlx start for all of it (the polled read above is rig.shell's, before), and it ends
+    // when asked.
+    let follows = rig
+        .rlx
+        .calls()
+        .iter()
+        .filter(|argv| argv.iter().any(|a| a == "--follow"))
+        .count();
+    assert_eq!(follows, 1);
+    let pid = shell.follower_pid().expect("running");
+    assert!(shell.stop_follow());
+    eventually(Duration::from_secs(3), "the follower is gone", || {
+        !std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    });
+}
+
+#[test]
+fn no_follow_on_a_private_server_or_without_rlx_and_rlx_refusing_it_is_unsupported() {
+    let Some(rig) = rig() else { return };
+    // A private server with no rlx: its sessions are the projects, read as before.
+    let terminals = Arc::new(Terminals::with(
+        rig.server.backend(),
+        RlxdBackend::new(None),
+        None,
+        None,
+    ));
+    let shell = Arc::new(Shell::default());
+    assert!(matches!(
+        start_follow(&shell, &terminals).0,
+        FollowStart::Unsupported { .. }
+    ));
+    // rlx 0.10.x: a usage error before any line.
+    rig.rlx.stream("follow.code", "2");
+    let terminals = Arc::new(fleet_terminals(rig.server.backend(), &rig.rlx));
+    let (started, rx) = start_follow(&shell, &terminals);
+    assert_eq!(started, FollowStart::Following);
+    assert!(matches!(
+        rx.recv_timeout(LIMIT).unwrap(),
+        FollowEvent::Ended {
+            unsupported: true,
+            code: Some(2),
+            ..
+        }
+    ));
+    assert!(matches!(
+        start_follow(&shell, &terminals).0,
+        FollowStart::Unsupported { .. }
+    ));
+    assert_eq!(shell.follower_pid(), None);
+}
+
+/// This process's CPU time so far (user + system, every thread), to the nanosecond where the
+/// system says it: Linux's per-thread schedstat; on macOS `proc_pid_rusage` through a small
+/// python3 helper written to `dir` (ps says only hundredths of a second). The cost check's.
+fn own_cpu(dir: &Path) -> Duration {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = dir;
+        let mut ns = 0u64;
+        for task in std::fs::read_dir("/proc/self/task").unwrap().flatten() {
+            let stat = std::fs::read_to_string(task.path().join("schedstat")).unwrap_or_default();
+            ns += stat
+                .split(' ')
+                .next()
+                .and_then(|f| f.parse().ok())
+                .unwrap_or(0);
+        }
+        Duration::from_nanos(ns)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let helper = dir.join("cpu.py");
+        std::fs::write(
+            &helper,
+            r#"import ctypes, sys
+lib = ctypes.CDLL('/usr/lib/libproc.dylib')
+class RU(ctypes.Structure):
+    _fields_ = [('uuid', ctypes.c_uint8 * 16), ('user', ctypes.c_uint64),
+                ('system', ctypes.c_uint64), ('rest', ctypes.c_uint64 * 10)]
+class TB(ctypes.Structure):
+    _fields_ = [('numer', ctypes.c_uint32), ('denom', ctypes.c_uint32)]
+ru = RU()
+if lib.proc_pid_rusage(int(sys.argv[1]), 0, ctypes.byref(ru)) != 0:
+    sys.exit(1)
+tb = TB()
+ctypes.CDLL('/usr/lib/libSystem.dylib').mach_timebase_info(ctypes.byref(tb))
+print((ru.user + ru.system) * tb.numer // tb.denom)
+"#,
+        )
+        .unwrap();
+        let out = std::process::Command::new("python3")
+            .arg("-I")
+            .arg(&helper)
+            .arg(std::process::id().to_string())
+            .output()
+            .unwrap();
+        let ns: u64 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
+        Duration::from_nanos(ns)
+    }
+}
+
+/// The cost check (docs/architecture.md "Fleet shell", Measured): the app core's own CPU over
+/// 60 s with a stand-in rlx at the real cadence (3 projects, 15 agents: the start batch, nothing
+/// for 60 s, one change), following vs today's idle polled source (a full read, then a timed
+/// read every 30 s, as a focused window's). Run by hand, alone:
+/// `cargo test --locked --lib following_a_quiet -- --ignored --nocapture`
+#[test]
+#[ignore = "two minutes of wall time; run by hand for the docs' numbers"]
+fn following_a_quiet_stream_costs_the_app_no_more_than_idle_polled_reads() {
+    let Some(rig) = rig() else { return };
+    let quiet = Duration::from_secs(60);
+    // Three fleet projects of five agents each (the rig's two live ones and three more rows).
+    let mut fleet: serde_json::Value =
+        serde_json::from_str(&listing(&rig.server, &rig.manager, &rig.coder)).unwrap();
+    let extra = fleet["agents"][1].clone();
+    for n in 0..2 {
+        let mut row = extra.clone();
+        row["agent"]["id"] = serde_json::json!(format!("agt_more{n}"));
+        row["agent"]["label"] = serde_json::json!(format!("coder-more{n}"));
+        fleet["agents"].as_array_mut().unwrap().push(row);
+    }
+    let one = |id: &str, codename: &str| {
+        let mut line: serde_json::Value =
+            serde_json::from_str(&follow_line(&fleet.to_string())).unwrap();
+        line["project"]["id"] = serde_json::json!(id);
+        line["project"]["codename"] = serde_json::json!(codename);
+        line["codename"] = serde_json::json!(codename);
+        line.to_string()
+    };
+    let ids = [
+        ("prj_demo", "demo"),
+        ("prj_two", "two"),
+        ("prj_three", "three"),
+    ];
+    let batch: Vec<String> = ids.iter().map(|(id, c)| one(id, c)).collect();
+    rig.rlx.stream(
+        "follow.ndjson",
+        &format!(
+            "{}\n{{\"synced\": true, \"projects\": 3}}\n",
+            batch.join("\n")
+        ),
+    );
+    let projects =
+        serde_json::json!(ids
+        .iter()
+        .map(|(id, c)| serde_json::json!({"id": id, "codename": c, "root": format!("/work/{c}"),
+            "name": c, "onboarded_at": "2026-12-01T10:00:00Z", "pinned": false}))
+        .collect::<Vec<_>>());
+    rig.rlx.answer("project-list", &projects.to_string(), 0);
+
+    // Following.
+    let terminals = Arc::new(fleet_terminals(rig.server.backend(), &rig.rlx));
+    let shell = Arc::new(Shell::default());
+    let (_, rx) = start_follow(&shell, &terminals);
+    rx.recv_timeout(LIMIT).expect("the start batch");
+    rig.rlx.forget();
+    let (cpu, wall) = (own_cpu(&rig.server.dir), Instant::now());
+    std::thread::sleep(quiet);
+    rig.rlx
+        .stream("follow-0.ndjson", &format!("{}\n", one("prj_two", "two")));
+    rx.recv_timeout(LIMIT).expect("the change");
+    let follow_cpu = own_cpu(&rig.server.dir) - cpu;
+    let follow_wall = wall.elapsed();
+    let follow_rlx = rig.rlx.calls().len();
+    shell.stop_follow();
+
+    // Today's idle polled source, focused: a full read, then a timed read every 30 s.
+    let shell = Shell::default();
+    let terminals = fleet_terminals(rig.server.backend(), &rig.rlx);
+    shell.read(&terminals, &ReadRequest::default()).unwrap();
+    let timed = ReadRequest {
+        projects: Some(ids.iter().map(|(id, _)| (*id).to_owned()).collect()),
+        changed: true,
+        if_active: true,
+    };
+    rig.rlx.forget();
+    let (cpu, wall) = (own_cpu(&rig.server.dir), Instant::now());
+    for _ in 0..2 {
+        std::thread::sleep(Duration::from_secs(30));
+        shell.read(&terminals, &timed).unwrap();
+    }
+    let polled_cpu = own_cpu(&rig.server.dir) - cpu;
+    let polled_wall = wall.elapsed();
+    let polled_rlx = rig.rlx.calls().len();
+    let pct = |cpu: Duration, wall: Duration| 100.0 * cpu.as_secs_f64() / wall.as_secs_f64();
+    println!(
+        "following: {:.4} s CPU in {:.1} s ({:.4} % of a core), {follow_rlx} rlx starts; \
+         polled: {:.4} s CPU in {:.1} s ({:.4} %), {polled_rlx} rlx starts",
+        follow_cpu.as_secs_f64(),
+        follow_wall.as_secs_f64(),
+        pct(follow_cpu, follow_wall),
+        polled_cpu.as_secs_f64(),
+        polled_wall.as_secs_f64(),
+        pct(polled_cpu, polled_wall),
+    );
+    assert!(follow_cpu <= polled_cpu, "following costs the app more");
 }
