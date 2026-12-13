@@ -21,6 +21,7 @@ fn main() {
         "fleet_follow",
         "fleet_unfollow",
         "fleet_act",
+        "fleet_can_pause",
         "fleet_board",
         "fleet_host",
         "fleet_set_host",

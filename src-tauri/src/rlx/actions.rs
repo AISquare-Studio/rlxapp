@@ -8,6 +8,10 @@
 //!   their label, after `--`, so no label or message can be read as an option.
 //! - `--json` comes before the subcommand (rlx's own rule: after `spawn`'s role it belongs to
 //!   the agent).
+//! - Pause is one agent's, never a fleet's: `--json fleet pause <label> -P <id>`, and only on an
+//!   rlx whose `fleet pause --help` names a LABEL (rlx cdf875981). On every rlx 0.10.x a bare
+//!   `fleet pause` pauses the whole fleet; there the label is an unexpected extra argument, a
+//!   usage error (exit 2) before anything runs. So the label is never optional.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -32,6 +36,10 @@ pub enum Action {
     Restart { project: String, label: String },
     /// A paused agent back: `fleet restart <label>`, as the TUI's Resume does.
     Resume { project: String, label: String },
+    /// `fleet pause <label>` (rlx cdf875981): ONE running agent's process exits, keeping its
+    /// label, task, worktree and session; Resume starts it again. Sent only where rlx can pause
+    /// one agent (the core asks `fleet pause --help` first), and never without its label.
+    Pause { project: String, label: String },
     /// `fleet tell <label> <text>`: typed into a waiting agent, a board note for a busy one.
     Tell {
         project: String,
@@ -159,6 +167,22 @@ impl Action {
             } => {
                 argv = base("restart", project)?;
                 argv.extend(["--".into(), label(name)?.into()]);
+            }
+            // The label is mandatory and comes as its own word: without it, `fleet pause` pauses
+            // the whole fleet. Never --all, --group, --managers or --force; never --as (the app
+            // acts as the person).
+            Self::Pause {
+                project,
+                label: name,
+            } => {
+                argv = vec![
+                    "--json".into(),
+                    "fleet".into(),
+                    "pause".into(),
+                    label(name)?.into(),
+                    "-P".into(),
+                    project_id(project)?.into(),
+                ];
             }
             Self::Tell {
                 project,
@@ -305,6 +329,60 @@ pub fn read_host(outcome: &Outcome) -> HostSetting {
                 .unwrap_or_else(|| "rlx didn't say.".into()),
         },
     }
+}
+
+/// What a pause that rlx couldn't read as one agent's says (exit 2: an rlx before 0.11.0).
+pub const PAUSE_NEEDS: &str = "This rlx can't pause one agent; it needs rlx 0.11.0.";
+/// The app's error code for it: Pause is hidden for the rest of the run.
+pub const PAUSE_UNSUPPORTED: &str = "pause_unsupported";
+
+/// `rlx fleet pause --help`: how the core learns, with no side effect, whether this rlx pauses
+/// one agent. Never the version: rc builds of 0.11.0 still say 0.10.4.
+pub fn pause_help_argv() -> Vec<String> {
+    ["fleet", "pause", "--help"].map(String::from).into()
+}
+
+/// Does `fleet pause --help` take a LABEL? Its usage line says so with the positional after
+/// `pause`: `Usage: rlx fleet pause [OPTIONS] [label]` on rlx cdf875981 (typer 0.29 writes it
+/// lowercase; click and older typer `[LABEL]`), `Usage: rlx fleet pause [OPTIONS]` on every
+/// 0.10.x. Only the usage line counts: both versions' description says "label" too.
+pub fn pause_takes_a_label(help: &[u8]) -> bool {
+    let text = strip_ansi(&String::from_utf8_lossy(help));
+    let Some(usage) = text
+        .lines()
+        .find_map(|line| line.trim_start().strip_prefix("Usage:"))
+    else {
+        return false;
+    };
+    let words: Vec<&str> = usage
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    words.iter().position(|w| *w == "pause").is_some_and(|at| {
+        words[at + 1..]
+            .iter()
+            .any(|w| w.eq_ignore_ascii_case("label"))
+    })
+}
+
+/// Text without its terminal escapes (`ESC [ … final`), should rlx colour its help.
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+            continue;
+        }
+        if chars.next() == Some('[') {
+            for c in chars.by_ref() {
+                if ('\u{40}'..='\u{7e}').contains(&c) {
+                    break;
+                }
+            }
+        }
+    }
+    out
 }
 
 pub fn board_argv(project: &str) -> Result<Vec<String>, String> {
@@ -630,6 +708,10 @@ mod tests {
                 label: "a".into(),
                 text: "t".into(),
             },
+            Action::Pause {
+                project: p(),
+                label: "a".into(),
+            },
             Action::Spawn {
                 project: p(),
                 role: "coder".into(),
@@ -664,12 +746,100 @@ mod tests {
                 "board --project=prj_demo",
                 "config get",
                 "config set",
+                "fleet pause",
                 "fleet restart",
                 "fleet spawn",
                 "fleet stop",
                 "fleet tell"
             ]
         );
+    }
+
+    #[test]
+    fn pause_is_always_exactly_one_labelled_agent_of_one_project() {
+        let pause = |project: &str, label: &str| Action::Pause {
+            project: project.into(),
+            label: label.into(),
+        };
+        // Pinned whole: the label, then -P and the project id; nothing that widens it.
+        assert_eq!(
+            argv(pause("prj_demo", "coder-login")),
+            strs(&["--json", "fleet", "pause", "coder-login", "-P", "prj_demo"])
+        );
+        let sent = argv(pause("prj_demo", "manager"));
+        for wide in ["--all", "--group", "--managers", "--force", "--as"] {
+            assert!(
+                !sent.iter().any(|a| a.starts_with(wide)),
+                "{wide} in {sent:?}"
+            );
+        }
+        // No label, or no project, is refused here: rlx never starts. Without a label `fleet
+        // pause` pauses the whole fleet.
+        for bad in [
+            pause("prj_demo", ""),
+            pause("", "coder-login"),
+            pause("prj_demo", "--all"),
+            pause("prj_demo", "-P"),
+            pause("prj_demo", "-coder"),
+            pause("--all", "coder-login"),
+            pause("-P", "coder-login"),
+            // Whitespace or a NUL anywhere in the label.
+            pause("prj_demo", "coder login"),
+            pause("prj_demo", " coder-login"),
+            pause("prj_demo", "coder-login "),
+            pause("prj_demo", "coder\tlogin"),
+            pause("prj_demo", "coder-login\n"),
+            pause("prj_demo", "coder\u{0}login"),
+            pause("prj_demo", "coder\u{a0}login"),
+            pause("prj_demo\u{0}", "coder-login"),
+        ] {
+            assert!(bad.argv().is_err(), "{bad:?}");
+        }
+        // The UI's shape.
+        let from_ui: Action =
+            serde_json::from_str(r#"{"kind":"pause","project":"prj_demo","label":"coder-login"}"#)
+                .unwrap();
+        assert_eq!(from_ui, pause("prj_demo", "coder-login"));
+        assert!(
+            serde_json::from_str::<Action>(r#"{"kind":"pause","project":"prj_demo"}"#).is_err(),
+            "a pause without its label doesn't even read"
+        );
+    }
+
+    /// `rlx fleet pause --help` as typer 0.29 renders it for rlx cdf875981's pause, and for
+    /// v0.10.4's (fixtures/: their signatures and docstrings, rendered by typer alone).
+    const HELP_CDF875981: &str = include_str!("fixtures/pause-help-cdf875981.txt");
+    const HELP_0104: &str = include_str!("fixtures/pause-help-0.10.4.txt");
+
+    #[test]
+    fn only_the_usage_line_s_label_after_pause_is_single_agent_pause() {
+        assert!(pause_takes_a_label(HELP_CDF875981.as_bytes()));
+        // 0.10.4's description says "label" and its options panel names --project: no positional.
+        assert!(HELP_0104.contains("label"));
+        assert!(!pause_takes_a_label(HELP_0104.as_bytes()));
+        // click and older typer write the metavar uppercase; a required one has no brackets.
+        for usage in [
+            "Usage: rlx fleet pause [OPTIONS] [LABEL]\n",
+            "Usage: rlx fleet pause [OPTIONS] LABEL\n",
+            "\x1b[1mUsage:\x1b[0m rlx fleet pause \x1b[1m[OPTIONS] [LABEL]\x1b[0m\n",
+        ] {
+            assert!(pause_takes_a_label(usage.as_bytes()), "{usage:?}");
+        }
+        for help in [
+            "",
+            "Traceback (most recent call last):\n",
+            // A label in the description, not the usage line.
+            "Usage: rlx fleet pause [OPTIONS]\n\n With a LABEL, that one agent alone.\n",
+            // The group's help, its commands listed under the usage line.
+            "Usage: rlx fleet [OPTIONS] COMMAND [ARGS]...\n  pause  [label]\n",
+            // A label before `pause` isn't pause's.
+            "Usage: label rlx fleet pause [OPTIONS]\n",
+            // No usage line at all.
+            "rlx fleet pause [OPTIONS] [LABEL]\n",
+        ] {
+            assert!(!pause_takes_a_label(help.as_bytes()), "{help:?}");
+        }
+        assert_eq!(pause_help_argv(), strs(&["fleet", "pause", "--help"]));
     }
 
     #[test]

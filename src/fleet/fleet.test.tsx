@@ -1,7 +1,8 @@
 /**
  * The fleet shell against the preview's made-up fleet (the Rust core's own tests run the same
  * actions through a fake rlx and a private tmux server, and assert their argv): the sidebar, an
- * agent's terminal, the actions (Stop and Restart confirm; Pause, Resume and Tell don't), Spawn
+ * agent's terminal, the actions (Stop, Pause and Restart confirm; Resume and Tell don't; Pause only
+ * on a live agent, where rlx pauses one agent), Spawn
  * (offered only with its host running; rlx's hint shown as written), fleet.host, and no fleet.
  */
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -11,7 +12,7 @@ import { browserPlatform } from "../platform/index.ts";
 import { fakeServices } from "../test/fakeServices.ts";
 import { PREVIEW_PTY } from "../terminal/backend.ts";
 import type { PreviewFleetOptions } from "./preview.ts";
-import { START_FLEET } from "./types.ts";
+import { PAUSE_NEEDS, START_FLEET } from "./types.ts";
 import { COPIED_MS, CopyCommand } from "./FleetScreen.tsx";
 
 vi.mock("@xterm/xterm", async () => ({ Terminal: (await import("../test/fakeXterm.ts")).FakeTerminal }));
@@ -28,13 +29,15 @@ async function open(fleet: PreviewFleetOptions = {}) {
   const services = fakeServices({ fleet, stepMs: 50 });
   const acts = vi.spyOn(services.fleet, "act");
   const setHost = vi.spyOn(services.fleet, "setHost");
+  const canPause = vi.spyOn(services.fleet, "canPause");
   render(<App platform={browserPlatform} {...services} />);
   const nav = await screen.findByRole("navigation", { name: "Navigation" });
-  return { services, acts, setHost, nav };
+  return { services, acts, setHost, canPause, nav };
 }
 
-async function openAgent(nav: HTMLElement, label: string) {
-  fireEvent.click(await within(nav).findByRole("button", { name: new RegExp(`^${label}:`) }));
+async function openAgent(nav: HTMLElement, label: string, project?: string) {
+  const list = project ? await within(nav).findByRole("list", { name: `${project}'s agents` }) : nav;
+  fireEvent.click(await within(list).findByRole("button", { name: new RegExp(`^${label}:`) }));
   expect(await screen.findByRole("heading", { level: 1, name: label })).toBeTruthy();
 }
 
@@ -93,6 +96,122 @@ describe("the sidebar", () => {
   });
 });
 
+/** The ⋯ menu's items for the open agent, closed again after. */
+function menuItems(label: string): string[] {
+  fireEvent.click(screen.getByRole("button", { name: `${label} actions` }));
+  const items = screen.getAllByRole("menuitem").map((item) => item.textContent ?? "");
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+  return items;
+}
+
+const toastTexts = () => [...document.querySelectorAll(".toast--error")].map((t) => t.textContent);
+
+describe("Pause: one agent, where rlx pauses one", () => {
+  it("confirms with what it keeps, then asks rlx to pause that one agent; the row comes back paused, with Resume", async () => {
+    const { nav, acts } = await open();
+    await openAgent(nav, "coder-login");
+    await waitFor(() => expect(menuItems("coder-login")).toContain("Pause…"));
+    menu("coder-login actions", "Pause…");
+    const dialog = screen.getByRole("dialog", { name: "Pause coder-login?" });
+    expect(dialog.textContent).toContain("Its process exits; its label, task, worktree and session are kept. Resume starts it again.");
+    expect(within(dialog).getByText("rlx fleet pause coder-login")).toBeTruthy();
+    expect(acts).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(acts).not.toHaveBeenCalled();
+    menu("coder-login actions", "Pause…");
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Pause coder-login?" })).getByRole("button", { name: "Pause coder-login" }));
+    await waitFor(() => expect(acts).toHaveBeenCalledWith({ kind: "pause", project: APP, label: "coder-login" }));
+    expect(acts).toHaveBeenCalledTimes(1);
+    // Paused: Resume (fleet restart) is its action now, and Pause is gone from its menu.
+    expect(await screen.findByRole("button", { name: "Resume" })).toBeTruthy();
+    expect(menuItems("coder-login")).not.toContain("Pause…");
+  });
+
+  it("shows only on a live agent: working, waiting, needing you or limited; never paused or exited", async () => {
+    const { nav } = await open();
+    // Working (on tmux and on rlxd), waiting, needing you, limited.
+    for (const [label, project] of [
+      ["coder-login", "demo-app"],
+      ["reviewer", "demo-app"],
+      ["manager", "demo-app"],
+      ["tester-login", "demo-app"],
+      ["manager", "demo-api"],
+    ] as const) {
+      await openAgent(nav, label, project);
+      await waitFor(() => expect(menuItems(label)).toContain("Pause…"));
+    }
+    await openAgent(nav, "reviewer-pricing");
+    expect(menuItems("reviewer-pricing")).toEqual(["Stop…"]);
+    await openAgent(nav, "coder-rate-limit");
+    expect(menuItems("coder-rate-limit")).toEqual(["Stop…"]);
+  });
+
+  it("is asked of rlx once, when a live agent's actions first show; where rlx can't pause one agent there is none", async () => {
+    const { nav, canPause } = await open({ pause: false });
+    expect(canPause).not.toHaveBeenCalled();
+    await openAgent(nav, "coder-login");
+    await waitFor(() => expect(canPause).toHaveBeenCalledTimes(1));
+    expect(menuItems("coder-login")).toEqual(["Stop…", "Restart…"]);
+    await openAgent(nav, "tester-login");
+    await openAgent(nav, "reviewer");
+    expect(menuItems("reviewer")).not.toContain("Pause…");
+    expect(canPause).toHaveBeenCalledTimes(1);
+    // Never a fleet's pause: the project's menu has none either.
+    fireEvent.click(within(nav).getByRole("button", { name: "demo-app actions" }));
+    expect(screen.getByRole("menuitem", { name: "Board" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: /pause/i })).toBeNull();
+  });
+
+  it("asks once however many live agents show", async () => {
+    const { nav, canPause } = await open();
+    for (const label of ["coder-login", "manager", "tester-login", "reviewer", "coder-login"]) await openAgent(nav, label, "demo-app");
+    await waitFor(() => expect(menuItems("coder-login")).toContain("Pause…"));
+    expect(canPause).toHaveBeenCalledTimes(1);
+  });
+
+  it("a pause rlx read as a usage error (exit 2) hides Pause for the run and says which rlx it needs", async () => {
+    const { nav, acts } = await open({ pauseExit2: true });
+    await openAgent(nav, "coder-login");
+    await waitFor(() => expect(menuItems("coder-login")).toContain("Pause…"));
+    menu("coder-login actions", "Pause…");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Pause coder-login" }));
+    });
+    expect(acts).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(toastTexts()).toEqual([PAUSE_NEEDS]));
+    expect(menuItems("coder-login")).not.toContain("Pause…");
+    await openAgent(nav, "tester-login");
+    expect(menuItems("tester-login")).not.toContain("Pause…");
+    expect(acts).toHaveBeenCalledTimes(1);
+  });
+
+  it("is gated as Stop is: with the fleet's tmux server down it still goes (it starts nothing), while Restart waits", async () => {
+    const { nav, acts } = await open({ server: false });
+    await openAgent(nav, "coder-login");
+    await waitFor(() => expect(menuItems("coder-login")).toContain("Pause…"));
+    fireEvent.click(screen.getByRole("button", { name: "coder-login actions" }));
+    const state = (name: string) => (screen.getByRole("menuitem", { name }) as HTMLButtonElement).disabled;
+    expect([state("Pause…"), state("Stop…"), state("Restart…")]).toEqual([false, false, true]);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Pause…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Pause coder-login" }));
+    await waitFor(() => expect(acts).toHaveBeenCalledWith({ kind: "pause", project: APP, label: "coder-login" }));
+  });
+
+  it("shows rlx's refusal as rlx wrote it: its code, its words and its hint", async () => {
+    const refusal = { error: "fleet_unavailable", detail: "tmux isn't on PATH", hint: "Install tmux, then try again." };
+    const { nav } = await open({ pauseRefusal: refusal });
+    await openAgent(nav, "coder-login");
+    await waitFor(() => expect(menuItems("coder-login")).toContain("Pause…"));
+    menu("coder-login actions", "Pause…");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Pause coder-login" }));
+    });
+    await waitFor(() => expect(toastTexts()).toEqual(["fleet_unavailable: tmux isn't on PATH — Install tmux, then try again."]));
+    // A refusal is rlx's answer, not an rlx without pause: Pause stays.
+    expect(menuItems("coder-login")).toContain("Pause…");
+  });
+});
+
 describe("an agent's actions", () => {
   it("Stop confirms (with Force), and only then asks rlx", async () => {
     const { nav, acts } = await open();
@@ -128,18 +247,6 @@ describe("an agent's actions", () => {
     fireEvent.click(screen.getByRole("button", { name: "Resume" }));
     await waitFor(() => expect(acts).toHaveBeenCalledWith({ kind: "resume", project: APP, label: "reviewer-pricing" }));
     expect(screen.queryByRole("dialog")).toBeNull();
-  });
-
-  it("offers no Pause: rlx 0.10.2.1 has no CLI verb for one agent's, and the project-wide one isn't an agent's", async () => {
-    const { nav } = await open();
-    await openAgent(nav, "coder-login");
-    fireEvent.click(screen.getByRole("button", { name: "coder-login actions" }));
-    expect(screen.getByRole("menuitem", { name: "Stop…" })).toBeTruthy();
-    expect(screen.queryByRole("menuitem", { name: /^pause( agents)?…?$/i })).toBeNull();
-    fireEvent.click(within(nav).getByRole("button", { name: "demo-app actions" }));
-    expect(screen.getByRole("menuitem", { name: "Board" })).toBeTruthy();
-    expect(screen.queryByRole("menuitem", { name: /^pause( agents)?…?$/i })).toBeNull();
-    expect(screen.queryByRole("button", { name: /^pause( agents)?…?$/i })).toBeNull();
   });
 
   it("starts nothing while the host is down: Restart and Resume wait, and say how to start the fleet", async () => {

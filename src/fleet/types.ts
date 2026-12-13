@@ -115,6 +115,11 @@ export type FleetAction =
   | { kind: "restart"; project: string; label: string }
   /** A paused agent back: `fleet restart <label>`, as the TUI's Resume does. */
   | { kind: "resume"; project: string; label: string }
+  /**
+   * ONE running agent paused: `fleet pause <label> -P <project id>` (rlx cdf875981). Offered only
+   * where `canPause` said yes; the core refuses it otherwise, and never sends it without its label.
+   */
+  | { kind: "pause"; project: string; label: string }
   | { kind: "tell"; project: string; label: string; text: string }
   | { kind: "spawn"; project: string; role: string; label?: string; task?: string; account?: string; prompt?: string };
 
@@ -173,6 +178,11 @@ export interface FleetBackend {
   /** Ends the follow stream (the window is hidden). */
   unfollow?(): Promise<void>;
   act(action: FleetAction): Promise<ActionOutcome>;
+  /**
+   * Whether this rlx pauses ONE agent: its `fleet pause --help` names a label. The core asks rlx
+   * once per run and keeps the answer; a pause that exits 2 turns it to no.
+   */
+  canPause(): Promise<boolean>;
   board(project: string): Promise<Board>;
   host(): Promise<HostSetting>;
   setHost(value: string): Promise<HostSetting>;
@@ -182,6 +192,10 @@ export interface FleetBackend {
 
 /** What the app says instead of starting a fleet (mirrors START_FLEET in src-tauri/src/rlx/mod.rs). */
 export const START_FLEET = "Start the fleet from a terminal first (rlx fleet spawn …)";
+
+/** A pause rlx couldn't read as one agent's (mirrors PAUSE_UNSUPPORTED and PAUSE_NEEDS in src-tauri/src/rlx/actions.rs). */
+export const PAUSE_UNSUPPORTED = "pause_unsupported";
+export const PAUSE_NEEDS = "This rlx can't pause one agent; it needs rlx 0.11.0.";
 
 /** States in which an agent has a process (the TUI's PROCESS_STATES). */
 export const PROCESS_STATES = new Set(["working", "waiting", "attention", "limited", "unknown"]);

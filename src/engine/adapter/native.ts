@@ -119,6 +119,11 @@ export function nativeFleetAct(action: FleetAction): Promise<ActionOutcome> {
   return invoke<ActionOutcome>("fleet_act", { action });
 }
 
+/** Whether this rlx pauses one agent (the core asks `rlx fleet pause --help` once per run). */
+export function nativeFleetCanPause(): Promise<boolean> {
+  return invoke<boolean>("fleet_can_pause");
+}
+
 export function nativeFleetBoard(project: string): Promise<Board> {
   return invoke<Board>("fleet_board", { project });
 }

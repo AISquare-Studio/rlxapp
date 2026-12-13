@@ -19,7 +19,8 @@ use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
 /// A fake rlx in `dir`: each call's argv is a line of `calls` (arguments joined by `\x1f`), and
-/// its answer is a file of `dir` picked by the subcommand. `<name>.code` holds an exit code.
+/// its answer is a file of `dir` picked by the subcommand. `<name>.code` holds an exit code;
+/// with `<name>.hang` it answers nothing and never ends (until killed).
 struct FakeRlx {
     dir: PathBuf,
     bin: PathBuf,
@@ -47,6 +48,7 @@ if [ "$6" = "--follow" ]; then
   done
 fi
 case "$2 $3" in
+  "pause --help") name=pause-help ;;
   "project list") name=project-list ;;
   "fleet ls") name=fleet-ls ;;
   "config get") name=config-get ;;
@@ -55,6 +57,7 @@ case "$2 $3" in
   "fleet "*) name=$3 ;;
   *) name=unknown ;;
 esac
+if [ -f "{d}/$name.hang" ]; then exec sleep 30; fi
 if [ -f "{d}/$name.json" ]; then cat "{d}/$name.json"; else printf '{{}}'; fi
 if [ -f "{d}/$name.code" ]; then exit "$(cat "{d}/$name.code")"; fi
 exit 0
@@ -96,6 +99,10 @@ exit 0
                     .collect()
             })
             .collect()
+    }
+
+    fn hang(&self, name: &str) {
+        std::fs::write(self.dir.join(format!("{name}.hang")), "").unwrap();
     }
 
     fn forget(&self) {
@@ -435,6 +442,186 @@ fn host_unavailable_s_hint_comes_back_verbatim() {
         assert_eq!(outcome.hint.as_deref(), Some(hint));
         assert_eq!(outcome.detail.as_deref(), Some("no tmux on PATH"));
     }
+}
+
+/// `rlx fleet pause --help` as typer renders it for rlx cdf875981 (its usage takes a `[label]`)
+/// and for v0.10.4 (options only: there a bare `fleet pause` pauses the whole fleet).
+const PAUSE_HELP_0110: &str = include_str!("fixtures/pause-help-cdf875981.txt");
+const PAUSE_HELP_0104: &str = include_str!("fixtures/pause-help-0.10.4.txt");
+/// What `rlx --json fleet pause <label>` prints: `fleet stop <label>`'s receipt, the row paused.
+const PAUSED: &str = r#"{"agent": {"id": "agt_coder", "label": "coder-login",
+    "paused_at": "2026-12-13T11:00:00Z"}, "claims_released": [], "release_failed": [],
+    "killed": false, "marked_only": false}"#;
+
+fn pause_of(label: &str) -> Action {
+    Action::Pause {
+        project: "prj_demo".into(),
+        label: label.into(),
+    }
+}
+
+fn help_call() -> Vec<String> {
+    argv(&["fleet", "pause", "--help"])
+}
+
+fn pause_call(label: &str) -> Vec<String> {
+    argv(&["--json", "fleet", "pause", label, "-P", "prj_demo"])
+}
+
+#[test]
+fn pause_goes_where_rlx_s_help_names_a_label_asked_once_and_is_one_labelled_agent() {
+    let Some(rig) = rig() else { return };
+    rig.rlx.answer("pause-help", PAUSE_HELP_0110, 0);
+    rig.rlx.answer("pause", PAUSED, 0);
+    assert!(rig.shell.can_pause(&rig.terminals));
+    assert!(rig.shell.can_pause(&rig.terminals), "asked again: kept");
+    let outcome = rig.shell.act(&rig.terminals, &pause_of("coder-login"));
+    assert!(outcome.ok, "{outcome:?}");
+    assert_eq!(outcome.data["agent"]["paused_at"], "2026-12-13T11:00:00Z");
+    let again = rig.shell.act(&rig.terminals, &pause_of("manager"));
+    assert!(again.ok, "{again:?}");
+    // The help once for the run; each pause exactly its label and project, nothing wider.
+    assert_eq!(
+        rig.rlx.calls(),
+        [
+            help_call(),
+            pause_call("coder-login"),
+            pause_call("manager")
+        ]
+    );
+    // Asked from many threads at once, rlx still answers once.
+    rig.rlx.forget();
+    let fresh = Arc::new(Shell::default());
+    let terminals = Arc::new(fleet_terminals(rig.server.backend(), &rig.rlx));
+    let askers: Vec<_> = (0..4)
+        .map(|_| {
+            let (shell, terminals) = (fresh.clone(), terminals.clone());
+            std::thread::spawn(move || shell.can_pause(&terminals))
+        })
+        .collect();
+    for asker in askers {
+        assert!(asker.join().unwrap());
+    }
+    assert_eq!(rig.rlx.calls(), [help_call()]);
+    assert!(rig.server.alive());
+}
+
+#[test]
+fn help_without_label_failing_or_timing_out_means_no_pause_is_ever_sent() {
+    let Some(rig) = rig() else { return };
+    // Each case: a fresh core (a new run), the same fake.
+    let unsupported = |why: &str| {
+        let shell = Shell::default();
+        shell.set_pause_help_limit(Duration::from_millis(400));
+        rig.rlx.forget();
+        let started = Instant::now();
+        assert!(!shell.can_pause(&rig.terminals), "{why}");
+        assert!(started.elapsed() < Duration::from_secs(10), "{why}: held");
+        for _ in 0..2 {
+            let outcome = shell.act(&rig.terminals, &pause_of("coder-login"));
+            assert!(!outcome.ok, "{why}");
+            assert_eq!(outcome.error.as_deref(), Some(actions::PAUSE_UNSUPPORTED));
+            assert_eq!(outcome.detail.as_deref(), Some(actions::PAUSE_NEEDS));
+        }
+        // Only the help, once: never a pause.
+        assert_eq!(rig.rlx.calls(), [help_call()], "{why}");
+    };
+    rig.rlx.answer("pause", PAUSED, 0);
+    rig.rlx.answer("pause-help", PAUSE_HELP_0104, 0);
+    unsupported("rlx 0.10.4: no LABEL");
+    rig.rlx.answer("pause-help", PAUSE_HELP_0110, 1);
+    unsupported("the help failed");
+    rig.rlx.answer("pause-help", "", 0);
+    unsupported("the help said nothing");
+    rig.rlx.answer("pause-help", PAUSE_HELP_0110, 0);
+    rig.rlx.hang("pause-help");
+    unsupported("the help ran over its limit");
+    assert!(rig.server.alive());
+}
+
+#[test]
+fn a_pause_that_exits_2_is_no_pause_for_the_rest_of_the_run_and_is_not_retried() {
+    let Some(rig) = rig() else { return };
+    rig.rlx.answer("pause-help", PAUSE_HELP_0110, 0);
+    // What rlx 0.10.x says to a label it has no argument for, raised while parsing.
+    rig.rlx.answer(
+        "pause",
+        r#"{"error": "usage", "detail": "Got unexpected extra argument (coder-login)"}"#,
+        2,
+    );
+    let outcome = rig.shell.act(&rig.terminals, &pause_of("coder-login"));
+    assert!(!outcome.ok);
+    assert_eq!(outcome.error.as_deref(), Some(actions::PAUSE_UNSUPPORTED));
+    assert_eq!(outcome.detail.as_deref(), Some(actions::PAUSE_NEEDS));
+    assert!(!rig.shell.can_pause(&rig.terminals));
+    let after = rig.shell.act(&rig.terminals, &pause_of("manager"));
+    assert_eq!(after.error.as_deref(), Some(actions::PAUSE_UNSUPPORTED));
+    assert_eq!(rig.rlx.calls(), [help_call(), pause_call("coder-login")]);
+}
+
+#[test]
+fn a_pause_rlx_refuses_comes_back_as_rlx_wrote_it() {
+    let Some(rig) = rig() else { return };
+    rig.rlx.answer("pause-help", PAUSE_HELP_0110, 0);
+    for (code, detail, hint) in [
+        (
+            "no_such_agent",
+            "no running agent 'coder-login' in demo-app",
+            None,
+        ),
+        (
+            "fleet_error",
+            "coder-login is handing over: pause it after",
+            None,
+        ),
+        (
+            "fleet_unavailable",
+            "tmux isn't on PATH",
+            Some("Install tmux, then try again."),
+        ),
+    ] {
+        let hint_json = hint.map_or("null".to_owned(), |h| format!("{h:?}"));
+        rig.rlx.answer(
+            "pause",
+            &format!(r#"{{"error": "{code}", "detail": "{detail}", "hint": {hint_json}}}"#),
+            1,
+        );
+        let outcome = rig.shell.act(&rig.terminals, &pause_of("coder-login"));
+        assert!(!outcome.ok, "{code}");
+        assert_eq!(outcome.error.as_deref(), Some(code));
+        assert_eq!(outcome.detail.as_deref(), Some(detail));
+        assert_eq!(outcome.hint.as_deref(), hint);
+    }
+    // A refusal is rlx's answer, not an rlx without pause.
+    assert!(rig.shell.can_pause(&rig.terminals));
+    assert_eq!(
+        rig.rlx.calls(),
+        [
+            help_call(),
+            pause_call("coder-login"),
+            pause_call("coder-login"),
+            pause_call("coder-login")
+        ]
+    );
+}
+
+#[test]
+fn a_pause_without_its_label_or_project_is_refused_before_rlx_starts() {
+    let Some(rig) = rig() else { return };
+    rig.rlx.answer("pause-help", PAUSE_HELP_0110, 0);
+    rig.rlx.answer("pause", PAUSED, 0);
+    for action in [
+        pause_of(""),
+        pause_of("--all"),
+        Action::Pause {
+            project: String::new(),
+            label: "coder-login".into(),
+        },
+    ] {
+        let outcome = rig.shell.act(&rig.terminals, &action);
+        assert_eq!(outcome.error.as_deref(), Some("refused"), "{action:?}");
+    }
+    assert!(rig.rlx.calls().is_empty(), "{:?}", rig.rlx.calls());
 }
 
 #[test]

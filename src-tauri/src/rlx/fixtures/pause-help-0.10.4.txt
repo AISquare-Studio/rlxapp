@@ -1,0 +1,22 @@
+                                                                                
+ Usage: rlx fleet pause [OPTIONS]                                               
+                                                                                
+ Pause the fleet: set its `fleet-paused` signal, so its manager spawns nothing, 
+ and exit every running agent of it as `fleet stop` does — keeping each one's   
+ label, task claim, worktree, account and session for `fleet resume`. An agent  
+ that already exited is left as it is. `--group` pauses a group's members and   
+ its parent, `--all` every project; `--managers` the managers alone. Exits 1    
+ when any agent failed.                                                         
+                                                                                
+╭─ Options ────────────────────────────────────────────────────────────────────╮
+│ --project   -P      PROJECT  Project by codename, name or id prefix          │
+│                              (default: the active project).                  │
+│ --group             <str>    Every project of this group and its parent (a   │
+│                              project group with a parent).                   │
+│ --all               <bool>   Every project's fleet, not one (not with        │
+│                              --project or --group).                          │
+│ --managers          <bool>   The managers alone, not their teams.            │
+│ --as                SESSION  Acting session id (a manager passes its own).   │
+│ --help      -h      <bool>   Show this message and exit.                     │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
