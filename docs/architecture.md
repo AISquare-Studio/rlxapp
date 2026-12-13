@@ -690,10 +690,12 @@ Notices and actions add a read per real change. The follow stream removes this p
 
 **Following** (2026-12-13, Apple M4 Pro, macOS 27.2). Measured with `following_a_quiet_stream_costs_the_app_no_more_than_idle_polled_reads` in src-tauri/src/rlx/tests.rs (ignored; run by hand, alone). A stand-in rlx prints the real cadence on a private tmux server: a start batch for 3 projects and 15 agents, then nothing for 60 s, then one change. The CPU is the app core's own (a debug test build, every thread, to the nanosecond: `proc_pid_rusage`), over the same 60 s as today's idle polled source in a focused window (a full read, then a timed read every 30 s).
 
-| Source, 60 s quiet (two runs) | App core CPU | % of a core | rlx starts |
+| Source, 60 s quiet (three runs) | App core CPU | % of a core | rlx starts |
 |---|---|---|---|
-| Following (and the one change) | 2.4 ms, 2.9 ms | 0.004, 0.005 | 0 |
-| Polled, focused (two timed reads) | 5.3 ms, 5.4 ms | 0.009, 0.009 | 4 |
+| Following (and the one change) | 2.4 ms, 2.9 ms, 8.1 ms | 0.004, 0.005, 0.014 | 0 |
+| Polled, focused (two timed reads) | 5.3 ms, 5.4 ms, 14.2 ms | 0.009, 0.009, 0.024 | 4 |
+
+The third run is after the start limit and the group names (one `project list` per start batch, before the measured minute), on a busier machine: both sides higher, following still under half of polled.
 
 While it follows, the webview runs no fleet timer at all; the polled source runs its 30 s or 60 s timer. rlx's side of the stream (about 0.24 to 0.3 s of CPU per quiet minute for 15 agents in 3 projects) is rlx's to measure. The release build on the full app (scripts/mac-fleet-idle.sh, above) wasn't rerun for this.
 

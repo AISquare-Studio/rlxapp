@@ -1,7 +1,7 @@
 //! The follower against stand-in rlx scripts in a temp dir (never the real rlx, home or
-//! server): framing, the start batch, changes, removals, the fallback and the backoff, and that
-//! ending it leaves no child. The stop, two-followers and exit-2 checks run on Windows too,
-//! with a `.cmd` stand-in.
+//! server): framing, the start batch, changes, removals, the fallback and the backoff, the start
+//! limit and the caps, and that ending it leaves no child. Every test without `cfg(unix)` runs
+//! on Windows too, with a `.cmd` stand-in.
 
 use super::*;
 use crate::rlx::FleetLine;
