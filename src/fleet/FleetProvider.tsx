@@ -6,9 +6,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useApp } from "../state/context.ts";
 import { failureText } from "../terminal/types.ts";
-import { FleetContext, currentPresence, failedOutcome, outcomeText, type FleetContextValue, type SpawnHost } from "./context.ts";
+import { FleetContext, currentPresence, failedOutcome, outcomeText, pauseFailureText, type FleetContextValue, type SpawnHost } from "./context.ts";
 import { FollowFleetSource, REFRESH, type FleetSource } from "./source.ts";
-import { isLive, type FleetAction, type HostSetting } from "./types.ts";
+import { PAUSE_UNSUPPORTED, isLive, type FleetAction, type HostSetting } from "./types.ts";
 
 export function FleetProvider({ children, source: given }: { children: ReactNode; source?: FleetSource }) {
   const { fleet: backend, toast, now } = useApp();
@@ -19,6 +19,8 @@ export function FleetProvider({ children, source: given }: { children: ReactNode
   const [visible, setVisible] = useState(() => currentPresence() !== "hidden");
   const [allProjects, setAllProjects] = useState(false);
   const asked = useRef(false);
+  const [canPause, setCanPause] = useState<boolean | null>(null);
+  const pauseAsked = useRef(false);
 
   useEffect(() => {
     source.start(currentPresence());
@@ -76,11 +78,23 @@ export function FleetProvider({ children, source: given }: { children: ReactNode
     [backend, source, readHost, now],
   );
 
+  // Whether rlx pauses one agent: asked lazily, the first time a live agent's actions show, and
+  // once for the window (the core asks rlx once per run). Not asked, or no: no Pause anywhere.
+  const askPause = useCallback(() => {
+    if (pauseAsked.current) return;
+    pauseAsked.current = true;
+    backend.canPause().then(setCanPause, () => setCanPause(false));
+  }, [backend]);
+
   const act = useCallback(
     async (action: FleetAction, done: string) => {
       const outcome = await backend.act(action).catch(failedOutcome);
+      // rlx read the label as a usage error after all: no Pause for the rest of the run.
+      if (action.kind === "pause" && outcome.error === PAUSE_UNSUPPORTED) setCanPause(false);
       if (outcome.ok) toast(done, "success");
+      else if (action.kind === "pause") toast(pauseFailureText(outcome), "error");
       else if (action.kind !== "spawn") toast(outcomeText(outcome), "error");
+      // A paused row comes either way: the follow stream prints it, or the polled source reads.
       source.changed(action.project);
       return outcome;
     },
@@ -107,6 +121,8 @@ export function FleetProvider({ children, source: given }: { children: ReactNode
       readHostIfStale,
       setHost,
       act,
+      canPause,
+      askPause,
       spawnOpen,
       openSpawn: (projectId?: string) => setSpawnOpen({ projectId }),
       closeSpawn: () => setSpawnOpen(null),
@@ -115,7 +131,7 @@ export function FleetProvider({ children, source: given }: { children: ReactNode
       allProjects,
       setAllProjects,
     }),
-    [source, state, backend, host, hostSetting, readHost, readHostIfStale, setHost, act, spawnOpen, liveCount, visible, allProjects],
+    [source, state, backend, host, hostSetting, readHost, readHostIfStale, setHost, act, canPause, askPause, spawnOpen, liveCount, visible, allProjects],
   );
   return <FleetContext.Provider value={value}>{children}</FleetContext.Provider>;
 }

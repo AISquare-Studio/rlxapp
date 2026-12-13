@@ -618,7 +618,7 @@ A 10 s grace covers output racing the read. So a quiet tmux fleet costs a `tmux 
 - It reports `%window-add`, `%window-close` and `%window-renamed` (and their `%unlinked-` forms), `%sessions-changed`, `%session-renamed` and `%exit`.
 - It runs only while the window shows. Hiding the window detaches it.
 
-**rlx calls** (all `--json`, every one with an explicit `--project=<id>` except `project list` and `config`):
+**rlx calls** (all `--json` but pause's help, every one with an explicit project except `project list`, `config` and that help: `--project=<id>`, or `-P <id>` for pause):
 
 | What | argv | Read from the answer |
 |---|---|---|
@@ -628,6 +628,8 @@ A 10 s grace covers output racing the read. So a quiet tmux fleet costs a `tmux 
 | Board | `board --project=<id>` | `tasks[]`: `id` string (required); `number` integer or null; `title`, `status` string (missing is empty; null fails); `role`, `claimed_by`, `updated_at`, `detail` string or null. `events[]`: `kind` string (missing is empty); `ts` string or null; `payload.text` string, read if present |
 | Stop | `fleet stop --project=<id> [--force] -- <label>` | the outcome |
 | Restart, and Resume of a paused agent | `fleet restart --project=<id> -- <label>` | the outcome |
+| Whether rlx pauses one agent | `fleet pause --help` (no `--json`; at most once per run) | exit 0, and its `Usage:` line naming a `label` positional after `pause` (any case) |
+| Pause one agent | `fleet pause <label> -P <id>` (rlx cdf875981; only where the help said so) | the outcome: `fleet stop <label>`'s receipt, the row paused |
 | Tell | `fleet tell --project=<id> -- <label> <text>` | the outcome |
 | Spawn | `fleet spawn --project=<id> [--label=…] [--task=…] [--account=…] [--prompt=…] <role>` | the outcome; `agent.label` or `label` to open the new agent |
 | Where new agents start | `config get fleet.host`, `config set fleet.host tmux\|rlxd` | `fleet.host` |
@@ -636,6 +638,7 @@ Any other key is ignored, so rlx may add keys. A key of the wrong type fails tha
 
 An outcome is the command's JSON with exit 0, or rlx's error object (`error`, `ref`, `hint`, `detail`, all strings, exit 1). The codes read:
 - `unknown_key` from `config get fleet.host`: rlx before 0.11.0, so tmux, unchangeable.
+- Exit 2 from a pause: rlx read the label as a usage error (an rlx before 0.11.0). The app's own `pause_unsupported` says "This rlx can't pause one agent; it needs rlx 0.11.0." and Pause is hidden for the run. A pause's other errors (`no_such_agent`; `fleet_error` for anything else pause refuses, a hand-over say; `fleet_unavailable` with no tmux) show as rlx wrote them: code, detail, then hint.
 - Every other code is shown as rlx wrote it: its `hint`, else its `detail`, else the code. `host_unavailable` (a spawn whose host can't be used; from rlx 0.11.0 #88 also a restart or resume, with the agent's label as `ref`) shows its hint verbatim: Spawn's at the top of its dialog, scrolled into view, and Restart's or Resume's in a toast, both whole on screen at 960x640 and 480x640. An error's toast stays until it is dismissed; any other goes after 4.5 s. `invalid_value` from `config set` shows its detail.
 
 **tmux calls** (every one with `-N` and the server's `-L <name>` or `-S <path>`, through the allowlist):
@@ -652,11 +655,18 @@ An outcome is the command's JSON with exit 0, or rlx's error object (`error`, `r
 
 **Actions, and what gates them.** The TUI's agent menu, through `rlx fleet …`:
 - Tell on an agent with a process.
+- Pause on an agent with a process, only where rlx pauses one agent (below).
 - Stop on a live, paused or exited agent.
 - Restart on every agent but a paused one.
-- Resume on a paused agent: rlx 0.10.2.1 resumes an agent with `fleet restart`.
+- Resume on a paused agent: rlx resumes an agent with `fleet restart`.
 
-Stop and Restart confirm (Stop offers Force); Resume and Tell don't. There is no Pause. rlx 0.10.2.1 has no CLI verb for one agent's pause (the TUI pauses an agent in-process), and `fleet pause` is the project-wide fleet-paused signal, not an agent's.
+Stop, Pause and Restart confirm (Stop offers Force); Resume and Tell don't.
+
+**Pause is one agent's, never a fleet's.** `rlx --json fleet pause <label> -P <id>` (rlx cdf875981, in 0.11.0) pauses ONE running agent as the TUI's Pause does: its process exits, and its label, task, worktree and session are kept. It sets no fleet-paused signal and leaves no auto-park mark, so a tell won't wake it; Resume (`fleet restart <label>`) starts it again. The app never sends `--all`, `--group`, `--managers`, `--force` or `--as`, and has no fleet-wide pause or resume.
+- *Why the label is mandatory.* On every rlx 0.10.x a bare `fleet pause` pauses the WHOLE fleet, the agents building this app included, and on 0.11.0 one without a label still does. So the one argv builder (`Action::Pause`, src-tauri/src/rlx/actions.rs) always puts the label, as its own word, before `-P <id>`, and refuses before rlx starts when the label is empty or isn't a label (a leading `-`, whitespace, a NUL), or the project id is missing. On 0.10.x that argv is click's "unexpected extra argument", exit 2, raised while parsing before anything runs.
+- *Detection, with no side effect.* rc builds of 0.11.0 still report `rlx --version` 0.10.4, so the version says nothing. The core asks `rlx fleet pause --help` instead (the same rlx and environment as the listings, killed past their 15 s), at most once per run: the first time a live agent's actions show, or a pause would go. It keeps the answer (`Shell::can_pause`, holding its lock while rlx answers, so concurrent askers share one call). Yes only when the help exits 0 and its `Usage:` line names a label positional after `pause`: typer 0.29, which rlx pins, prints `[label]`; click and older typer `[LABEL]`. Both versions' description says "label" too, so only the usage line counts. A help that fails, times out or names none is no: no Pause anywhere, and no pause is ever sent. Fixtures of both versions' help, rendered by typer, are in src-tauri/src/rlx/fixtures/.
+- *Belt and braces.* A pause that still exits 2 turns the answer to no for the run and hides Pause; nothing is retried.
+- *Gate.* Pause starts nothing, so like Stop it waits for no host; rlx's own refusal is shown as it wrote it. After a pause the row reads paused, by the follow stream or the polled source's read after the action, and Resume applies.
 
 Spawn, Restart and Resume start a process, so both the UI and the core refuse them unless the host they would start it on already runs. Otherwise the app would make rlx start the tmux server from inside the app.
 - Restart and Resume start the agent again on its OWN host, whatever `fleet.host` says (rlx 0.11.0's rule). A tmux agent needs the fleet's tmux server up. An rlxd agent goes: an rlx with rlxd agents starts rlxd detached from its caller (rlx #869). The core takes each agent's host from the last listing, and refuses an agent it didn't show (`not_listed`).

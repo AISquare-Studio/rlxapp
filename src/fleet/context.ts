@@ -5,7 +5,7 @@
 import { createContext, useContext } from "react";
 import { failureText } from "../terminal/types.ts";
 import type { FleetSource, FleetState, Presence } from "./source.ts";
-import type { ActionOutcome, FleetAction, FleetBackend, FleetProject, HostSetting } from "./types.ts";
+import { PAUSE_NEEDS, PAUSE_UNSUPPORTED, type ActionOutcome, type FleetAction, type FleetBackend, type FleetProject, type HostSetting } from "./types.ts";
 
 /** Where new agents start, and whether that host is running (so a spawn may go). */
 export interface SpawnHost {
@@ -34,6 +34,13 @@ export interface FleetContextValue {
   setHost(value: string): Promise<HostSetting | null>;
   /** Runs an action through rlx: a toast with what it did (or rlx's hint), then a read. */
   act(action: FleetAction, done: string): Promise<ActionOutcome>;
+  /**
+   * This rlx pauses ONE agent (`fleet pause <label>`): null until asked, false after a pause rlx
+   * couldn't read as one agent's (exit 2). Pause shows only while it is true.
+   */
+  canPause: boolean | null;
+  /** Asks, once for the window, whether rlx pauses one agent (the core asks rlx once per run). */
+  askPause(): void;
   spawnOpen: { projectId?: string } | null;
   openSpawn(projectId?: string): void;
   closeSpawn(): void;
@@ -66,6 +73,16 @@ export function currentPresence(): Presence {
 /** rlx's answer in words: its hint verbatim when it gave one. */
 export function outcomeText(outcome: ActionOutcome): string {
   return outcome.hint ?? outcome.detail ?? outcome.error ?? "rlx didn't say why.";
+}
+
+/**
+ * A refused pause as rlx wrote it: its code, its words, then its hint. The app's own "this rlx
+ * can't pause one agent" in its words alone.
+ */
+export function pauseFailureText(outcome: ActionOutcome): string {
+  if (outcome.error === PAUSE_UNSUPPORTED) return outcome.detail ?? PAUSE_NEEDS;
+  const said = [outcome.error, outcome.detail].filter(Boolean).join(": ") || "rlx didn't say why.";
+  return outcome.hint ? `${said} — ${outcome.hint}` : said;
 }
 
 export function failedOutcome(error: unknown): ActionOutcome {

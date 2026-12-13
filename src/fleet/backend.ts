@@ -3,7 +3,7 @@
  * Nothing here is made up; the browser preview's stand-in is ./preview.ts, and only the preview
  * and the tests use it.
  */
-import { nativeFleetAct, nativeFleetBoard, nativeFleetFollow, nativeFleetHost, nativeFleetRead, nativeFleetSetHost, nativeFleetUnfollow, nativeFleetUnwatch, nativeFleetWatch } from "../engine/adapter/native.ts";
+import { nativeFleetAct, nativeFleetBoard, nativeFleetCanPause, nativeFleetFollow, nativeFleetHost, nativeFleetRead, nativeFleetSetHost, nativeFleetUnfollow, nativeFleetUnwatch, nativeFleetWatch } from "../engine/adapter/native.ts";
 import { nativeTerminalBackend } from "../terminal/backend.ts";
 import type { FleetBackend } from "./types.ts";
 
@@ -14,6 +14,7 @@ export const nativeFleetBackend: FleetBackend = {
   follow: nativeFleetFollow,
   unfollow: nativeFleetUnfollow,
   act: nativeFleetAct,
+  canPause: nativeFleetCanPause,
   board: nativeFleetBoard,
   host: nativeFleetHost,
   setHost: nativeFleetSetHost,

@@ -113,6 +113,7 @@ function countingBackend(projects: FleetProject[]) {
       return Promise.resolve();
     },
     act: () => Promise.reject(new Error("not here")),
+    canPause: () => Promise.resolve(false),
     board: () => Promise.reject(new Error("not here")),
     host: () => Promise.resolve({ state: "unsupported" }),
     setHost: () => Promise.resolve({ state: "unsupported" }),

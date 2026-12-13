@@ -1,6 +1,6 @@
 /**
- * The fleet's small dialogs: a confirm for the actions that end an agent's process (Stop,
- * Restart), and Tell. Pause, Resume and Tell never confirm (the contract's lifecycle rules).
+ * The fleet's small dialogs: a confirm for the actions that end an agent's process (Stop, Pause,
+ * Restart), and Tell. Resume and Tell never confirm (the contract's lifecycle rules).
  */
 import { useState, type ReactNode } from "react";
 import { Modal } from "../ui/Modal.tsx";
@@ -84,6 +84,21 @@ export function StopDialog({ label, project, onStop, onClose, remove = false }: 
       </p>
       <p className="muted">
         Runs <code>rlx fleet stop{force ? " --force" : ""} {label}</code>.
+      </p>
+    </ConfirmDialog>
+  );
+}
+
+/**
+ * Pause's confirm, as Stop's: ONE agent's process exits and everything else of it is kept, so
+ * Resume (`fleet restart`) starts it again. Never the fleet's pause.
+ */
+export function PauseDialog({ label, onPause, onClose }: { label: string; onPause: () => void; onClose: () => void }) {
+  return (
+    <ConfirmDialog title={`Pause ${label}?`} confirm={`Pause ${label}`} onConfirm={onPause} onClose={onClose}>
+      <p>Its process exits; its label, task, worktree and session are kept. Resume starts it again.</p>
+      <p className="muted">
+        Runs <code>rlx fleet pause {label}</code>.
       </p>
     </ConfirmDialog>
   );

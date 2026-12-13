@@ -14,6 +14,9 @@
 //!   or ends a tmux server, rlxd or a pane. A spawn, restart or resume that would make rlx
 //!   start the tmux server from inside the app is refused ([`Shell::starts_on_a_running_host`]):
 //!   a restart or resume by the agent's own host, a spawn by `fleet.host`.
+//! - **Pause is one agent's.** `fleet pause <label>` goes only where rlx's own help says it
+//!   takes a LABEL ([`Shell::can_pause`], asked once per run); on rlx 0.10.x a bare `fleet pause`
+//!   pauses the whole fleet ([`actions`]).
 
 pub mod actions;
 pub mod follow;
@@ -27,7 +30,7 @@ use crate::terminal::backend::{
 use crate::terminal::fleet::{self, Ptys};
 use crate::terminal::tmux::control::{Notice, Watcher};
 use crate::terminal::{NO_RLX, Terminals, Tools};
-use actions::{Action, Board, BoardJson, HostSetting, Outcome};
+use actions::{Action, Board, BoardJson, HostSetting, Outcome, PAUSE_NEEDS, PAUSE_UNSUPPORTED};
 use follow::{Follow, FollowEvent, FollowStart};
 use listing::{FleetProject, ProjectEntry};
 use serde::{Deserialize, Serialize};
@@ -179,6 +182,11 @@ pub struct Shell {
     grace: Mutex<Option<u64>>,
     /// The follow stream's one child, while it runs.
     follow: Follow,
+    /// Whether this rlx pauses ONE agent (`fleet pause --help` names a LABEL): None until rlx
+    /// is asked, at most once per run. A pause that exits 2 sets it false for the run.
+    pause: Mutex<Option<bool>>,
+    /// How long `fleet pause --help` may take: LIST_LIMIT, unless a test set another.
+    pause_help_limit: Mutex<Option<Duration>>,
 }
 
 /// One project's agents, as its last answered read listed them.
@@ -761,8 +769,44 @@ impl Shell {
                     _ => Some(down()),
                 }
             }
-            Action::Stop { .. } | Action::Tell { .. } => None,
+            // Pause, like Stop, starts nothing: no host to wait for.
+            Action::Stop { .. } | Action::Tell { .. } | Action::Pause { .. } => None,
         }
+    }
+
+    /// Can this rlx pause ONE agent? `rlx fleet pause --help` (a read: the same rlx and tool
+    /// environment as the listings, killed past its limit) answers it with no side effect: yes
+    /// only when it exits 0 and its usage line names a LABEL. Asked at most once per run, the
+    /// first time the UI wants to know or a pause would go, and kept: the lock is held while
+    /// rlx answers, so a second caller waits for the one answer. Help that fails, times out or
+    /// lacks LABEL is no. With no rlx to ask, it is no, and nothing is kept.
+    ///
+    /// Never the version: rc builds of rlx 0.11.0 still report 0.10.4.
+    pub fn can_pause(&self, terminals: &Terminals) -> bool {
+        let mut known = lock(&self.pause);
+        if let Some(answer) = *known {
+            return answer;
+        }
+        if terminals.unconnected().is_some() {
+            return false;
+        }
+        let Ok(tools) = terminals.tools() else {
+            return false;
+        };
+        let Some(rlx) = tools.rlx else {
+            return false;
+        };
+        let limit = lock(&self.pause_help_limit).unwrap_or(LIST_LIMIT);
+        let answer = fleet::run_read(rlx, tools.tmux.env(), &actions::pause_help_argv(), limit)
+            .is_some_and(|reply| reply.ok() && actions::pause_takes_a_label(&reply.stdout));
+        *known = Some(answer);
+        answer
+    }
+
+    /// How long `fleet pause --help` may take (tests).
+    #[cfg(test)]
+    pub fn set_pause_help_limit(&self, limit: Duration) {
+        *lock(&self.pause_help_limit) = Some(limit);
     }
 
     /// Asks rlx to do `action`, and what it answered.
@@ -774,6 +818,12 @@ impl Shell {
         if let Some(refused) = self.starts_on_a_running_host(terminals, action) {
             return refused;
         }
+        let pause = matches!(action, Action::Pause { .. });
+        // A pause goes only where rlx's help said it takes a label: on rlx 0.10.x the label
+        // would be its usage error, and a bare `fleet pause` the whole fleet's.
+        if pause && !self.can_pause(terminals) {
+            return Outcome::failed(PAUSE_UNSUPPORTED, PAUSE_NEEDS);
+        }
         let tools = match terminals.tools() {
             Ok(tools) => tools,
             Err(error) => return Outcome::failed("unavailable", error.to_string()),
@@ -783,6 +833,13 @@ impl Shell {
             Err(error) => return Outcome::failed("unavailable", error.to_string()),
         };
         match fleet::run(rlx, tools.tmux.env(), &argv, ACTION_LIMIT) {
+            // Belt and braces: rlx read the label as a usage error after all (exit 2, raised
+            // while parsing, before anything ran). No pause for the rest of the run; nothing
+            // is retried.
+            Some(reply) if pause && reply.code == Some(2) => {
+                *lock(&self.pause) = Some(false);
+                Outcome::failed(PAUSE_UNSUPPORTED, PAUSE_NEEDS)
+            }
             Some(reply) => Outcome::read(reply.code, &reply.stdout),
             None => Outcome::failed(
                 "no_answer",
@@ -996,6 +1053,12 @@ pub async fn fleet_act<R: Runtime>(
         Ok(shell.act(terminals, &action))
     })
     .await
+}
+
+/// Whether this rlx pauses one agent: asked of rlx once per run ([`Shell::can_pause`]).
+#[tauri::command]
+pub async fn fleet_can_pause<R: Runtime>(app: AppHandle<R>) -> Result<bool, TerminalError> {
+    blocking(app, |shell, terminals| Ok(shell.can_pause(terminals))).await
 }
 
 #[tauri::command]

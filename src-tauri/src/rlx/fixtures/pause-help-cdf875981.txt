@@ -1,0 +1,34 @@
+                                                                                
+ Usage: rlx fleet pause [OPTIONS] [label]                                       
+                                                                                
+ Pause the fleet: set its `fleet-paused` signal, so its manager spawns nothing, 
+ and exit every running agent of it as `fleet stop` does — keeping each one's   
+ label, task claim, worktree, account and session for `fleet resume`. An agent  
+ that already exited is left as it is. `--group` pauses a group's members and   
+ its parent, `--all` every project; `--managers` the managers alone. Exits 1    
+ when any agent failed.                                                         
+                                                                                
+ With a LABEL, that one agent alone, as the fleet view's Pause does: it exits,  
+ keeping the same,                                                              
+ and reads `paused`; the fleet's signal is not set. `fleet restart <label>`     
+ resumes it.                                                                    
+                                                                                
+╭─ Arguments ──────────────────────────────────────────────────────────────────╮
+│   label      <str>  One running agent to pause, its fleet not (not with      │
+│                     --all, --group or --managers); `fleet restart <label>`   │
+│                     resumes it.                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ Options ────────────────────────────────────────────────────────────────────╮
+│ --project   -P      PROJECT  Project by codename, name or id prefix          │
+│                              (default: the active project).                  │
+│ --group             <str>    Every project of this group and its parent (a   │
+│                              project group with a parent).                   │
+│ --all               <bool>   Every project's fleet, not one (not with        │
+│                              --project or --group).                          │
+│ --managers          <bool>   The managers alone, not their teams.            │
+│ --force             <bool>   With a label: kill without the agent's graceful │
+│                              exit command.                                   │
+│ --as                SESSION  Acting session id (a manager passes its own).   │
+│ --help      -h      <bool>   Show this message and exit.                     │
+╰──────────────────────────────────────────────────────────────────────────────╯
+

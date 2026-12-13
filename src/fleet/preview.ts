@@ -4,10 +4,11 @@
  * app every fleet view comes from rlx (./backend.ts).
  *
  * The browser checks pick its situation through `window.rlxPreviewFleet` (e2e/web/helpers.ts):
- * no fleet server, a `fleet.host` setting, or a spawn that rlx refuses with host_unavailable.
+ * no fleet server, a `fleet.host` setting, a spawn that rlx refuses with host_unavailable, or an
+ * rlx that can't pause one agent.
  */
 import { PREVIEW_PTY, previewTerminalBackend } from "../terminal/backend.ts";
-import type { ActionOutcome, Board, FleetAgent, FleetBackend, FleetLine, FleetProject, HostSetting, WatchNotice } from "./types.ts";
+import { PAUSE_NEEDS, PAUSE_UNSUPPORTED, PROCESS_STATES, type ActionOutcome, type Board, type FleetAgent, type FleetBackend, type FleetLine, type FleetProject, type HostSetting, type WatchNotice } from "./types.ts";
 
 export interface PreviewFleetOptions {
   /** The fleet's tmux server runs (default true). */
@@ -20,6 +21,12 @@ export interface PreviewFleetOptions {
   restartHint?: string;
   /** No projects at all. */
   empty?: boolean;
+  /** rlx pauses one agent (`fleet pause <label>`, rlx 0.11.0); default true. */
+  pause?: boolean;
+  /** Its help names a label, yet the pause exits 2 (the core's answer to that). */
+  pauseExit2?: boolean;
+  /** rlx refuses a pause with this error (shown as rlx wrote it). */
+  pauseRefusal?: { error: string; detail: string; hint?: string };
 }
 
 /** The hint the preview's refused spawn shows (as rlx would word one). */
@@ -124,6 +131,7 @@ export function previewFleetBackend(options: PreviewFleetOptions = {}): FleetBac
   let host: HostSetting = options.host ?? { state: "unsupported" };
   let projects = options.empty ? [] : seed();
   let next = 10;
+  let canPause = options.pause ?? true;
   const listeners = new Set<(notice: WatchNotice) => void>();
   // As the core gates them: a spawn by fleet.host, a restart or resume by the agent's own host.
   const spawnHostRunning = () => server || (host.state === "set" && host.value === "rlxd");
@@ -167,6 +175,24 @@ export function previewFleetBackend(options: PreviewFleetOptions = {}): FleetBac
           notify();
           return Promise.resolve(ok({ killed: true }));
         }
+        case "pause": {
+          // As the core does: never without a label, never where rlx can't pause one agent.
+          if (!action.label || !action.project) return Promise.resolve(failed("refused", "That label can't be sent to rlx."));
+          if (!canPause || options.pauseExit2) {
+            canPause = false;
+            return Promise.resolve(failed(PAUSE_UNSUPPORTED, PAUSE_NEEDS));
+          }
+          if (options.pauseRefusal) {
+            const { error, detail, hint } = options.pauseRefusal;
+            return Promise.resolve(failed(error, detail, hint ?? null));
+          }
+          const a = find(action.project, action.label);
+          if (!a || !PROCESS_STATES.has(a.state)) return Promise.resolve(failed("no_such_agent", `no running agent '${action.label}'`));
+          const pausedAt = new Date().toISOString();
+          set(action.project, action.label, { state: "paused", target: null, pausedAt, detail: null });
+          notify();
+          return Promise.resolve(ok({ agent: { label: action.label, paused_at: pausedAt }, claims_released: [], release_failed: [], killed: false, marked_only: false }));
+        }
         case "restart":
         case "resume":
           set(action.project, action.label, { state: "working", pausedAt: null, endedAt: null, exitStatus: null, detail: null });
@@ -188,6 +214,7 @@ export function previewFleetBackend(options: PreviewFleetOptions = {}): FleetBac
         }
       }
     },
+    canPause: () => Promise.resolve(canPause),
     board: () => Promise.resolve(structuredClone(BOARD)),
     host: () => Promise.resolve(host),
     setHost(value) {

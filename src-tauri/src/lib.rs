@@ -252,6 +252,7 @@ pub fn run() {
             rlx::fleet_follow,
             rlx::fleet_unfollow,
             rlx::fleet_act,
+            rlx::fleet_can_pause,
             rlx::fleet_board,
             rlx::fleet_host,
             rlx::fleet_set_host,
@@ -515,13 +516,15 @@ mod tests {
                 "allow-terminal-resize",
                 "allow-terminal-ack",
                 "allow-terminal-close",
-                // The fleet shell (src/fleet/): rlx's fleet, board, actions and fleet.host.
+                // The fleet shell (src/fleet/): rlx's fleet, board, actions (and whether it
+                // pauses one agent) and fleet.host.
                 "allow-fleet-read",
                 "allow-fleet-watch",
                 "allow-fleet-unwatch",
                 "allow-fleet-follow",
                 "allow-fleet-unfollow",
                 "allow-fleet-act",
+                "allow-fleet-can-pause",
                 "allow-fleet-board",
                 "allow-fleet-host",
                 "allow-fleet-set-host",
