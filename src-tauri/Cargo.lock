@@ -2983,8 +2983,8 @@ dependencies = [
 
 [[package]]
 name = "rlxd-client"
-version = "0.10.3"
-source = "git+https://github.com/AISquare-Studio/rlx?rev=ae0b85617febbf98414dd5cf6d405f4d0be46b23#ae0b85617febbf98414dd5cf6d405f4d0be46b23"
+version = "0.10.4"
+source = "git+https://github.com/AISquare-Studio/rlx?rev=6a989231b31fc652a20748021aaf808c81cf51ff#6a989231b31fc652a20748021aaf808c81cf51ff"
 dependencies = [
  "libc",
  "rlxd-proto",
@@ -2995,8 +2995,8 @@ dependencies = [
 
 [[package]]
 name = "rlxd-proto"
-version = "0.10.3"
-source = "git+https://github.com/AISquare-Studio/rlx?rev=ae0b85617febbf98414dd5cf6d405f4d0be46b23#ae0b85617febbf98414dd5cf6d405f4d0be46b23"
+version = "0.10.4"
+source = "git+https://github.com/AISquare-Studio/rlx?rev=6a989231b31fc652a20748021aaf808c81cf51ff#6a989231b31fc652a20748021aaf808c81cf51ff"
 dependencies = [
  "schemars 1.2.3",
  "serde",

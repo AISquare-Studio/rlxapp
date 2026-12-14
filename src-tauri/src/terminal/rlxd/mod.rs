@@ -14,7 +14,8 @@
 //! 3. With no rlxd serving the home, it says [`conn::NOT_RUNNING`] and starts nothing; an rlxd
 //!    too old for PTYs, or of another protocol, is [`conn::NEEDS`].
 //! 4. A PTY is resized only by the explicit ⋯ action ([`TerminalBackend::resize`]), never
-//!    because a view is small.
+//!    because a view is small: a plain `pty.resize` ([`resize_params`]), never
+//!    `unless_owned`, and never `pty.claim_size`.
 //! 5. ([`super::Terminals`]) A view opens only a PTY the last agent list showed.
 //! 6. Typing is `pty.write {text | keys | paste}`: keys by tmux's names (as TmuxBackend sends
 //!    them), a paste as a paste. A write over 128 KiB is refused whole, never split: a split
@@ -23,10 +24,18 @@
 //!    and `pty.exited`. It starts from `pty.screen` with history, as tmux's view starts from
 //!    its capture, and output already in a screen (by `seq`) is dropped. Every screen is asked
 //!    for whole: its trailing spaces and the program's modes, with the main screen under an
-//!    alternate one ([`screen_params`], [`subscribe_params`]). A fresh snapshot
-//!    mid-stream (rlxd's own catch-up) is a new screen; a `daemon.gap` is a resync. The view's
-//!    ack and high-water contract is tmux's ([`HIGH_WATER`]): a view that falls behind is sent
-//!    nothing more, then a fresh screen once it has acknowledged what it was sent.
+//!    alternate one ([`screen_params`], [`subscribe_params`]). A `daemon.gap` is a resync. The
+//!    view's ack and high-water contract is tmux's ([`HIGH_WATER`]): a view that falls behind is
+//!    sent nothing more, then a fresh screen once it has acknowledged what it was sent.
+//! 8. A fresh snapshot mid-stream (the PTY's new size, whoever gave it, or rlxd's catch-up for
+//!    a stream that lagged) carries no history. It is drawn at once, so the view follows the
+//!    size live, and the view is then owed its history ([`Owed`]): once the snapshots have
+//!    stopped for [`QUIET`] (or [`CAP`] after the first of a steady run), it is redrawn once
+//!    from `pty.screen` with history, as a resync is ([`refetch`]). A snapshot the view
+//!    already has (its seq not past the last screen's, at the same size) is dropped, so one
+//!    landing after a resync can't wipe the history that drew. A refetch that fails leaves the
+//!    snapshot and the view goes on; an exited snapshot ends the view with no refetch after
+//!    it; closing or ending the view drops a pending one, and its thread ends with it.
 
 pub mod conn;
 pub mod screen;
@@ -45,13 +54,15 @@ use conn::{Closer, Conn, Frame, NEEDS, Refusal};
 use rlxd_client::Home;
 use rlxd_client::proto::{
     Data, ErrorBody, Event, MAX_PTY_WRITE, Params, PtyExited, PtyInfo, PtyList, PtyOutput,
-    PtyScreen, PtyScreenParams, PtySubscribeParams, check_pty_key_name, codes, event_types,
+    PtyResizeParams, PtyScreen, PtyScreenParams, PtySubscribeParams, check_pty_key_name, codes,
+    event_types,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::time::{Duration, Instant};
 
 /// What the screen says when there is no home to find rlxd at.
 pub const NO_HOME: &str = "No rlx home: set RLX_HOME, or give this user a home directory.";
@@ -96,10 +107,18 @@ fn refused(error: ErrorBody) -> TerminalError {
     }
 }
 
+/// How long the snapshots of a size change must have stopped before the view asks for its
+/// history again: rlxd sends one at most every 100 ms while a window's edge is dragged.
+const QUIET: Duration = Duration::from_millis(250);
+/// The longest a steady run of snapshots puts that off, counted from the run's first.
+const CAP: Duration = Duration::from_secs(2);
+
 /// One open view.
 struct View {
     pty: PtyId,
     state: Mutex<ViewState>,
+    /// Wakes the view's [`refetch`], which waits on `state`, when the view is closed or ended.
+    wake: Condvar,
     /// Shuts the stream's connection, so its reader ends.
     closer: Closer,
     /// Its stream has ended (the PTY's program, or the stream): it holds no connection.
@@ -107,10 +126,43 @@ struct View {
     over: AtomicBool,
 }
 
+impl View {
+    /// Closed by the app: nothing more is sent, not even an end, and a pending refetch is
+    /// dropped (its thread ends).
+    fn close(&self) {
+        {
+            let mut state = lock(&self.state);
+            state.closed = true;
+            state.owed = None;
+        }
+        self.wake.notify_all();
+    }
+}
+
+/// The view shows a mid-stream snapshot, which has no history: it is owed its screen with
+/// history ([`refetch`]).
+#[derive(Clone, Copy, Debug)]
+struct Owed {
+    /// The first snapshot since the view last had its history.
+    since: Instant,
+    /// The latest.
+    last: Instant,
+}
+
+impl Owed {
+    /// When the history is asked for: once the snapshots have stopped for [`QUIET`], and at
+    /// most [`CAP`] after the first.
+    fn due(self) -> Instant {
+        (self.last + QUIET).min(self.since + CAP)
+    }
+}
+
 struct ViewState {
     sink: Sink,
     /// Output up to this seq is in the last screen the view was sent.
     after: u64,
+    /// The last screen's size, `(cols, rows)`.
+    size: (u16, u16),
     carry: Utf8Carry,
     unacked: usize,
     lagging: bool,
@@ -118,18 +170,42 @@ struct ViewState {
     closed: bool,
     /// Its end has been sent.
     ended: bool,
+    /// The last screen was a mid-stream snapshot, and no screen with history has come since.
+    owed: Option<Owed>,
+    /// The view's [`refetch`] thread is running: there is at most one.
+    refetching: bool,
 }
 
 impl ViewState {
-    /// A whole screen: the view is reset to it, and caught up.
+    /// A fresh state for a view that is sent `sink` its events, from a screen at `after` of
+    /// `size`.
+    fn new(sink: Sink, after: u64, size: (u16, u16)) -> Self {
+        Self {
+            sink,
+            after,
+            size,
+            carry: Utf8Carry::default(),
+            unacked: 0,
+            lagging: false,
+            closed: false,
+            ended: false,
+            owed: None,
+            refetching: false,
+        }
+    }
+
+    /// A whole screen with its history (`pty.screen`'s): the view is reset to it, caught up,
+    /// and owed nothing.
     fn screen(&mut self, screen: &PtyScreen) {
         if self.closed || self.ended {
             return;
         }
         self.after = screen.seq;
+        self.size = (screen.cols, screen.rows);
         self.carry.clear();
         self.unacked = 0;
         self.lagging = false;
+        self.owed = None;
         (self.sink)(ViewEvent::Screen {
             cols: screen.cols,
             rows: screen.rows,
@@ -142,6 +218,39 @@ impl ViewState {
                 screen.error.as_deref(),
             ));
         }
+    }
+
+    /// A fresh `pty.snapshot` mid-stream: a screen without history. One the view already has
+    /// (its seq not past the last screen's, at the same size) is dropped: drawn again it would
+    /// only drop the history the view shows. Any other is drawn at once, so the view follows a
+    /// new size live, and the view is then owed its history, unless the snapshot ended it.
+    /// Returns whether it is owed.
+    fn snapshot(&mut self, snapshot: &PtyScreen) -> bool {
+        if self.closed || self.ended {
+            return false;
+        }
+        let had = snapshot.seq <= self.after && (snapshot.cols, snapshot.rows) == self.size;
+        if had {
+            if snapshot.exited {
+                self.end(screen::ended(
+                    snapshot.status,
+                    snapshot.signal,
+                    snapshot.error.as_deref(),
+                ));
+            }
+            return false;
+        }
+        let since = self.owed.map(|owed| owed.since);
+        self.screen(snapshot);
+        if self.ended {
+            return false;
+        }
+        let now = Instant::now();
+        self.owed = Some(Owed {
+            since: since.unwrap_or(now),
+            last: now,
+        });
+        true
     }
 
     /// Output the PTY wrote, unless the last screen has it or the view is behind. Returns
@@ -166,11 +275,13 @@ impl ViewState {
         false
     }
 
+    /// The view's end, with its reason: a pending refetch is dropped.
     fn end(&mut self, reason: String) {
         if self.closed || self.ended {
             return;
         }
         self.ended = true;
+        self.owed = None;
         (self.sink)(ViewEvent::Ended { reason });
     }
 }
@@ -264,20 +375,13 @@ impl Shared {
     }
 }
 
-/// `value`'s fields, as a request's params.
-fn object(value: Value) -> Params {
-    match value {
-        Value::Object(map) => map,
-        _ => Params::new(),
-    }
-}
-
 /// `pty.screen`'s params for `pty`: the screen with [`screen::SEED_HISTORY`] lines of history,
 /// asked for whole, as tmux's seed captures a pane. `keep_trailing_spaces` (rlx 0.11.0 #92)
 /// keeps each row's trailing spaces, as `capture-pane -e -p -N` does, so a cell an SGR
 /// coloured at a row's end isn't dropped; `include_modes` (#95) adds the modes the program set
 /// and the main screen under an alternate one ([`screen::seed`]). An rlxd from before them
-/// ignores both.
+/// ignores both. Never `limit`: it keeps only the FIRST rows of what would be printed, so a
+/// view (opened, resynced or refetched) would get its oldest history and not its screen.
 fn screen_params(pty: &PtyId) -> Result<Params, TerminalError> {
     let params = PtyScreenParams::new(pty.as_str())
         .map_err(|e| TerminalError::Rlxd(format!("pty.screen: {e}")))?
@@ -296,6 +400,15 @@ fn subscribe_params(pty: &PtyId) -> Result<Params, TerminalError> {
         .with_keep_trailing_spaces(true)
         .with_include_modes(true);
     params_of("pty.subscribe", &params)
+}
+
+/// `pty.resize`'s params: the explicit Fit, a person's click, which always works. A plain
+/// resize, exactly `{pty_id, cols, rows}`: never `unless_owned` (which leaves a size another
+/// client owns alone), and the app never claims a size (`pty.claim_size` is off the allowlist).
+fn resize_params(pty: &PtyId, cols: u16, rows: u16) -> Result<Params, TerminalError> {
+    let params = PtyResizeParams::new(pty.as_str(), cols.clamp(10, 1000), rows.clamp(4, 1000))
+        .map_err(|e| TerminalError::Rlxd(format!("pty.resize: {e}")))?;
+    params_of("pty.resize", &params)
 }
 
 /// rlxd-proto's params for `method`, as a request's.
@@ -318,6 +431,8 @@ fn read<T: serde::de::DeserializeOwned>(data: Data) -> Result<T, TerminalError> 
 #[derive(Debug, PartialEq, Eq)]
 enum Step {
     Go,
+    /// A snapshot was drawn: the view is owed its history ([`refetch_later`]).
+    Refetch,
     /// Output was lost: the view needs a screen.
     Resync,
     /// Nothing more will come.
@@ -327,11 +442,13 @@ enum Step {
 fn step(view: &View, event: Event) -> Step {
     match event.r#type.as_str() {
         event_types::PTY_SNAPSHOT => match read::<PtyScreen>(event.data) {
-            Ok(screen) => {
+            Ok(snapshot) => {
                 let mut state = lock(&view.state);
-                state.screen(&screen);
+                let owed = state.snapshot(&snapshot);
                 if state.ended {
                     Step::End(String::new())
+                } else if owed {
+                    Step::Refetch
                 } else {
                     Step::Go
                 }
@@ -360,15 +477,96 @@ fn step(view: &View, event: Event) -> Step {
         // rlxd sends a pty stream a fresh snapshot instead of a gap, but a gap means output
         // was lost all the same.
         event_types::DAEMON_GAP => Step::Resync,
+        // pty.resized (a pty.subscribe stream is sent the snapshot instead), and any event or
+        // key this app doesn't know: nothing changes.
         _ => Step::Go,
     }
 }
 
+/// Where a view's [`refetch`] gets its screen with history: rlxd's `pty.screen`
+/// ([`from_rlxd`]), or a test's.
+type Fetch = Box<dyn Fn(&PtyId) -> Result<PtyScreen, TerminalError> + Send>;
+
+/// `pty.screen` with history ([`Shared::screen`]), on the backend's request connection while
+/// the backend lives.
+fn from_rlxd(shared: Weak<Shared>) -> Fetch {
+    Box::new(move |pty| match shared.upgrade() {
+        Some(shared) => shared.screen(pty),
+        None => Err(TerminalError::Rlxd("the view's backend has closed".into())),
+    })
+}
+
+/// Starts `view`'s [`refetch`] when the view is owed its history and none runs: at most one
+/// per view, so its `pty.screen` requests never pile up.
+fn refetch_later(view: &Arc<View>, fetch: impl FnOnce() -> Fetch) {
+    {
+        let mut state = lock(&view.state);
+        if state.refetching || state.owed.is_none() || state.closed || state.ended {
+            return;
+        }
+        state.refetching = true;
+    }
+    let fetch = fetch();
+    let refetcher = view.clone();
+    let spawned = std::thread::Builder::new()
+        .name("rlxd-pty-refetch".into())
+        .spawn(move || refetch(&refetcher, &*fetch));
+    if spawned.is_err() {
+        // As a refetch that failed: the snapshot stays, and the view goes on.
+        let mut state = lock(&view.state);
+        state.refetching = false;
+        state.owed = None;
+    }
+}
+
+/// A view's refetch: it waits until the history it is owed is due ([`Owed::due`]; the wait
+/// starts over while snapshots keep coming), then redraws the view once from `fetch`, as a
+/// resync does, holding the view's state across the request (output the screen has is dropped,
+/// and what comes after it drawn once). It ends as soon as nothing is owed: a screen with
+/// history came meanwhile (a resync, Fit's), or the view was closed or ended, which wake it.
+///
+/// A view that fell behind is owed nothing more here: the resync it gets once it has
+/// acknowledged what it was sent has the history. A request that fails, or a screen older than
+/// the view's, leaves the snapshot, and the view goes on.
+fn refetch(view: &View, fetch: &dyn Fn(&PtyId) -> Result<PtyScreen, TerminalError>) {
+    let mut state = lock(&view.state);
+    loop {
+        if state.closed || state.ended {
+            break;
+        }
+        let Some(owed) = state.owed else {
+            break;
+        };
+        let now = Instant::now();
+        let due = owed.due();
+        if now < due {
+            state = match view.wake.wait_timeout(state, due - now) {
+                Ok((state, _)) => state,
+                Err(poisoned) => poisoned.into_inner().0,
+            };
+            continue;
+        }
+        state.owed = None;
+        if state.lagging {
+            continue;
+        }
+        if let Ok(screen) = fetch(&view.pty)
+            && screen.seq >= state.after
+        {
+            state.screen(&screen);
+        }
+    }
+    state.owed = None;
+    state.refetching = false;
+}
+
 /// A view's reader: its stream's events until it ends or the view is closed. It never waits
 /// on the view (sinks don't block), so rlxd never sees this app as a slow client. Ended, it
-/// holds no connection ([`Shared::over`]), though the view stays open until the app closes it.
+/// holds no connection ([`Shared::over`]), though the view stays open until the app closes it;
+/// a pending refetch ends with it.
 fn follow(conn: Conn, view: Arc<View>, shared: Weak<Shared>) {
     read_stream(conn, &view, &shared);
+    view.wake.notify_all();
     if let Some(shared) = shared.upgrade() {
         shared.over(&view);
     }
@@ -376,7 +574,7 @@ fn follow(conn: Conn, view: Arc<View>, shared: Weak<Shared>) {
 
 /// [`follow`]'s loop: the stream's events, until it ends (the view is sent its end) or the
 /// view is closed.
-fn read_stream(mut conn: Conn, view: &View, shared: &Weak<Shared>) {
+fn read_stream(mut conn: Conn, view: &Arc<View>, shared: &Weak<Shared>) {
     let reason = loop {
         let frame = conn.read();
         if lock(&view.state).closed {
@@ -391,6 +589,7 @@ fn read_stream(mut conn: Conn, view: &View, shared: &Weak<Shared>) {
             }
             Ok(Frame::Event(event)) => match step(view, event) {
                 Step::Go => {}
+                Step::Refetch => refetch_later(view, || from_rlxd(shared.clone())),
                 Step::End(reason) => break reason,
                 Step::Resync => {
                     let Some(shared) = shared.upgrade() else {
@@ -492,15 +691,12 @@ impl TerminalBackend for RlxdBackend {
             pty: pty.clone(),
             closer: stream.closer(),
             over: AtomicBool::new(false),
-            state: Mutex::new(ViewState {
+            wake: Condvar::new(),
+            state: Mutex::new(ViewState::new(
                 sink,
-                after: snapshot.seq,
-                carry: Utf8Carry::default(),
-                unacked: 0,
-                lagging: false,
-                closed: false,
-                ended: false,
-            }),
+                snapshot.seq,
+                (snapshot.cols, snapshot.rows),
+            )),
         });
         let id = {
             let mut inner = lock(&self.shared.inner);
@@ -579,13 +775,12 @@ impl TerminalBackend for RlxdBackend {
 
     fn resize(&self, view: ViewId, cols: u16, rows: u16) -> Result<(), TerminalError> {
         let view = self.view(view)?;
-        let params = object(json!({
-            "pty_id": view.pty.as_str(),
-            "cols": cols.clamp(10, 1000),
-            "rows": rows.clamp(4, 1000),
-        }));
-        self.shared.call("pty.resize", params)?;
-        // The view follows: a fresh screen at the new size.
+        self.shared
+            .call("pty.resize", resize_params(&view.pty, cols, rows)?)?;
+        // The view follows: a fresh screen at the new size, with its history. rlxd also sends
+        // the stream a snapshot of the new size (an older one sends none): one that lands
+        // before this screen is drawn and then owed nothing, and one that lands after it, the
+        // same screen, is dropped (ViewState::snapshot).
         self.shared.resync(&view)
     }
 
@@ -605,7 +800,7 @@ impl TerminalBackend for RlxdBackend {
         let Some(view) = lock(&self.shared.inner).views.remove(&view) else {
             return;
         };
-        lock(&view.state).closed = true;
+        view.close();
         // Its stream's connection closes; rlxd and the PTY go on as they were.
         view.closer.close();
         self.shared.release();
@@ -620,7 +815,7 @@ impl Drop for RlxdBackend {
             .map(|(_, v)| v)
             .collect();
         for view in views {
-            lock(&view.state).closed = true;
+            view.close();
             view.closer.close();
         }
         lock(&self.shared.control).take();
@@ -645,6 +840,25 @@ mod unit_tests {
         );
     }
 
+    #[test]
+    fn fit_is_a_plain_resize_never_unless_owned() {
+        let pty = PtyId::parse(ID).unwrap();
+        assert_eq!(
+            Value::Object(resize_params(&pty, 100, 30).unwrap()),
+            json!({"pty_id": ID, "cols": 100, "rows": 30})
+        );
+        // Clamped to what rlxd takes, and what a view can show.
+        assert_eq!(
+            Value::Object(resize_params(&pty, 2, 1).unwrap()),
+            json!({"pty_id": ID, "cols": 10, "rows": 4})
+        );
+        assert_eq!(
+            Value::Object(resize_params(&pty, 5000, 5000).unwrap()),
+            json!({"pty_id": ID, "cols": 1000, "rows": 1000})
+        );
+    }
+
+    /// A view whose last screen is at `after`, 80x24.
     fn view(after: u64) -> (Arc<View>, mpsc::Receiver<ViewEvent>) {
         let (tx, rx) = mpsc::channel();
         let tx = Mutex::new(tx);
@@ -655,15 +869,8 @@ mod unit_tests {
             pty: PtyId::parse("0123456789abcdef0123456789abcdef").unwrap(),
             closer: Closer::none(),
             over: AtomicBool::new(false),
-            state: Mutex::new(ViewState {
-                sink,
-                after,
-                carry: Utf8Carry::default(),
-                unacked: 0,
-                lagging: false,
-                closed: false,
-                ended: false,
-            }),
+            wake: Condvar::new(),
+            state: Mutex::new(ViewState::new(sink, after, (80, 24))),
         });
         (view, rx)
     }
@@ -715,7 +922,7 @@ mod unit_tests {
         lock(&v.state).unacked = 99;
         assert_eq!(
             step(&v, snapshot(20, "after a slow patch\n", false)),
-            Step::Go
+            Step::Refetch
         );
         assert!(
             matches!(rx.try_recv().unwrap(), ViewEvent::Screen { cols: 80, rows: 24, ref data } if data.starts_with("after a slow patch"))
@@ -749,7 +956,10 @@ mod unit_tests {
                 "bracketed_paste": true, "focus_events": false, "extended_keys": 0
             }
         });
-        assert_eq!(step(&v, event(9, "pty.snapshot", data.take())), Step::Go);
+        assert_eq!(
+            step(&v, event(9, "pty.snapshot", data.take())),
+            Step::Refetch
+        );
         let Ok(ViewEvent::Screen { data, .. }) = rx.try_recv() else {
             panic!("a screen");
         };
@@ -803,6 +1013,342 @@ mod unit_tests {
         assert_eq!(step(&v, output(1, "x")), Step::Go);
         lock(&v.state).end("gone".into());
         assert!(rx.try_recv().is_err());
+    }
+
+    /// A snapshot of `cols` x `rows` at `seq`, as rlxd sends a stream when the PTY's size
+    /// changes: no history.
+    fn sized(seq: u64, cols: u16, rows: u16) -> Event {
+        let data = json!({
+            "pty_id": ID, "text": format!("now {seq}\n"), "cursor": {"x": 0, "y": 1, "visible": true},
+            "cols": cols, "rows": rows, "alternate": false, "history": 40, "exited": false,
+            "seq": seq
+        });
+        event(seq, "pty.snapshot", data)
+    }
+
+    /// `pty.screen`'s reply with history, at `seq`, `cols` x `rows`.
+    fn with_history(seq: u64, cols: u16, rows: u16) -> PtyScreen {
+        serde_json::from_value(json!({
+            "pty_id": ID, "text": format!("history 1\nhistory 2\nnow {seq}\n"),
+            "cursor": {"x": 0, "y": 1, "visible": true}, "cols": cols, "rows": rows,
+            "alternate": false, "history": 2, "exited": false, "seq": seq
+        }))
+        .unwrap()
+    }
+
+    /// A stand-in for rlxd's `pty.screen` with history: it answers with the PTY as the last
+    /// snapshot fed showed it (its seq and size), its history above, and counts the asks.
+    #[derive(Clone)]
+    struct Fake {
+        pty: Arc<Mutex<(u64, u16, u16)>>,
+        asked: Arc<Mutex<Vec<Instant>>>,
+        fails: Arc<AtomicBool>,
+    }
+
+    impl Fake {
+        fn new(seq: u64) -> Self {
+            Self {
+                pty: Arc::new(Mutex::new((seq, 80, 24))),
+                asked: Arc::default(),
+                fails: Arc::default(),
+            }
+        }
+
+        fn fetch(&self) -> Fetch {
+            let me = self.clone();
+            Box::new(move |_| {
+                lock(&me.asked).push(Instant::now());
+                if me.fails.load(Ordering::SeqCst) {
+                    return Err(TerminalError::Rlxd("rlxd did not answer".into()));
+                }
+                let (seq, cols, rows) = *lock(&me.pty);
+                Ok(with_history(seq, cols, rows))
+            })
+        }
+
+        fn asked(&self) -> Vec<Instant> {
+            lock(&self.asked).clone()
+        }
+
+        /// One event of the stream, as the view's reader takes it ([`read_stream`]): a
+        /// snapshot also tells the stand-in what the PTY now is.
+        fn feed(&self, view: &Arc<View>, event: Event) -> Step {
+            if event.r#type == "pty.snapshot" {
+                let d = &event.data;
+                let size = |k: &str| d[k].as_u64().unwrap() as u16;
+                *lock(&self.pty) = (event.seq, size("cols"), size("rows"));
+            }
+            let step = step(view, event);
+            if step == Step::Refetch {
+                refetch_later(view, || self.fetch());
+            }
+            step
+        }
+    }
+
+    /// The screens a view was sent, as (cols, rows, with history), and whether it ended.
+    fn screens(rx: &mpsc::Receiver<ViewEvent>) -> (Vec<(u16, u16, bool)>, bool) {
+        let mut screens = Vec::new();
+        let mut ended = false;
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                ViewEvent::Screen { cols, rows, data } => {
+                    screens.push((cols, rows, data.contains("history 1")));
+                }
+                ViewEvent::Ended { .. } => ended = true,
+                ViewEvent::Output { .. } => {}
+            }
+        }
+        (screens, ended)
+    }
+
+    /// Waits until `view`'s refetch thread has ended, or fails after `limit`.
+    fn refetch_ends(view: &View, limit: Duration) {
+        let start = Instant::now();
+        while lock(&view.state).refetching {
+            assert!(
+                start.elapsed() < limit,
+                "the refetch thread is still running"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_snapshot_mid_stream_is_drawn_then_redrawn_with_history_once_the_snapshots_stop() {
+        let (v, rx) = view(10);
+        let fake = Fake::new(10);
+        let start = Instant::now();
+        assert_eq!(fake.feed(&v, sized(20, 100, 30)), Step::Refetch);
+        // Drawn at once, at its size, without history; nothing asked yet.
+        assert_eq!(screens(&rx), (vec![(100, 30, false)], false));
+        assert!(fake.asked().is_empty());
+        // Once the snapshots have stopped for QUIET: redrawn once, with history.
+        let Ok(ViewEvent::Screen { cols, rows, data }) = rx.recv_timeout(CAP) else {
+            panic!("no redraw with history");
+        };
+        assert_eq!((cols, rows), (100, 30));
+        assert!(data.starts_with("history 1"), "{data:?}");
+        let asked = fake.asked();
+        assert_eq!(asked.len(), 1);
+        assert!(
+            asked[0] - start >= QUIET,
+            "asked after {:?}",
+            asked[0] - start
+        );
+        refetch_ends(&v, Duration::from_secs(1));
+        // From the screen's seq on, as ever: output it has is dropped, what follows is drawn.
+        assert_eq!(fake.feed(&v, output(20, "in it")), Step::Go);
+        assert_eq!(fake.feed(&v, output(21, "after")), Step::Go);
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            ViewEvent::Output {
+                data: "after".into()
+            }
+        );
+        std::thread::sleep(QUIET * 2);
+        assert_eq!(fake.asked().len(), 1, "one refetch only");
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn ten_snapshots_in_a_second_make_one_refetch() {
+        let (v, rx) = view(0);
+        let fake = Fake::new(0);
+        // A drag: ten sizes, one every 60 ms (rlxd sends at most one every 100 ms).
+        for i in 1..=10u16 {
+            assert_eq!(
+                fake.feed(&v, sized(u64::from(i) * 3, 80 + i, 24 + i)),
+                Step::Refetch
+            );
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        assert!(fake.asked().is_empty(), "asked during the drag");
+        refetch_ends(&v, CAP);
+        std::thread::sleep(QUIET * 2);
+        assert_eq!(fake.asked().len(), 1);
+        let (shown, ended) = screens(&rx);
+        assert!(!ended);
+        // Each snapshot drawn as it came, then the last size once more, with history.
+        assert_eq!(shown.len(), 11, "{shown:?}");
+        assert!(shown[..10].iter().all(|s| !s.2));
+        assert_eq!(shown[10], (90, 34, true));
+    }
+
+    #[test]
+    fn a_run_of_snapshots_that_never_stops_still_refetches_at_the_cap() {
+        let (v, rx) = view(0);
+        let fake = Fake::new(0);
+        let start = Instant::now();
+        let mut seq = 0;
+        // One every 50 ms for well past the cap: never quiet for QUIET.
+        while start.elapsed() < CAP + Duration::from_millis(600) {
+            seq += 1;
+            let cols = 80 + (seq % 2) as u16;
+            assert_eq!(fake.feed(&v, sized(seq, cols, 24)), Step::Refetch);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let asked = fake.asked();
+        assert_eq!(asked.len(), 1, "one refetch during the run, at the cap");
+        let at = asked[0] - start;
+        assert!(
+            at >= CAP && at < CAP + Duration::from_millis(400),
+            "refetched after {at:?}"
+        );
+        // The run stops: the snapshots since the cap's refetch are redrawn with history once.
+        refetch_ends(&v, CAP);
+        assert_eq!(fake.asked().len(), 2);
+        let (shown, _) = screens(&rx);
+        assert!(shown.last().unwrap().2, "the last screen has history");
+    }
+
+    #[test]
+    fn a_view_closed_or_ended_while_its_refetch_waits_makes_none() {
+        // Closed: the refetch's thread ends at once, and asks nothing.
+        let (v, rx) = view(0);
+        let fake = Fake::new(0);
+        assert_eq!(fake.feed(&v, sized(5, 100, 30)), Step::Refetch);
+        assert!(lock(&v.state).refetching);
+        v.close();
+        refetch_ends(&v, QUIET / 2);
+        std::thread::sleep(QUIET * 2);
+        assert!(fake.asked().is_empty());
+        assert_eq!(screens(&rx), (vec![(100, 30, false)], false));
+
+        // Ended (the PTY's exit on the stream): the same.
+        let (v, rx) = view(0);
+        let fake = Fake::new(0);
+        assert_eq!(fake.feed(&v, sized(5, 100, 30)), Step::Refetch);
+        let exited = event(6, "pty.exited", json!({"pty_id": ID, "status": 0}));
+        let Step::End(reason) = fake.feed(&v, exited) else {
+            panic!("the exit ends the stream");
+        };
+        // As the reader ends a view (read_stream, then follow).
+        lock(&v.state).end(reason);
+        v.wake.notify_all();
+        refetch_ends(&v, QUIET / 2);
+        std::thread::sleep(QUIET * 2);
+        assert!(fake.asked().is_empty());
+        assert_eq!(screens(&rx), (vec![(100, 30, false)], true));
+    }
+
+    #[test]
+    fn a_snapshot_the_view_already_has_is_dropped() {
+        let (v, rx) = view(10);
+        let fake = Fake::new(10);
+        // Its seq not past the last screen's, at the same size: not drawn, nothing owed.
+        assert_eq!(fake.feed(&v, sized(10, 80, 24)), Step::Go);
+        assert_eq!(fake.feed(&v, sized(9, 80, 24)), Step::Go);
+        assert!(rx.try_recv().is_err());
+        assert!(lock(&v.state).owed.is_none());
+
+        // Fit's resync drew the screen with history at the new size; rlxd's snapshot of that
+        // size lands after it, no later: dropped, and the history stays.
+        lock(&v.state).screen(&with_history(20, 100, 30));
+        assert_eq!(screens(&rx), (vec![(100, 30, true)], false));
+        assert_eq!(fake.feed(&v, sized(20, 100, 30)), Step::Go);
+        assert!(rx.try_recv().is_err());
+        assert!(!lock(&v.state).refetching);
+
+        // No later, but at another size: drawn (the view follows the size), and owed.
+        assert_eq!(fake.feed(&v, sized(20, 120, 40)), Step::Refetch);
+        assert_eq!(screens(&rx), (vec![(120, 40, false)], false));
+        v.close();
+
+        // One it has that says the program ended: not drawn again, and the view ends.
+        let (v, rx) = view(10);
+        let mut data = sized(10, 80, 24).data;
+        data.insert("exited".into(), json!(true));
+        data.insert("status".into(), json!(0));
+        assert!(matches!(
+            fake.feed(&v, event(10, "pty.snapshot", Value::Object(data))),
+            Step::End(_)
+        ));
+        assert_eq!(screens(&rx), (vec![], true));
+    }
+
+    #[test]
+    fn a_failed_refetch_leaves_the_snapshot_and_the_view_goes_on() {
+        let (v, rx) = view(10);
+        let fake = Fake::new(10);
+        fake.fails.store(true, Ordering::SeqCst);
+        assert_eq!(fake.feed(&v, sized(20, 100, 30)), Step::Refetch);
+        refetch_ends(&v, CAP);
+        assert_eq!(fake.asked().len(), 1);
+        // The snapshot stays, the view isn't ended, and nothing more is asked.
+        assert_eq!(screens(&rx), (vec![(100, 30, false)], false));
+        let s = lock(&v.state);
+        assert!(!s.ended && s.owed.is_none());
+        drop(s);
+        assert_eq!(fake.feed(&v, output(21, "after")), Step::Go);
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            ViewEvent::Output {
+                data: "after".into()
+            }
+        );
+        std::thread::sleep(QUIET * 2);
+        assert_eq!(fake.asked().len(), 1);
+        // The next size change is owed its history again, and gets it.
+        fake.fails.store(false, Ordering::SeqCst);
+        assert_eq!(fake.feed(&v, sized(30, 90, 30)), Step::Refetch);
+        refetch_ends(&v, CAP);
+        assert_eq!(screens(&rx), (vec![(90, 30, false), (90, 30, true)], false));
+    }
+
+    #[test]
+    fn an_exited_snapshot_ends_the_view_with_no_refetch_after_it() {
+        let (v, rx) = view(0);
+        let fake = Fake::new(0);
+        let mut data = sized(5, 100, 30).data;
+        data.insert("exited".into(), json!(true));
+        data.insert("status".into(), json!(3));
+        assert_eq!(
+            fake.feed(&v, event(5, "pty.snapshot", Value::Object(data))),
+            Step::End(String::new())
+        );
+        // Its last screen shows, and the view ends with its reason.
+        assert!(matches!(rx.try_recv(), Ok(ViewEvent::Screen { .. })));
+        assert_eq!(
+            rx.try_recv(),
+            Ok(ViewEvent::Ended {
+                reason: "The agent's program ended (exit status 3).".into()
+            })
+        );
+        assert!(!lock(&v.state).refetching);
+        std::thread::sleep(QUIET * 2);
+        assert!(fake.asked().is_empty());
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn pty_resized_and_an_unknown_event_or_key_change_nothing() {
+        let (v, rx) = view(10);
+        let fake = Fake::new(10);
+        let resized = event(
+            11,
+            "pty.resized",
+            json!({"pty_id": ID, "cols": 120, "rows": 40}),
+        );
+        assert_eq!(fake.feed(&v, resized), Step::Go);
+        let unknown = event(12, "pty.someday", json!({"pty_id": ID, "what": 1}));
+        assert_eq!(fake.feed(&v, unknown), Step::Go);
+        assert!(rx.try_recv().is_err());
+        let s = lock(&v.state);
+        assert_eq!((s.after, s.size, s.refetching), (10, (80, 24), false));
+        assert!(s.owed.is_none());
+        drop(s);
+        std::thread::sleep(QUIET * 2);
+        assert!(fake.asked().is_empty());
+        // A snapshot with keys this app doesn't read (size_owner, and one from later) is read.
+        let mut data = sized(13, 100, 30).data;
+        data.insert("size_owner".into(), json!("rlx-tui"));
+        data.insert("someday".into(), json!({"x": 1}));
+        assert_eq!(
+            fake.feed(&v, event(13, "pty.snapshot", Value::Object(data))),
+            Step::Refetch
+        );
+        v.close();
     }
 
     #[test]

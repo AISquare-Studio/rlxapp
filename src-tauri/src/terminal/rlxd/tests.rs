@@ -561,6 +561,284 @@ fn resize_sizes_the_pty_and_the_view_follows() {
     backend.close(view);
 }
 
+/// How many numbered lines the resize tests' PTY prints.
+const LINES: u32 = 400;
+
+/// A PTY that prints `line 1` to `line LINES`, one every few ms (so a resize lands while it
+/// prints), then `done`, and waits.
+fn numbered_lines() -> String {
+    format!(
+        "i=0; while [ $i -lt {LINES} ]; do i=$((i+1)); echo \"line $i\"; sleep 0.005; done; \
+         echo done; exec sleep 600"
+    )
+}
+
+/// `text` without its escape sequences (CSI, and ESC with one more character).
+fn plain(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\x1b' {
+            out.push(c);
+            continue;
+        }
+        if chars.next_if_eq(&'[').is_some() {
+            // Parameters and intermediates, up to the final byte.
+            for c in chars.by_ref() {
+                if ('@'..='~').contains(&c) {
+                    break;
+                }
+            }
+        } else {
+            chars.next();
+        }
+    }
+    out
+}
+
+/// The numbers of the `line N` rows in `text`, in order.
+fn numbers(text: &str) -> Vec<u32> {
+    plain(text)
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("line ")?.parse().ok())
+        .collect()
+}
+
+/// Whether the view has settled at `cols` x `rows` after the PTY's size changed: its last
+/// screen is at that size and has the PTY's history from its first line (the refetch drew it,
+/// or a resync), and the program's `done` has been shown.
+fn settled(s: &Shown, cols: u16, rows: u16) -> bool {
+    s.screens.last().is_some_and(|(c, r, data)| {
+        (*c, *r) == (cols, rows)
+            && numbers(data).first() == Some(&1)
+            && (data.contains("done") || s.output.contains("done"))
+    })
+}
+
+/// Opens a view of a fresh [`numbered_lines`] PTY once it has printed past a screen (so it has
+/// history), before it is done.
+fn view_of_numbered_lines(
+    rlxd: &TestRlxd,
+    backend: &RlxdBackend,
+) -> (
+    PtyTarget,
+    crate::terminal::backend::ViewId,
+    std::sync::mpsc::Receiver<ViewEvent>,
+    Shown,
+) {
+    let pty = rlxd.spawn(&numbered_lines());
+    eventually(LIMIT, "the pty printed past a screen", || {
+        numbers(&rlxd.screen(&pty).text)
+            .last()
+            .is_some_and(|n| *n >= 40)
+    });
+    let (sink, rx) = recorder();
+    let view = backend.open(&pty, sink).unwrap();
+    let mut shown = Shown::default();
+    shown.until(&rx, LIMIT, |s| !s.screens.is_empty());
+    let first = numbers(&shown.screens[0].2);
+    assert_eq!(first.first(), Some(&1), "the first screen has the history");
+    assert!(
+        !shown.screens[0].2.contains("done"),
+        "the program is still printing when the view opens"
+    );
+    (pty, view, rx, shown)
+}
+
+/// The view, settled at `cols` x `rows`, shows every line once: a fresh terminal of that size
+/// written what it was sent ([`TestRlxd::replay`]) holds `line 1` to `line LINES` in order,
+/// none twice and none lost, in its history and on its screen, and shows what the agent's
+/// terminal shows.
+fn every_line_once(rlxd: &TestRlxd, shown: &Shown, pty: &PtyTarget, cols: u16, rows: u16) {
+    let replay = rlxd.replay(&view_bytes(shown), cols, rows);
+    eventually(LIMIT, "the replay printed", || {
+        rlxd.screen(&replay).text.contains("done")
+    });
+    let all = rlxd.screen_with_history(&replay);
+    assert_eq!((all.cols, all.rows), (cols, rows));
+    assert_eq!(
+        numbers(&all.text),
+        (1..=LINES).collect::<Vec<_>>(),
+        "every line once, in order: {:?}",
+        all.text
+    );
+    shows_the_same(rlxd, &replay, pty);
+}
+
+/// The size changed while the program was still printing: it hasn't said `done`.
+fn still_printing(rlxd: &TestRlxd, pty: &PtyTarget) {
+    let now = rlxd.screen(pty).text;
+    assert!(
+        !now.contains("done"),
+        "the size changed after the output: {now:?}"
+    );
+}
+
+/// The screens a view was sent that carry the PTY's history from its first line.
+fn with_history(shown: &Shown) -> usize {
+    shown
+        .screens
+        .iter()
+        .filter(|(_, _, data)| numbers(data).first() == Some(&1))
+        .count()
+}
+
+#[test]
+fn another_client_s_resize_is_followed_and_the_view_keeps_its_history_and_every_line_once() {
+    let Some(rlxd) = TestRlxd::start() else {
+        return;
+    };
+    let backend = rlxd.backend();
+    let (pty, view, rx, mut shown) = view_of_numbered_lines(&rlxd, &backend);
+    // A second client (rlx's TUI, or `rlxd attach`) resizes the PTY while it prints.
+    rlxd.call(
+        "pty.resize",
+        serde_json::json!({"pty_id": pty.pty_id.as_str(), "cols": 100, "rows": 30}),
+    );
+    still_printing(&rlxd, &pty);
+    shown.until(&rx, 2 * LIMIT, |s| settled(s, 100, 30));
+    assert!(shown.ended.is_none());
+    // rlxd's snapshot of the new size was drawn first, without history.
+    assert!(
+        shown
+            .screens
+            .iter()
+            .any(|(c, r, d)| (*c, *r) == (100, 30) && numbers(d).first() != Some(&1)),
+        "no snapshot of the new size: {:?}",
+        shown.screens.iter().map(|s| (s.0, s.1)).collect::<Vec<_>>()
+    );
+    every_line_once(&rlxd, &shown, &pty, 100, 30);
+    backend.close(view);
+    eventually(LIMIT, "no tui client", || rlxd.tui_clients() == 0);
+}
+
+#[test]
+fn a_drag_of_ten_sizes_in_under_a_second_ends_at_the_last_with_the_history() {
+    let Some(rlxd) = TestRlxd::start() else {
+        return;
+    };
+    let backend = rlxd.backend();
+    let (pty, view, rx, mut shown) = view_of_numbered_lines(&rlxd, &backend);
+    let before = with_history(&shown);
+    // rlx's TUI, its window's edge dragged: it claims each size on its own connection.
+    let mut tui = rlxd.cli();
+    let start = Instant::now();
+    for i in 1..=10u16 {
+        let params =
+            serde_json::json!({"pty_id": pty.pty_id.as_str(), "cols": 80 + i, "rows": 24 + i});
+        let reply = tui
+            .request("pty.claim_size", params.as_object().cloned().unwrap())
+            .unwrap();
+        assert!(reply.is_ok(), "{}", reply.line);
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    assert!(start.elapsed() < Duration::from_secs(1), "a drag under 1 s");
+    still_printing(&rlxd, &pty);
+    shown.until(&rx, 2 * LIMIT, |s| settled(s, 90, 34));
+    assert!(shown.ended.is_none());
+    // Redrawn with history once after the drag (twice at most, on a machine slow enough to
+    // pause the drag for longer than the quiet time), never once per size.
+    let refetched = with_history(&shown) - before;
+    assert!(
+        (1..=2).contains(&refetched),
+        "{refetched} redraws with history"
+    );
+    every_line_once(&rlxd, &shown, &pty, 90, 34);
+    drop(tui);
+    backend.close(view);
+}
+
+#[test]
+fn fit_is_followed_and_the_view_keeps_its_history_and_every_line_once() {
+    let Some(rlxd) = TestRlxd::start() else {
+        return;
+    };
+    let backend = rlxd.backend();
+    let (pty, view, rx, mut shown) = view_of_numbered_lines(&rlxd, &backend);
+    // ⋯ → Fit, while it prints: the PTY is sized, and the view redrawn with its history.
+    backend.resize(view, 100, 30).unwrap();
+    still_printing(&rlxd, &pty);
+    let listed = rlxd.list();
+    assert_eq!((listed[0].cols, listed[0].rows), (100, 30));
+    shown.until(&rx, 2 * LIMIT, |s| settled(s, 100, 30));
+    assert!(shown.ended.is_none());
+    every_line_once(&rlxd, &shown, &pty, 100, 30);
+    backend.close(view);
+    eventually(LIMIT, "no tui client", || rlxd.tui_clients() == 0);
+}
+
+#[test]
+fn a_pty_killed_right_at_the_start_ends_the_view() {
+    let Some(rlxd) = TestRlxd::start() else {
+        return;
+    };
+    let pty = rlxd.spawn(&numbered_lines());
+    let backend = rlxd.backend();
+    let (sink, rx) = recorder();
+    let view = backend.open(&pty, sink).unwrap();
+    rlxd.kill(&pty);
+    let mut shown = Shown::default();
+    shown.until(&rx, LIMIT, |s| s.ended.is_some());
+    assert!(!shown.screens.is_empty());
+    let reason = shown.ended.clone().unwrap();
+    assert!(
+        reason.starts_with("The agent's program ended")
+            || reason.starts_with("The agent's terminal is gone"),
+        "{reason}"
+    );
+    // Nothing is held, and nothing comes after the end.
+    eventually(LIMIT, "no tui client", || rlxd.tui_clients() == 0);
+    assert!(!backend.connected());
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(rx.try_recv().is_err());
+    backend.close(view);
+}
+
+#[test]
+fn a_pty_killed_while_its_view_is_far_behind_ends_the_view() {
+    let script = "stty -echo; printf ready; read line; head -c 5000000 /dev/zero | tr '\\0' x; \
+        echo; exec sleep 600";
+    let Some(rlxd) = TestRlxd::start() else {
+        return;
+    };
+    let pty = rlxd.spawn(script);
+    printed(&rlxd, &pty, "ready");
+    let backend = rlxd.backend();
+    let (sink, rx) = recorder();
+    let view = backend.open(&pty, sink).unwrap();
+    let mut shown = Shown::default();
+    shown.until(&rx, LIMIT, |s| !s.screens.is_empty());
+    backend
+        .write(
+            view,
+            Input::Text {
+                data: "go\r".into(),
+            },
+        )
+        .unwrap();
+    // Nothing is acknowledged: the view falls behind, and is sent nothing more.
+    let mut sent = 0;
+    let start = Instant::now();
+    while sent <= HIGH_WATER - (1 << 20) {
+        assert!(start.elapsed() < 3 * LIMIT, "only {sent} units came");
+        if let Ok(ViewEvent::Output { data }) = rx.recv_timeout(Duration::from_secs(1)) {
+            sent += data.encode_utf16().count();
+        }
+    }
+    rlxd.kill(&pty);
+    let mut shown = Shown::default();
+    shown.until(&rx, 3 * LIMIT, |s| s.ended.is_some());
+    let reason = shown.ended.clone().unwrap();
+    assert!(
+        reason.starts_with("The agent's program ended")
+            || reason.starts_with("The agent's terminal is gone"),
+        "{reason}"
+    );
+    eventually(LIMIT, "no tui client", || rlxd.tui_clients() == 0);
+    assert!(!backend.connected());
+    backend.close(view);
+}
+
 #[test]
 fn opening_a_view_never_resizes_the_pty() {
     let Some(rlxd) = TestRlxd::start() else {

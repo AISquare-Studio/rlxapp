@@ -192,6 +192,13 @@ impl TestRlxd {
         serde_json::from_value(self.call("pty.screen", params)).unwrap()
     }
 
+    /// `pty`'s screen with all the history it holds (at most the cap, 50,000 lines): what a
+    /// terminal shows and what it scrolled off.
+    pub fn screen_with_history(&self, pty: &PtyTarget) -> PtyScreen {
+        let params = json!({"pty_id": pty.pty_id.as_str(), "scrollback": 50_000});
+        serde_json::from_value(self.call("pty.screen", params)).unwrap()
+    }
+
     /// `status`: rlxd's pid, and the connections open by role (`clients.tui` is the app's).
     pub fn status(&self) -> Value {
         self.call("status", json!({}))
