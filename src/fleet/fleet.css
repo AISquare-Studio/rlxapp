@@ -1,0 +1,694 @@
+/* The fleet shell (src/fleet/): the sidebar, the Fleet screen, a project, an agent and its
+   terminal. Design tokens only (rule-calm-design): calm, dense, one border width, no accent bars;
+   a state is a small dot, green only for working, red only for needs-you and lost. */
+
+/* ---- the sidebar ------------------------------------------------------------------------ */
+.fleet-sidebar {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--rlx-space-3);
+}
+
+.fleet-tree {
+  flex: 1;
+  min-width: 0;
+}
+
+.fleet-tree__head {
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-1);
+  padding: 0 0 var(--rlx-space-1) var(--rlx-space-2);
+}
+
+.fleet-tree__title {
+  font-weight: 600;
+}
+
+.fleet-tree__live {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--rlx-text-sm);
+  white-space: nowrap;
+}
+
+.fleet-tree__head .is-reading {
+  opacity: 0.5;
+}
+
+.fleet-tree__spawn {
+  color: var(--rlx-muted);
+}
+
+.fleet-tree__spawn:hover {
+  color: var(--rlx-foreground);
+}
+
+.fleet-tree__note {
+  margin: var(--rlx-space-1) var(--rlx-space-2);
+  font-size: var(--rlx-text-sm);
+  overflow-wrap: anywhere;
+}
+
+.fleet-tree__projects,
+.fleet-agents,
+.fleet-cards,
+.team-strip,
+.board__tasks,
+.board__events {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.fleet-project {
+  margin-top: var(--rlx-space-2);
+}
+
+.fleet-tree__more {
+  margin: var(--rlx-space-2) 0 0;
+  padding: var(--rlx-space-1) var(--rlx-space-2);
+  border: 0;
+  background: none;
+  font-size: var(--rlx-text-sm);
+  cursor: pointer;
+}
+
+.fleet-tree__more:hover {
+  color: var(--rlx-foreground);
+}
+
+.fleet-row {
+  width: 100%;
+  min-width: 0;
+  min-height: calc(var(--rlx-row) - 6px);
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-2);
+  border: 0;
+  border-radius: var(--rlx-radius-sm);
+  background: transparent;
+  text-align: left;
+}
+
+.fleet-row--project {
+  gap: 0;
+}
+
+.fleet-row--agent {
+  padding: 0 var(--rlx-space-2) 0 var(--rlx-space-6);
+  cursor: pointer;
+}
+
+.fleet-row:hover,
+.fleet-row--project:has(.fleet-row__main:hover) {
+  background: var(--rlx-hover-bg);
+}
+
+.fleet-row.is-active {
+  background: var(--rlx-selection-bg);
+}
+
+.fleet-row__fold {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--rlx-radius-xs);
+  background: none;
+  color: var(--rlx-muted);
+  cursor: pointer;
+}
+
+.fleet-row__main {
+  flex: 1;
+  min-width: 0;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  gap: var(--rlx-space-2);
+  padding: 0 var(--rlx-space-1) 0 0;
+  border: 0;
+  background: none;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.fleet-row__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fleet-row__slot {
+  flex: none;
+  font-size: var(--rlx-text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+/* An agent on rlxd: small, muted, by its name (tmux, the default, isn't marked). */
+.fleet-row__host {
+  flex: none;
+  font-family: var(--rlx-font-mono);
+  font-size: var(--rlx-text-sm);
+}
+
+/* The project's ⋯ shows on hover or focus; always where there is no hover. */
+.fleet-row__menu {
+  flex: none;
+  opacity: 0;
+}
+
+.fleet-row--project:hover .fleet-row__menu,
+.fleet-row__menu:focus-within {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .fleet-row__menu {
+    opacity: 1;
+  }
+}
+
+.fleet-count {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--rlx-space-1);
+  color: var(--rlx-muted);
+  font-size: var(--rlx-text-sm);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.fleet-count--attention::before,
+.fleet-count--limited::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--rlx-error);
+}
+
+.fleet-count--limited::before {
+  background: var(--rlx-warning);
+}
+
+.fleet-foot {
+  padding-top: var(--rlx-space-2);
+  border-top: var(--rlx-border-width) solid var(--rlx-border-color);
+}
+
+/* ---- role icons and state chips --------------------------------------------------------- */
+.role-icon {
+  flex: none;
+  display: inline-flex;
+  color: var(--rlx-muted);
+}
+
+.fleet-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--rlx-space-1);
+  padding: 0 var(--rlx-space-2);
+  border-radius: var(--rlx-radius-pill);
+  background: var(--rlx-chip-bg);
+  color: var(--rlx-foreground);
+  font-size: var(--rlx-text-sm);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.fleet-chip::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--rlx-border-strong);
+}
+
+.fleet-chip--compact {
+  padding: 0;
+  background: none;
+  color: var(--rlx-muted);
+  font-weight: 500;
+}
+
+.fleet-chip--working::before {
+  background: var(--rlx-success);
+}
+
+.fleet-chip--waiting::before {
+  background: var(--rlx-primary);
+}
+
+.fleet-chip--attention::before,
+.fleet-chip--lost::before {
+  background: var(--rlx-error);
+}
+
+.fleet-chip--limited::before {
+  background: var(--rlx-warning);
+}
+
+.fleet-chip--paused,
+.fleet-chip--exited,
+.fleet-chip--unknown {
+  color: var(--rlx-muted);
+}
+
+/* ---- the centre: the Fleet screen ------------------------------------------------------- */
+.fleet-screen--narrow {
+  min-height: 100%;
+}
+
+.fleet-summary {
+  margin: 0 0 var(--rlx-space-4);
+}
+
+.fleet-section + .fleet-section {
+  margin-top: var(--rlx-space-6);
+}
+
+.fleet-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--rlx-space-2);
+}
+
+.fleet-card {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--rlx-space-1) var(--rlx-space-2);
+  padding: var(--rlx-space-3);
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  border-radius: var(--rlx-radius-md);
+  background: var(--rlx-surface);
+  text-align: left;
+  cursor: pointer;
+}
+
+.fleet-card:hover {
+  background: var(--rlx-hover-bg);
+}
+
+.fleet-card__name {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fleet-card__where {
+  flex-basis: 100%;
+  font-size: var(--rlx-text-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.no-fleet {
+  max-width: 560px;
+  margin: var(--rlx-space-6) auto;
+  text-align: center;
+}
+
+.no-fleet h2 {
+  margin: 0 0 var(--rlx-space-2);
+  font-size: var(--rlx-text-lg);
+}
+
+.copy-command {
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--rlx-space-2);
+  margin: var(--rlx-space-2) 0;
+  padding: var(--rlx-space-1) var(--rlx-space-1) var(--rlx-space-1) var(--rlx-space-3);
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  border-radius: var(--rlx-radius-sm);
+  background: var(--rlx-panel);
+}
+
+.copy-command code {
+  min-width: 0;
+  overflow-x: auto;
+  user-select: all;
+  -webkit-user-select: all;
+}
+
+/* A command wraps between its words, or in a path after a '/' (a <wbr> between the pieces):
+   a piece stays whole, and one wider than the box scrolls. */
+.copy-command__piece {
+  white-space: nowrap;
+}
+
+code {
+  font-family: var(--rlx-font-mono);
+}
+
+/* ---- a project and an agent ------------------------------------------------------------ */
+.team-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--rlx-space-1);
+  margin-bottom: var(--rlx-space-3);
+}
+
+.team-strip__agent {
+  max-width: 100%;
+  min-height: calc(var(--rlx-row) - 8px);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--rlx-space-2);
+  padding: 0 var(--rlx-space-2);
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  border-radius: var(--rlx-radius-pill);
+  background: var(--rlx-surface);
+  cursor: pointer;
+}
+
+.team-strip__agent:hover {
+  background: var(--rlx-hover-bg);
+}
+
+.team-strip__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.manager-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--rlx-space-2) var(--rlx-space-3);
+  margin-bottom: var(--rlx-space-2);
+}
+
+.manager-line__who {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--rlx-space-2);
+  font-weight: 600;
+}
+
+.manager-line__detail {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--rlx-text-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.manager-line__actions {
+  display: inline-flex;
+  gap: var(--rlx-space-2);
+  margin-left: auto;
+}
+
+.manager-line .fleet-note {
+  flex-basis: 100%;
+}
+
+.manager-empty p {
+  margin: 0 0 var(--rlx-space-3);
+}
+
+.agent-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--rlx-space-1) var(--rlx-space-3);
+  margin: calc(-1 * var(--rlx-space-4)) 0 var(--rlx-space-3);
+  color: var(--rlx-muted);
+  font-size: var(--rlx-text-sm);
+}
+
+.agent-facts > span {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-facts__mono {
+  font-family: var(--rlx-font-mono);
+}
+
+.agent-details {
+  flex-basis: 100%;
+}
+
+.agent-details > summary,
+.board-task summary,
+.board__fold > summary {
+  cursor: pointer;
+}
+
+.agent-details[open] > summary {
+  margin-bottom: var(--rlx-space-2);
+}
+
+.fleet-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--rlx-space-1) var(--rlx-space-4);
+  margin: 0;
+}
+
+.fleet-facts dt {
+  color: var(--rlx-muted);
+}
+
+.fleet-facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--rlx-foreground);
+}
+
+.project-settings .settings__section {
+  margin-top: var(--rlx-space-6);
+}
+
+.link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--rlx-primary);
+  cursor: pointer;
+}
+
+.fleet-note {
+  margin: 0 0 var(--rlx-space-2);
+  font-size: var(--rlx-text-sm);
+}
+
+/* ---- the board -------------------------------------------------------------------------- */
+.board__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--rlx-space-2);
+  margin-bottom: var(--rlx-space-2);
+}
+
+.board__group {
+  margin-top: var(--rlx-space-4);
+}
+
+.board__title {
+  margin: 0 0 var(--rlx-space-2);
+  font-size: var(--rlx-text-md);
+  font-weight: 600;
+}
+
+.board-task summary {
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: var(--rlx-space-2);
+  padding: var(--rlx-space-1) var(--rlx-space-2);
+  border-radius: var(--rlx-radius-sm);
+  list-style: none;
+}
+
+.board-task summary::-webkit-details-marker {
+  display: none;
+}
+
+.board-task summary:hover {
+  background: var(--rlx-hover-bg);
+}
+
+.board-task__number {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.board-task__title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.board-task__who {
+  flex: none;
+  max-width: 30%;
+  font-size: var(--rlx-text-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.board-task__body {
+  padding: 0 var(--rlx-space-2) var(--rlx-space-3);
+}
+
+.board-task__body p {
+  margin: var(--rlx-space-1) 0;
+  font-size: var(--rlx-text-sm);
+  overflow-wrap: anywhere;
+}
+
+.board-task__detail {
+  max-height: 320px;
+  overflow: auto;
+  margin: 0;
+  padding: var(--rlx-space-3);
+  border-radius: var(--rlx-radius-sm);
+  background: var(--rlx-panel);
+  font-family: var(--rlx-font-mono);
+  font-size: var(--rlx-text-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.board__events li {
+  padding: var(--rlx-space-1) var(--rlx-space-2);
+  font-size: var(--rlx-text-sm);
+  overflow-wrap: anywhere;
+}
+
+/* ---- dialogs ---------------------------------------------------------------------------- */
+.fleet-dialog p {
+  margin: 0 0 var(--rlx-space-2);
+  overflow-wrap: anywhere;
+}
+
+.fleet-form .field {
+  margin: var(--rlx-space-2) 0;
+  min-width: 0;
+}
+
+.fleet-form__row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 0 var(--rlx-space-3);
+}
+
+.fleet-form__help {
+  margin: 0;
+  font-size: var(--rlx-text-sm);
+}
+
+.fleet-textarea {
+  width: 100%;
+  font-family: var(--rlx-font-mono);
+}
+
+/* rlx's refusal heads the Spawn form (above the fields), so it's seen without scrolling. */
+.fleet-refusal {
+  white-space: pre-wrap;
+}
+
+/* ---- the terminal under a screen's header ---------------------------------------------- */
+.main--fill {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: var(--rlx-space-4) var(--rlx-space-6) var(--rlx-space-4);
+}
+
+.main--fill > * {
+  flex: none;
+}
+
+.main--fill > .deck {
+  flex: 1;
+  min-height: 0;
+}
+
+.main--fill .center-nav {
+  margin-bottom: var(--rlx-space-4);
+}
+
+.main--fill .agent-facts {
+  margin-top: calc(-1 * var(--rlx-space-2));
+}
+
+.deck {
+  display: flex;
+  flex-direction: column;
+}
+
+.deck__head {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--rlx-space-2);
+  margin-bottom: var(--rlx-space-1);
+}
+
+.deck__hint {
+  font-size: var(--rlx-text-sm);
+  white-space: nowrap;
+}
+
+.deck__views {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.deck__empty p {
+  margin: 0 0 var(--rlx-space-2);
+}
+
+/* One side at a time below 720 px (the TUI below 70 columns): a tighter centre. */
+@media (max-width: 720px) {
+  .main {
+    padding: var(--rlx-space-4);
+  }
+
+  .main--fill {
+    padding: var(--rlx-space-3);
+  }
+
+  .deck__hint {
+    display: none;
+  }
+}

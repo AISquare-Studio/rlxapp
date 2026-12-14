@@ -1,0 +1,136 @@
+{
+  "version": 1,
+  "widgets": [
+    {
+      "id": "clock",
+      "title": "Clock",
+      "description": "The local time and date, with an optional second time zone.",
+      "keywords": ["time", "date", "time zone", "timezone", "world clock", "12-hour", "24-hour"],
+      "size": "s",
+      "ticks": "minute",
+      "config": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "hour12": { "type": "boolean", "default": false, "title": "12-hour clock" },
+          "zone": { "type": "string", "format": "time-zone", "minLength": 1, "maxLength": 64, "title": "Second time zone", "description": "An IANA time zone, like Europe/London" },
+          "zoneLabel": { "type": "string", "minLength": 1, "maxLength": 24, "title": "Its label", "description": "Shown next to the second time, like London" }
+        },
+        "required": []
+      },
+      "state": { "type": "null" }
+    },
+    {
+      "id": "timer",
+      "title": "Timer",
+      "description": "A countdown with start, pause and reset. It keeps running on other dashboards and while the window is hidden.",
+      "keywords": ["countdown", "timer", "minutes", "kitchen timer"],
+      "size": "s",
+      "ticks": "second",
+      "config": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "minutes": { "type": "integer", "minimum": 1, "maximum": 180, "default": 5, "title": "Minutes" }
+        },
+        "required": []
+      },
+      "state": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "endsAt": { "type": ["integer", "null"], "minimum": 0, "maximum": 9000000000000000, "description": "When it ends, in ms since the epoch, while it runs" },
+          "remainingSec": { "type": "integer", "minimum": 0, "maximum": 10800, "description": "What is left while paused" }
+        },
+        "required": ["endsAt", "remainingSec"]
+      }
+    },
+    {
+      "id": "stopwatch",
+      "title": "Stopwatch",
+      "description": "Counts up from zero, with start, pause and reset.",
+      "keywords": ["stopwatch", "elapsed", "count up", "track time"],
+      "size": "s",
+      "ticks": "second",
+      "config": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {},
+        "required": []
+      },
+      "state": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "startedAt": { "type": ["integer", "null"], "minimum": 0, "maximum": 9000000000000000, "description": "When it last started, in ms since the epoch, while it runs" },
+          "elapsedMs": { "type": "integer", "minimum": 0, "maximum": 9000000000000000, "description": "Time counted before it last started" }
+        },
+        "required": ["startedAt", "elapsedMs"]
+      }
+    },
+    {
+      "id": "pomodoro",
+      "title": "Pomodoro",
+      "description": "Focus sessions with breaks between them.",
+      "keywords": ["focus", "pomodoro", "break", "work session", "productivity"],
+      "size": "s",
+      "ticks": "second",
+      "config": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "workMinutes": { "type": "integer", "minimum": 1, "maximum": 120, "default": 25, "title": "Focus minutes" },
+          "breakMinutes": { "type": "integer", "minimum": 1, "maximum": 60, "default": 5, "title": "Break minutes" }
+        },
+        "required": []
+      },
+      "state": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "phase": { "type": "string", "enum": ["focus", "break"] },
+          "endsAt": { "type": ["integer", "null"], "minimum": 0, "maximum": 9000000000000000 },
+          "remainingSec": { "type": "integer", "minimum": 0, "maximum": 7200 },
+          "done": { "type": "integer", "minimum": 0, "maximum": 100000, "description": "Focus sessions finished" }
+        },
+        "required": ["phase", "endsAt", "remainingSec", "done"]
+      }
+    },
+    {
+      "id": "alarm",
+      "title": "Alarm",
+      "description": "Rings at a time of day, on the days you pick. Alarms need the app open.",
+      "keywords": ["alarm", "reminder", "wake", "time of day", "ring"],
+      "size": "s",
+      "ticks": "minute",
+      "config": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "time": { "type": "string", "format": "time", "default": "09:00", "title": "Time", "description": "24-hour, like 07:30" },
+          "label": { "type": "string", "minLength": 1, "maxLength": 60, "title": "Label" },
+          "days": {
+            "type": "array",
+            "items": { "type": "string", "enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] },
+            "uniqueItems": true,
+            "maxItems": 7,
+            "default": [],
+            "title": "Days",
+            "description": "None means every day"
+          },
+          "sound": { "type": "boolean", "default": true, "title": "Play a sound" }
+        },
+        "required": ["time"]
+      },
+      "state": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "on": { "type": "boolean" },
+          "lastFiredAt": { "type": ["integer", "null"], "minimum": 0, "maximum": 9000000000000000, "description": "The occurrence it last rang for, in ms since the epoch" }
+        },
+        "required": ["on", "lastFiredAt"]
+      }
+    }
+  ]
+}

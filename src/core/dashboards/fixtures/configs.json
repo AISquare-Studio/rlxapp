@@ -1,0 +1,971 @@
+[
+ {
+  "name": "clock, no config",
+  "type": "clock",
+  "check": "config",
+  "errors": [],
+  "config": {
+   "hour12": false
+  }
+ },
+ {
+  "name": "clock, empty",
+  "type": "clock",
+  "check": "config",
+  "value": {},
+  "errors": [],
+  "config": {
+   "hour12": false
+  }
+ },
+ {
+  "name": "clock, 12-hour",
+  "type": "clock",
+  "check": "config",
+  "value": {
+   "hour12": true
+  },
+  "errors": [],
+  "config": {
+   "hour12": true
+  }
+ },
+ {
+  "name": "clock, second zone",
+  "type": "clock",
+  "check": "config",
+  "value": {
+   "zone": "Europe/London",
+   "zoneLabel": "London"
+  },
+  "errors": [],
+  "config": {
+   "zone": "Europe/London",
+   "zoneLabel": "London",
+   "hour12": false
+  }
+ },
+ {
+  "name": "clock, three-part zone",
+  "type": "clock",
+  "check": "config",
+  "value": {
+   "zone": "America/Argentina/Buenos_Aires"
+  },
+  "errors": [],
+  "config": {
+   "zone": "America/Argentina/Buenos_Aires",
+   "hour12": false
+  }
+ },
+ {
+  "name": "clock, Etc/GMT+5",
+  "type": "clock",
+  "check": "config",
+  "value": {
+   "zone": "Etc/GMT+5"
+  },
+  "errors": [],
+  "config": {
+   "zone": "Etc/GMT+5",
+   "hour12": false
+  }
+ },
+ {
+  "name": "clock, UTC",
+  "type": "clock",
+  "check": "config",
+  "value": {
+   "zone": "UTC"
+  },
+  "errors": [],
+  "config": {
+   "zone": "UTC",
+   "hour12": false
+  }
+ },
+ {
+  "name": "clock, a zone with a space",
+  "type": "clock",
+  "check": "config",
+  "value": {
+   "zone": "Europe/New York"
+  },
+  "errors": [
+   {
+    "path": "config.zone",
+    "message": "must be a time zone like Europe/London"
+   }
+  ]
+ },
+ {
+  "name": "clock, a zone of four parts",
+  "type": "clock",
+  "check": "config",
+  "value": {
+   "zone": "a/b/c/d"
+  },
+  "errors": [
+   {
+    "path": "config.zone",
+    "message": "must be a time zone like Europe/London"
+   }
+  ]
+ },
+ {
+  "name": "clock, an empty zone",
+  "type": "clock",
+  "check": "config",
+  "value": {
+   "zone": ""
+  },
+  "errors": [
+   {
+    "path": "config.zone",
+    "message": "can't be empty"
+   }
+  ]
+ },
+ {
+  "name": "clock, a zone of 65",
+  "type": "clock",
+  "check": "config",
+  "value": {
+   "zone": "Aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "errors": [
+   {
+    "path": "config.zone",
+    "message": "is longer than 64 characters"
+   }
+  ]
+ },
+ {
+  "name": "clock, hour12 as text",
+  "type": "clock",
+  "check": "config",
+  "value": {
+   "hour12": "yes"
+  },
+  "errors": [
+   {
+    "path": "config.hour12",
+    "message": "must be true or false, not a string"
+   }
+  ]
+ },
+ {
+  "name": "clock, hour12 null",
+  "type": "clock",
+  "check": "config",
+  "value": {
+   "hour12": null
+  },
+  "errors": [
+   {
+    "path": "config.hour12",
+    "message": "must be true or false, not null"
+   }
+  ]
+ },
+ {
+  "name": "clock, unknown key",
+  "type": "clock",
+  "check": "config",
+  "value": {
+   "seconds": true
+  },
+  "errors": [
+   {
+    "path": "config.seconds",
+    "message": "is not a known key"
+   }
+  ]
+ },
+ {
+  "name": "clock, config is a list",
+  "type": "clock",
+  "check": "config",
+  "value": [],
+  "errors": [
+   {
+    "path": "config",
+    "message": "must be an object, not a list"
+   }
+  ]
+ },
+ {
+  "name": "clock, config is null",
+  "type": "clock",
+  "check": "config",
+  "value": null,
+  "errors": [
+   {
+    "path": "config",
+    "message": "must be an object, not null"
+   }
+  ]
+ },
+ {
+  "name": "clock, label with markup",
+  "type": "clock",
+  "check": "config",
+  "value": {
+   "zoneLabel": "<b>x</b>"
+  },
+  "errors": [
+   {
+    "path": "config.zoneLabel",
+    "message": "can't contain HTML"
+   }
+  ]
+ },
+ {
+  "name": "clock, label with a newline",
+  "type": "clock",
+  "check": "config",
+  "value": {
+   "zoneLabel": "a\nb"
+  },
+  "errors": [
+   {
+    "path": "config.zoneLabel",
+    "message": "can't contain control characters"
+   }
+  ]
+ },
+ {
+  "name": "clock, label of 24 emoji",
+  "type": "clock",
+  "check": "config",
+  "value": {
+   "zoneLabel": "🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂"
+  },
+  "errors": [],
+  "config": {
+   "zoneLabel": "🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂",
+   "hour12": false
+  }
+ },
+ {
+  "name": "clock, label of 25",
+  "type": "clock",
+  "check": "config",
+  "value": {
+   "zoneLabel": "xxxxxxxxxxxxxxxxxxxxxxxxx"
+  },
+  "errors": [
+   {
+    "path": "config.zoneLabel",
+    "message": "is longer than 24 characters"
+   }
+  ]
+ },
+ {
+  "name": "clock, label javascript:",
+  "type": "clock",
+  "check": "config",
+  "value": {
+   "zoneLabel": "javascript:x"
+  },
+  "errors": [
+   {
+    "path": "config.zoneLabel",
+    "message": "can't contain a script URL"
+   }
+  ]
+ },
+ {
+  "name": "timer, no config",
+  "type": "timer",
+  "check": "config",
+  "errors": [],
+  "config": {
+   "minutes": 5
+  }
+ },
+ {
+  "name": "timer, 1 minute",
+  "type": "timer",
+  "check": "config",
+  "value": {
+   "minutes": 1
+  },
+  "errors": [],
+  "config": {
+   "minutes": 1
+  }
+ },
+ {
+  "name": "timer, 180 minutes",
+  "type": "timer",
+  "check": "config",
+  "value": {
+   "minutes": 180
+  },
+  "errors": [],
+  "config": {
+   "minutes": 180
+  }
+ },
+ {
+  "name": "timer, 181 minutes",
+  "type": "timer",
+  "check": "config",
+  "value": {
+   "minutes": 181
+  },
+  "errors": [
+   {
+    "path": "config.minutes",
+    "message": "must be a whole number from 1 to 180"
+   }
+  ]
+ },
+ {
+  "name": "timer, 0 minutes",
+  "type": "timer",
+  "check": "config",
+  "value": {
+   "minutes": 0
+  },
+  "errors": [
+   {
+    "path": "config.minutes",
+    "message": "must be a whole number from 1 to 180"
+   }
+  ]
+ },
+ {
+  "name": "timer, 2.5 minutes",
+  "type": "timer",
+  "check": "config",
+  "value": {
+   "minutes": 2.5
+  },
+  "errors": [
+   {
+    "path": "config.minutes",
+    "message": "must be a whole number from 1 to 180"
+   }
+  ]
+ },
+ {
+  "name": "timer, 10.0 minutes",
+  "type": "timer",
+  "check": "config",
+  "value": {
+   "minutes": 10
+  },
+  "errors": [],
+  "config": {
+   "minutes": 10
+  }
+ },
+ {
+  "name": "timer, minutes as text",
+  "type": "timer",
+  "check": "config",
+  "value": {
+   "minutes": "5"
+  },
+  "errors": [
+   {
+    "path": "config.minutes",
+    "message": "must be a whole number from 1 to 180"
+   }
+  ]
+ },
+ {
+  "name": "timer, two errors",
+  "type": "timer",
+  "check": "config",
+  "value": {
+   "minutes": -1,
+   "extra": 1
+  },
+  "errors": [
+   {
+    "path": "config.extra",
+    "message": "is not a known key"
+   },
+   {
+    "path": "config.minutes",
+    "message": "must be a whole number from 1 to 180"
+   }
+  ]
+ },
+ {
+  "name": "stopwatch, no config",
+  "type": "stopwatch",
+  "check": "config",
+  "errors": [],
+  "config": {}
+ },
+ {
+  "name": "stopwatch, a key",
+  "type": "stopwatch",
+  "check": "config",
+  "value": {
+   "laps": true
+  },
+  "errors": [
+   {
+    "path": "config.laps",
+    "message": "is not a known key"
+   }
+  ]
+ },
+ {
+  "name": "pomodoro, defaults",
+  "type": "pomodoro",
+  "check": "config",
+  "value": {},
+  "errors": [],
+  "config": {
+   "workMinutes": 25,
+   "breakMinutes": 5
+  }
+ },
+ {
+  "name": "pomodoro, 50 and 10",
+  "type": "pomodoro",
+  "check": "config",
+  "value": {
+   "workMinutes": 50,
+   "breakMinutes": 10
+  },
+  "errors": [],
+  "config": {
+   "workMinutes": 50,
+   "breakMinutes": 10
+  }
+ },
+ {
+  "name": "pomodoro, break 61",
+  "type": "pomodoro",
+  "check": "config",
+  "value": {
+   "breakMinutes": 61
+  },
+  "errors": [
+   {
+    "path": "config.breakMinutes",
+    "message": "must be a whole number from 1 to 60"
+   }
+  ]
+ },
+ {
+  "name": "pomodoro, work 0",
+  "type": "pomodoro",
+  "check": "config",
+  "value": {
+   "workMinutes": 0
+  },
+  "errors": [
+   {
+    "path": "config.workMinutes",
+    "message": "must be a whole number from 1 to 120"
+   }
+  ]
+ },
+ {
+  "name": "alarm, no config",
+  "type": "alarm",
+  "check": "config",
+  "errors": [
+   {
+    "path": "config.time",
+    "message": "is required"
+   }
+  ]
+ },
+ {
+  "name": "alarm, a time",
+  "type": "alarm",
+  "check": "config",
+  "value": {
+   "time": "07:30"
+  },
+  "errors": [],
+  "config": {
+   "time": "07:30",
+   "days": [],
+   "sound": true
+  }
+ },
+ {
+  "name": "alarm, everything",
+  "type": "alarm",
+  "check": "config",
+  "value": {
+   "time": "23:59",
+   "label": "Stand-up",
+   "days": [
+    "mon",
+    "tue",
+    "wed",
+    "thu",
+    "fri"
+   ],
+   "sound": false
+  },
+  "errors": [],
+  "config": {
+   "time": "23:59",
+   "label": "Stand-up",
+   "days": [
+    "mon",
+    "tue",
+    "wed",
+    "thu",
+    "fri"
+   ],
+   "sound": false
+  }
+ },
+ {
+  "name": "alarm, 24:00",
+  "type": "alarm",
+  "check": "config",
+  "value": {
+   "time": "24:00"
+  },
+  "errors": [
+   {
+    "path": "config.time",
+    "message": "must be a time like 07:30"
+   }
+  ]
+ },
+ {
+  "name": "alarm, 7:30",
+  "type": "alarm",
+  "check": "config",
+  "value": {
+   "time": "7:30"
+  },
+  "errors": [
+   {
+    "path": "config.time",
+    "message": "must be a time like 07:30"
+   }
+  ]
+ },
+ {
+  "name": "alarm, 07:60",
+  "type": "alarm",
+  "check": "config",
+  "value": {
+   "time": "07:60"
+  },
+  "errors": [
+   {
+    "path": "config.time",
+    "message": "must be a time like 07:30"
+   }
+  ]
+ },
+ {
+  "name": "alarm, a time as a number",
+  "type": "alarm",
+  "check": "config",
+  "value": {
+   "time": 730
+  },
+  "errors": [
+   {
+    "path": "config.time",
+    "message": "must be text, not a number"
+   }
+  ]
+ },
+ {
+  "name": "alarm, an empty label",
+  "type": "alarm",
+  "check": "config",
+  "value": {
+   "time": "07:30",
+   "label": ""
+  },
+  "errors": [
+   {
+    "path": "config.label",
+    "message": "can't be empty"
+   }
+  ]
+ },
+ {
+  "name": "alarm, a label of 61",
+  "type": "alarm",
+  "check": "config",
+  "value": {
+   "time": "07:30",
+   "label": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  },
+  "errors": [
+   {
+    "path": "config.label",
+    "message": "is longer than 60 characters"
+   }
+  ]
+ },
+ {
+  "name": "alarm, a label with a less-than",
+  "type": "alarm",
+  "check": "config",
+  "value": {
+   "time": "07:30",
+   "label": "Stand-up < 5 min"
+  },
+  "errors": [],
+  "config": {
+   "time": "07:30",
+   "label": "Stand-up < 5 min",
+   "days": [],
+   "sound": true
+  }
+ },
+ {
+  "name": "alarm, a day twice",
+  "type": "alarm",
+  "check": "config",
+  "value": {
+   "time": "07:30",
+   "days": [
+    "mon",
+    "mon"
+   ]
+  },
+  "errors": [
+   {
+    "path": "config.days",
+    "message": "can't list the same value twice"
+   }
+  ]
+ },
+ {
+  "name": "alarm, a day misspelt",
+  "type": "alarm",
+  "check": "config",
+  "value": {
+   "time": "07:30",
+   "days": [
+    "monday"
+   ]
+  },
+  "errors": [
+   {
+    "path": "config.days[0]",
+    "message": "must be one of mon, tue, wed, thu, fri, sat, sun"
+   }
+  ]
+ },
+ {
+  "name": "alarm, eight days",
+  "type": "alarm",
+  "check": "config",
+  "value": {
+   "time": "07:30",
+   "days": [
+    "mon",
+    "tue",
+    "wed",
+    "thu",
+    "fri",
+    "sat",
+    "sun",
+    "mon"
+   ]
+  },
+  "errors": [
+   {
+    "path": "config.days",
+    "message": "has more than 7 items"
+   }
+  ]
+ },
+ {
+  "name": "alarm, days as text",
+  "type": "alarm",
+  "check": "config",
+  "value": {
+   "time": "07:30",
+   "days": "mon"
+  },
+  "errors": [
+   {
+    "path": "config.days",
+    "message": "must be a list, not a string"
+   }
+  ]
+ },
+ {
+  "name": "alarm, a day as a number",
+  "type": "alarm",
+  "check": "config",
+  "value": {
+   "time": "07:30",
+   "days": [
+    1
+   ]
+  },
+  "errors": [
+   {
+    "path": "config.days[0]",
+    "message": "must be text, not a number"
+   }
+  ]
+ },
+ {
+  "name": "alarm, sound as text",
+  "type": "alarm",
+  "check": "config",
+  "value": {
+   "time": "07:30",
+   "sound": "on"
+  },
+  "errors": [
+   {
+    "path": "config.sound",
+    "message": "must be true or false, not a string"
+   }
+  ]
+ },
+ {
+  "name": "an unknown type",
+  "type": "weather",
+  "check": "config",
+  "value": {},
+  "errors": [
+   {
+    "path": "type",
+    "message": "is not a built-in widget"
+   }
+  ]
+ },
+ {
+  "name": "timer, fresh",
+  "type": "timer",
+  "check": "state",
+  "value": null,
+  "errors": []
+ },
+ {
+  "name": "timer, running",
+  "type": "timer",
+  "check": "state",
+  "value": {
+   "endsAt": 1765000000000,
+   "remainingSec": 300
+  },
+  "errors": []
+ },
+ {
+  "name": "timer, paused",
+  "type": "timer",
+  "check": "state",
+  "value": {
+   "endsAt": null,
+   "remainingSec": 42
+  },
+  "errors": []
+ },
+ {
+  "name": "timer, negative",
+  "type": "timer",
+  "check": "state",
+  "value": {
+   "endsAt": null,
+   "remainingSec": -1
+  },
+  "errors": [
+   {
+    "path": "state.remainingSec",
+    "message": "must be a whole number from 0 to 10800"
+   }
+  ]
+ },
+ {
+  "name": "timer, over 3 hours",
+  "type": "timer",
+  "check": "state",
+  "value": {
+   "endsAt": null,
+   "remainingSec": 10801
+  },
+  "errors": [
+   {
+    "path": "state.remainingSec",
+    "message": "must be a whole number from 0 to 10800"
+   }
+  ]
+ },
+ {
+  "name": "timer, endsAt as text",
+  "type": "timer",
+  "check": "state",
+  "value": {
+   "endsAt": "soon",
+   "remainingSec": 1
+  },
+  "errors": [
+   {
+    "path": "state.endsAt",
+    "message": "must be a whole number from 0 to 9000000000000000"
+   }
+  ]
+ },
+ {
+  "name": "timer, missing remainingSec",
+  "type": "timer",
+  "check": "state",
+  "value": {
+   "endsAt": null
+  },
+  "errors": [
+   {
+    "path": "state.remainingSec",
+    "message": "is required"
+   }
+  ]
+ },
+ {
+  "name": "timer, a fraction",
+  "type": "timer",
+  "check": "state",
+  "value": {
+   "endsAt": 1.5,
+   "remainingSec": 1
+  },
+  "errors": [
+   {
+    "path": "state.endsAt",
+    "message": "must be a whole number from 0 to 9000000000000000"
+   }
+  ]
+ },
+ {
+  "name": "timer, a list",
+  "type": "timer",
+  "check": "state",
+  "value": [],
+  "errors": [
+   {
+    "path": "state",
+    "message": "must be an object, not a list"
+   }
+  ]
+ },
+ {
+  "name": "stopwatch, running",
+  "type": "stopwatch",
+  "check": "state",
+  "value": {
+   "startedAt": 1765000000000,
+   "elapsedMs": 1234
+  },
+  "errors": []
+ },
+ {
+  "name": "stopwatch, paused",
+  "type": "stopwatch",
+  "check": "state",
+  "value": {
+   "startedAt": null,
+   "elapsedMs": 0
+  },
+  "errors": []
+ },
+ {
+  "name": "stopwatch, an extra key",
+  "type": "stopwatch",
+  "check": "state",
+  "value": {
+   "startedAt": null,
+   "elapsedMs": 0,
+   "laps": []
+  },
+  "errors": [
+   {
+    "path": "state.laps",
+    "message": "is not a known key"
+   }
+  ]
+ },
+ {
+  "name": "pomodoro, a break",
+  "type": "pomodoro",
+  "check": "state",
+  "value": {
+   "phase": "break",
+   "endsAt": null,
+   "remainingSec": 300,
+   "done": 2
+  },
+  "errors": []
+ },
+ {
+  "name": "pomodoro, a nap",
+  "type": "pomodoro",
+  "check": "state",
+  "value": {
+   "phase": "nap",
+   "endsAt": null,
+   "remainingSec": 300,
+   "done": 2
+  },
+  "errors": [
+   {
+    "path": "state.phase",
+    "message": "must be one of focus, break"
+   }
+  ]
+ },
+ {
+  "name": "alarm, on",
+  "type": "alarm",
+  "check": "state",
+  "value": {
+   "on": true,
+   "lastFiredAt": null
+  },
+  "errors": []
+ },
+ {
+  "name": "alarm, on as text",
+  "type": "alarm",
+  "check": "state",
+  "value": {
+   "on": "yes",
+   "lastFiredAt": null
+  },
+  "errors": [
+   {
+    "path": "state.on",
+    "message": "must be true or false, not a string"
+   }
+  ]
+ },
+ {
+  "name": "clock, null",
+  "type": "clock",
+  "check": "state",
+  "value": null,
+  "errors": []
+ },
+ {
+  "name": "clock, something",
+  "type": "clock",
+  "check": "state",
+  "value": {
+   "x": 1
+  },
+  "errors": [
+   {
+    "path": "state",
+    "message": "must be null, not an object"
+   }
+  ]
+ }
+]

@@ -1,0 +1,48 @@
+/* An agent's terminal view (src/terminal/TerminalView.tsx, in the fleet shell's TerminalDeck). Design tokens only (rule-calm-design). */
+
+.term-view {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  overflow: auto;
+  padding: var(--rlx-space-2);
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  border-radius: var(--rlx-radius-md);
+  background: var(--rlx-background);
+}
+
+.term-view[hidden] {
+  display: none;
+}
+
+.term-view__screen {
+  width: max-content;
+}
+
+/* xterm.js's root element carries the class `terminal`, which App.css styles for the Panes
+   screen's read-only output (padding, a minimum height, its own colours). Undone here, so the
+   view is exactly the pane's cells, on the theme's background. */
+.term-view .terminal.xterm {
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border-radius: 0;
+  background: var(--rlx-background);
+  color: inherit;
+  white-space: normal;
+}
+
+.term-view .xterm .xterm-viewport {
+  background-color: var(--rlx-background);
+}
+
+.term-view__note {
+  position: absolute;
+  inset: auto var(--rlx-space-3) var(--rlx-space-3) var(--rlx-space-3);
+  margin: 0;
+  padding: var(--rlx-space-2) var(--rlx-space-3);
+  border: var(--rlx-border-width) solid var(--rlx-border-color);
+  border-radius: var(--rlx-radius-sm);
+  background: var(--rlx-surface);
+  font-size: var(--rlx-text-sm);
+}
