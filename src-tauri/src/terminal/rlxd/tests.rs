@@ -720,17 +720,20 @@ fn a_drag_of_ten_sizes_in_under_a_second_ends_at_the_last_with_the_history() {
     let backend = rlxd.backend();
     let (pty, view, rx, mut shown) = view_of_numbered_lines(&rlxd, &backend);
     let before = with_history(&shown);
-    // rlx's TUI, its window's edge dragged: it claims each size on its own connection.
+    // rlx's TUI, its window's edge dragged: it claims each size on its own connection, one
+    // every 60 ms from the start (a schedule, so a slow reply shortens the next wait rather
+    // than stretching the drag).
     let mut tui = rlxd.cli();
     let start = Instant::now();
     for i in 1..=10u16 {
+        let at = start + Duration::from_millis(60) * u32::from(i - 1);
+        std::thread::sleep(at.saturating_duration_since(Instant::now()));
         let params =
             serde_json::json!({"pty_id": pty.pty_id.as_str(), "cols": 80 + i, "rows": 24 + i});
         let reply = tui
             .request("pty.claim_size", params.as_object().cloned().unwrap())
             .unwrap();
         assert!(reply.is_ok(), "{}", reply.line);
-        std::thread::sleep(Duration::from_millis(80));
     }
     assert!(start.elapsed() < Duration::from_secs(1), "a drag under 1 s");
     still_printing(&rlxd, &pty);
