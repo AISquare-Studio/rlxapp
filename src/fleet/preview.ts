@@ -33,8 +33,9 @@ export interface PreviewFleetOptions {
    */
   startsTmux?: boolean;
   /**
-   * After a start that went with the server down, rlx doctor couldn't say the server is its own:
-   * the outcome carries this notice, and the run is strict from then on (no project starts tmux).
+   * After a start that went with the server down, the core couldn't tell the server is its own:
+   * the outcome carries this notice (a whole sentence, as the core words it), and the run is
+   * strict from then on (no project starts tmux).
    */
   tmuxNotice?: string;
 }

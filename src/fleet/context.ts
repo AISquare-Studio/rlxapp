@@ -82,7 +82,7 @@ export function outcomeText(outcome: ActionOutcome): string {
   const retry = outcome.hint ? RETRY_AT.exec(outcome.hint) : null;
   if (retry) {
     const at = Date.parse(retry[1]!);
-    const said = outcome.detail ?? outcome.error ?? "rlx didn't say why.";
+    const said = outcome.detail ?? (outcome.error === "capacity_busy" ? "rlx is holding new agents while the machine is busy." : "rlx is holding it for now.");
     return Number.isNaN(at) ? said : `${said} Try again after ${new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`;
   }
   return outcome.hint ?? outcome.detail ?? outcome.error ?? "rlx didn't say why.";

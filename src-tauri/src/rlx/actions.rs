@@ -245,8 +245,9 @@ pub struct Outcome {
     pub data: Value,
     /// After a start that went while the fleet's tmux server was down (the relaxed tmux rule,
     /// src/rlx/mod.rs): why the server rlx started may not be its own responsible process, as
-    /// `rlx --json doctor` said it ([`tmux_server_is_its_own`]). The run's tmux rule is strict
-    /// from then on, and the person is told, with this.
+    /// `rlx --json doctor` said it ([`tmux_server_is_its_own`]), or that rlx didn't answer and
+    /// the server is still down ([`ACTION_SILENT`]). The run's tmux rule is strict from then on,
+    /// and the person is told, with this (a whole sentence).
     pub notice: Option<String>,
 }
 
@@ -306,6 +307,11 @@ const RESPONSIBLE_OWN: &str = "responsible: own";
 pub const DOCTOR_SILENT: &str =
     "rlx doctor didn't answer, so who owns the fleet's tmux server can't be told.";
 
+/// What the person is told when rlx didn't answer a start that went with the fleet's tmux server
+/// down, and the server is still down: rlx may start it later, and nothing would check it.
+pub const ACTION_SILENT: &str =
+    "rlx didn't answer, so who owns the fleet's tmux server can't be told.";
+
 /// One row of `rlx --json doctor`, the keys read here.
 #[derive(Deserialize)]
 struct DoctorRow {
@@ -319,9 +325,9 @@ struct DoctorRow {
 /// Is the fleet's tmux server its own responsible process, as `rlx --json doctor` answered
 /// (`code`, `stdout`)? Bare `--json` prints the rows as one list and exits 0, or 1 when a check
 /// fails: both are read. Yes only for an `ok` [`TMUX_HOST_ROW`] whose detail names
-/// `responsible: own`. Otherwise what to tell the person: that row's detail as rlx wrote it (an
-/// app owns the server, or another process that isn't the server itself, or macOS couldn't say),
-/// or why there is no row to go by.
+/// `responsible: own`. Otherwise what to tell the person, a whole sentence: that row's detail as
+/// rlx wrote it, after `rlx doctor: ` (an app owns the server, or another process that isn't the
+/// server itself, or macOS couldn't say), or why there is no row to go by.
 pub fn tmux_server_is_its_own(code: Option<i32>, stdout: &[u8]) -> Result<(), String> {
     const UNKNOWN: &str = "so who owns the fleet's tmux server can't be told.";
     if !matches!(code, Some(0 | 1)) {
@@ -350,7 +356,7 @@ pub fn tmux_server_is_its_own(code: Option<i32>, stdout: &[u8]) -> Result<(), St
             "rlx doctor's '{TMUX_HOST_ROW}' row is {} and says nothing more, {UNKNOWN}",
             status.unwrap_or("unknown")
         )),
-        _ => Err(detail),
+        _ => Err(format!("rlx doctor: {detail}")),
     }
 }
 

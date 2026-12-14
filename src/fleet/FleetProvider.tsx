@@ -95,10 +95,11 @@ export function FleetProvider({ children, source: given }: { children: ReactNode
       else if (action.kind === "pause") toast(pauseFailureText(outcome), "error");
       else if (action.kind !== "spawn") toast(outcomeText(outcome), "error");
       if (outcome.notice) {
-        // rlx started the fleet's tmux server, and doctor couldn't say it is its own: the core is
-        // strict for the run now. Said until dismissed, and every project read again (this one
-        // with them), so the gates the core lifted come back everywhere.
-        toast(`${TMUX_OWNED} rlx doctor: ${outcome.notice}`, "error");
+        // rlx started the fleet's tmux server and doctor couldn't say it is its own, or rlx didn't
+        // answer and may start it yet: the core is strict for the run now. Said until dismissed,
+        // and every project read again (this one with them), so the gates the core lifted come
+        // back everywhere.
+        toast(`${TMUX_OWNED} ${outcome.notice}`, "error");
         source.reread();
       } else {
         // A paused row comes either way: the follow stream prints it, or the polled source reads.

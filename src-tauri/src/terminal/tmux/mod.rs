@@ -1,7 +1,7 @@
 //! The tmux backend: rlx's fleet panes, read and driven through tmux itself.
 //!
 //! Binding rules (docs/architecture.md "Terminals"): it never starts a tmux server (every
-//! call has `-N`, but `tmux -V`, which names no server) and never sends a command that ends or
+//! call but `tmux -V`, which names no server, has `-N`) and never sends a command that ends or
 //! restarts anything (the allowlist
 //! refuses it); a view closing, or the app ending, leaves every server and pane as it was;
 //! an agent's window is sized only when the user asks.

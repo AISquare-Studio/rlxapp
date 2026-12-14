@@ -140,8 +140,9 @@ export interface ActionOutcome {
   data: unknown;
   /**
    * After a start that went while the fleet's tmux server was down: why the server rlx started
-   * may not be its own (rlx doctor's 'fleet host tmux' row, or why there is none). The run's tmux
-   * rule is strict from then on; the app tells the person, with TMUX_OWNED. Absent or null: nothing.
+   * may not be its own, a whole sentence (rlx doctor's 'fleet host tmux' row after "rlx doctor: ",
+   * why there is no row, or that rlx didn't answer with the server still down). The run's tmux
+   * rule is strict from then on; the app tells the person, after TMUX_OWNED. Absent or null: nothing.
    */
   notice?: string | null;
 }
@@ -205,7 +206,7 @@ export interface FleetBackend {
 /** What the app says instead of starting a fleet (mirrors START_FLEET in src-tauri/src/rlx/mod.rs). */
 export const START_FLEET = "Start the fleet from a terminal first (rlx fleet spawn …)";
 
-/** What the app tells the person, before rlx doctor's words, when an outcome carries a `notice`. */
+/** What the app tells the person, before the outcome's own words, when an outcome carries a `notice`. */
 export const TMUX_OWNED = "The fleet's tmux server may stop when rlx.app quits: restart the fleet from a terminal (rlx fleet spawn …).";
 
 /** A pause rlx couldn't read as one agent's (mirrors PAUSE_UNSUPPORTED and PAUSE_NEEDS in src-tauri/src/rlx/actions.rs). */

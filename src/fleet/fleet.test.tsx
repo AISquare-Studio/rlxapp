@@ -26,12 +26,12 @@ beforeEach(() => {
 
 const APP = "prj_preview_app";
 
-async function open(fleet: PreviewFleetOptions = {}, os?: string) {
+async function open(fleet: PreviewFleetOptions = {}, os?: string | Promise<string>) {
   const services = fakeServices({ fleet, stepMs: 50 });
   const acts = vi.spyOn(services.fleet, "act");
   const setHost = vi.spyOn(services.fleet, "setHost");
   const canPause = vi.spyOn(services.fleet, "canPause");
-  const platform = os ? { ...browserPlatform, appInfo: () => browserPlatform.appInfo().then((info) => ({ ...info, os })) } : browserPlatform;
+  const platform = os ? { ...browserPlatform, appInfo: () => browserPlatform.appInfo().then(async (info) => ({ ...info, os: await os })) } : browserPlatform;
   const { unmount } = render(<App platform={platform} {...services} />);
   const nav = await screen.findByRole("navigation", { name: "Navigation" });
   return { services, acts, setHost, canPause, nav, unmount };
@@ -310,8 +310,8 @@ describe("an agent's actions", () => {
   });
 
   it("a start whose server doctor couldn't call its own: the notice says doctor's words until dismissed, and the gate is back for the run", async () => {
-    const said = "the tmux server asq runs (pid 4242); responsible: pid 777 (rlx) — an app's, so quitting that app can end the tmux server asq and every agent on it";
-    const notice = `${TMUX_OWNED} rlx doctor: ${said}`;
+    const said = "rlx doctor: the tmux server asq runs (pid 4242); responsible: pid 777 (rlx) — an app's, so quitting that app can end the tmux server asq and every agent on it";
+    const notice = `${TMUX_OWNED} ${said}`;
     const { nav, acts, services } = await open({ server: false, startsTmux: true, tmuxNotice: said });
     await openAgent(nav, "reviewer-pricing");
     const reads = vi.spyOn(services.fleet, "read");
@@ -475,7 +475,10 @@ describe("rlx error wording (rlx caee40c4b)", () => {
   it("a capacity refusal whose hint is only its retry time says its detail, and the time in local time", () => {
     expect(outcomeText(busy)).toBe(`${DETAIL} Try again after ${local}.`);
     expect(outcomeText({ ...busy, hint: "retry_at soon" })).toBe(DETAIL);
-    expect(outcomeText({ ...busy, detail: null })).toBe(`capacity_busy Try again after ${local}.`);
+    // No detail: a sentence, never the bare code.
+    expect(outcomeText({ ...busy, detail: null })).toBe(`rlx is holding new agents while the machine is busy. Try again after ${local}.`);
+    expect(outcomeText({ ...busy, detail: null, hint: "retry_at soon" })).toBe("rlx is holding new agents while the machine is busy.");
+    expect(outcomeText({ ...busy, error: "capacity_other", detail: null })).toBe(`rlx is holding it for now. Try again after ${local}.`);
     // Any other hint is still said first, verbatim.
     expect(outcomeText({ ...busy, error: "host_unavailable", hint: "Install tmux, then restart the agent" })).toBe("Install tmux, then restart the agent");
   });
@@ -503,12 +506,19 @@ describe("rlx error wording (rlx caee40c4b)", () => {
 });
 
 describe("New agents start in (fleet.host)", () => {
-  async function hostField(fleet: PreviewFleetOptions, os?: string) {
+  /** Settings' host field once rlx has answered; its hosts come once the app knows its OS (`os`, held back while it is pending). */
+  async function settingsHost(fleet: PreviewFleetOptions, os?: string | Promise<string>) {
     const opened = await open(fleet, os);
     fireEvent.click(within(opened.nav).getByRole("button", { name: "Settings" }));
     const field = await screen.findByTestId("fleet-host");
     await waitFor(() => expect(within(field).getByTestId("fleet-host-note").textContent).not.toBe("Asking rlx…"));
     return { ...opened, field };
+  }
+
+  async function hostField(fleet: PreviewFleetOptions, os?: string) {
+    const opened = await settingsHost(fleet, os);
+    await waitFor(() => expect(within(opened.field).queryAllByRole("radio").length).toBeGreaterThan(0));
+    return opened;
   }
 
   it("on an rlx without the key: tmux, unchangeable, and why", async () => {
@@ -536,6 +546,33 @@ describe("New agents start in (fleet.host)", () => {
     expect((within(field).getByLabelText("rlxd") as HTMLInputElement).checked).toBe(true);
     expect(within(field).getByTestId("fleet-host-note").textContent).toContain("Native Windows has no tmux.");
     expect(setHost).not.toHaveBeenCalled();
+  });
+
+  it("offers no host until the app knows its OS, so native Windows never shows tmux, even for a moment", async () => {
+    let said!: (os: string) => void;
+    const os = new Promise<string>((resolve) => {
+      said = resolve;
+    });
+    const { field } = await settingsHost({ host: { state: "set", value: "rlxd" } }, os);
+    expect(within(field).queryAllByRole("radio")).toEqual([]);
+    await act(async () => {
+      said("windows");
+    });
+    await waitFor(() => expect(within(field).getAllByRole("radio").map((r) => (r as HTMLInputElement).value)).toEqual(["rlxd"]));
+  });
+
+  it("on native Windows with fleet.host already tmux: says it's tmux, which Windows lacks, and offers rlxd", async () => {
+    const { field, setHost } = await hostField({ host: { state: "set", value: "tmux" } }, "windows");
+    await waitFor(() => expect(within(field).getByTestId("fleet-host-note").textContent).toBe("rlx's fleet.host is tmux, which native Windows doesn't have: choose rlxd."));
+    expect(within(field).queryByLabelText("tmux")).toBeNull();
+    const rlxd = within(field).getByLabelText("rlxd") as HTMLInputElement;
+    expect([rlxd.checked, rlxd.disabled]).toEqual([false, false]);
+    await act(async () => {
+      fireEvent.click(rlxd);
+    });
+    expect(setHost).toHaveBeenCalledWith("rlxd");
+    await waitFor(() => expect((within(field).getByLabelText("rlxd") as HTMLInputElement).checked).toBe(true));
+    expect(within(field).getByTestId("fleet-host-note").textContent).toContain("Native Windows has no tmux.");
   });
 
   it("on macOS and Linux: both hosts are offered", async () => {

@@ -273,23 +273,26 @@ const HOSTS = [
  * Where new agents start: rlx's `fleet.host`, read with `rlx config get` (or a listing's
  * spawn_host) and written with `rlx config set`, never by editing config.toml. An rlx before
  * 0.11.0 has no such key: tmux then, unchangeable. Native Windows has no tmux, and rlx refuses
- * `config set fleet.host tmux` there (invalid_value, rlx caee40c4b), so tmux isn't offered.
+ * `config set fleet.host tmux` there (invalid_value, rlx caee40c4b), so tmux isn't offered; no
+ * host is offered until the app knows its OS, so it never shows for a moment there either. A
+ * fleet.host already tmux on native Windows (set before, or by hand) is said, and rlxd offered.
  */
 function FleetHostField() {
   const { hostSetting, readHost, readHostIfStale, setHost, host } = useFleet();
   const { toast, platform } = useApp();
   const [saving, setSaving] = useState(false);
-  const [windows, setWindows] = useState(false);
+  const [os, setOs] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
     void platform.appInfo().then((info) => {
-      if (live) setWindows(info.os === "windows");
+      if (live) setOs(info.os);
     });
     return () => {
       live = false;
     };
   }, [platform]);
-  const hosts = windows ? HOSTS.filter((h) => h.id !== "tmux") : HOSTS;
+  const windows = os === "windows";
+  const hosts = os === null ? [] : windows ? HOSTS.filter((h) => h.id !== "tmux") : HOSTS;
   useEffect(() => {
     if (hostSetting === null) void readHost();
   }, [hostSetting, readHost]);
@@ -336,7 +339,9 @@ function FleetHostField() {
             ? "tmux: choosing needs rlx 0.11.0."
             : unknown
               ? `rlx didn't say: ${unknown}`
-              : `rlx's fleet.host. Agents already running stay where they are.${windows ? " Native Windows has no tmux." : ""}`}
+              : windows && value === "tmux"
+                ? "rlx's fleet.host is tmux, which native Windows doesn't have: choose rlxd."
+                : `rlx's fleet.host. Agents already running stay where they are.${windows ? " Native Windows has no tmux." : ""}`}
       </p>
     </fieldset>
   );

@@ -20,10 +20,12 @@
 //!   ALL hold ([`relaxed`]): the app runs on macOS; the project's last listing carried a
 //!   top-level `spawn_host` (the same rlx change); the tmux the app resolved is 3.2 or newer
 //!   (`tmux -V`, once per run; unknown is older); and the run isn't strict. rlx's start is
-//!   best-effort (it falls back to the old start, the app's), so after each such start the core
-//!   asks `rlx --json doctor` once ([`Shell::check_started_server`]): unless its 'fleet host
-//!   tmux' row says the server is its own, the run turns strict (today's rule, for the rest of
-//!   the run) and the person is told. Linux has no responsible process to disclaim: tmux
+//!   best-effort (it falls back to the old start, the app's), so after each such start, if the
+//!   server now runs, the core asks `rlx --json doctor` once ([`Shell::check_started_server`]):
+//!   unless its 'fleet host tmux' row says the server is its own, the run turns strict (today's
+//!   rule, for the rest of the run) and the person is told. So does a start rlx didn't answer
+//!   while the server is still down: rlx may start it later, and nothing would ask who owns
+//!   it. Linux has no responsible process to disclaim: tmux
 //!   daemonizes and rlx adds nothing, so a scope or cgroup kill of the app could still reach a
 //!   server it started; the rule stays there. Windows has no tmux.
 //! - **Pause is one agent's.** `fleet pause <label>` goes only where rlx's own help says it
@@ -234,6 +236,8 @@ pub struct Shell {
     strict: Mutex<bool>,
     /// How long `rlx --json doctor` may take: LIST_LIMIT, unless a test set another.
     doctor_limit: Mutex<Option<Duration>>,
+    /// How long an action may take before rlx is let go: ACTION_LIMIT, unless a test set another.
+    action_limit: Mutex<Option<Duration>>,
 }
 
 /// One project's agents, as its last answered read listed them.
@@ -720,14 +724,20 @@ impl Shell {
 
     /// After a start that went while the fleet's tmux server was down ([`Start::StartsTmux`]):
     /// is the server rlx started its own responsible process? Asked of `rlx --json doctor`, once
-    /// (a read: killed past its limit), only when the server runs now: one that didn't come up
-    /// was never started, and there is nothing to own. Its own: nothing. Anything else (the row
-    /// warns, names another process, is missing, or doctor failed or timed out): the run turns
-    /// strict, and what to tell the person.
-    fn check_started_server(&self, terminals: &Terminals) -> Option<String> {
+    /// (a read: killed past its limit), only when the server runs now. Its own: nothing. Anything
+    /// else (the row warns, names another process, is missing, or doctor failed or timed out):
+    /// the run turns strict, and what to tell the person. A server still down: when rlx
+    /// `answered`, it was never started and there is nothing to own; when rlx didn't (let go
+    /// past the action's limit, still running), it may start the server yet, later than any
+    /// check, so the run turns strict too ([`actions::ACTION_SILENT`]).
+    fn check_started_server(&self, terminals: &Terminals, answered: bool) -> Option<String> {
         let tools = terminals.tools().ok()?;
         if tools.tmux.status() != Status::Ready {
-            return None;
+            if answered {
+                return None;
+            }
+            *lock(&self.strict) = true;
+            return Some(actions::ACTION_SILENT.to_owned());
         }
         let rlx = tools.rlx?;
         let limit = lock(&self.doctor_limit).unwrap_or(LIST_LIMIT);
@@ -744,6 +754,12 @@ impl Shell {
     #[cfg(test)]
     pub fn set_doctor_limit(&self, limit: Duration) {
         *lock(&self.doctor_limit) = Some(limit);
+    }
+
+    /// How long an action may take before rlx is let go (tests).
+    #[cfg(test)]
+    pub fn set_action_limit(&self, limit: Duration) {
+        *lock(&self.action_limit) = Some(limit);
     }
 
     /// Drops projects gone from the follow stream from the listed-target gate.
@@ -958,7 +974,10 @@ impl Shell {
             Ok(rlx) => rlx,
             Err(error) => return Outcome::failed("unavailable", error.to_string()),
         };
-        let mut outcome = match fleet::run(rlx, tools.tmux.env(), &argv, ACTION_LIMIT) {
+        let limit = lock(&self.action_limit).unwrap_or(ACTION_LIMIT);
+        let reply = fleet::run(rlx, tools.tmux.env(), &argv, limit);
+        let answered = reply.is_some();
+        let mut outcome = match reply {
             // Belt and braces: rlx read the label as a usage error after all (exit 2, raised
             // while parsing, before anything ran). No pause for the rest of the run; nothing
             // is retried.
@@ -974,7 +993,7 @@ impl Shell {
         };
         // rlx may have started the fleet's tmux server: who owns it, once.
         if start == Start::StartsTmux {
-            outcome.notice = self.check_started_server(terminals);
+            outcome.notice = self.check_started_server(terminals, answered);
         }
         outcome
     }
