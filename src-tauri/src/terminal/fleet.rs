@@ -17,7 +17,8 @@ use super::env::ToolEnv;
 use super::home;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{Child, Stdio};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// How long one rlx listing (`project list`, `fleet ls`) may take (the terminal tests').
@@ -339,7 +340,7 @@ pub fn run<S: AsRef<std::ffi::OsStr>>(
     args: &[S],
     limit: Duration,
 ) -> Option<Reply> {
-    run_as(rlx, env, args, limit, false)
+    run_as(rlx, env, args, limit, false, &Stop::default())
 }
 
 /// [`run`] for a read-only call (a listing): one that runs over its limit is killed, then
@@ -351,7 +352,58 @@ pub fn run_read<S: AsRef<std::ffi::OsStr>>(
     args: &[S],
     limit: Duration,
 ) -> Option<Reply> {
-    run_as(rlx, env, args, limit, true)
+    run_as(rlx, env, args, limit, true, &Stop::default())
+}
+
+/// [`run_read`] that `stop` can also end before its limit, from another thread (the window
+/// hidden, the app quitting): None then, as past its limit.
+pub fn run_read_until<S: AsRef<std::ffi::OsStr>>(
+    rlx: &Path,
+    env: &ToolEnv,
+    args: &[S],
+    limit: Duration,
+    stop: &Stop,
+) -> Option<Reply> {
+    run_as(rlx, env, args, limit, true, stop)
+}
+
+/// Ends one read before its limit ([`run_read_until`]). It holds the read's child while it
+/// runs, so [`Stop::stop`] kills and reaps it there and then; a read not started yet never
+/// starts.
+#[derive(Default)]
+pub struct Stop(Mutex<StopSlot>);
+
+#[derive(Default)]
+struct StopSlot {
+    stopped: bool,
+    child: Option<Child>,
+}
+
+impl Stop {
+    fn slot(&self) -> MutexGuard<'_, StopSlot> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Ends the read: its child, if one runs, is killed and reaped before this returns.
+    pub fn stop(&self) {
+        let mut slot = self.slot();
+        slot.stopped = true;
+        if let Some(mut child) = slot.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    /// [`Stop::stop`] was called.
+    pub fn stopped(&self) -> bool {
+        self.slot().stopped
+    }
+
+    /// The running child's pid (tests).
+    #[cfg(test)]
+    pub fn pid(&self) -> Option<u32> {
+        self.slot().child.as_ref().map(Child::id)
+    }
 }
 
 /// `rlx` with the tool environment and the one home (`RLX_HOME`, [`home::of`]): every rlx
@@ -370,33 +422,52 @@ fn run_as<S: AsRef<std::ffi::OsStr>>(
     args: &[S],
     limit: Duration,
     kill_when_over: bool,
+    stop: &Stop,
 ) -> Option<Reply> {
     let mut command = command(rlx, env);
-    command.args(args);
-    let mut child = command
+    command
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut stdout = child.stdout.take()?;
+        .stderr(Stdio::null());
+    // Spawned under the stop's lock, so a stop can't fall between its check and the spawn.
+    let mut stdout = {
+        let mut slot = stop.slot();
+        if slot.stopped {
+            return None;
+        }
+        let mut child = command.spawn().ok()?;
+        let stdout = child.stdout.take();
+        slot.child = Some(child);
+        stdout
+    }?;
     let reader = std::thread::spawn(move || {
         let mut out = Vec::new();
         std::io::Read::read_to_end(&mut stdout, &mut out).map(|_| out)
     });
     let start = Instant::now();
     let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
+        let mut slot = stop.slot();
+        // Gone from the slot: Stop::stop killed and reaped it.
+        let polled = slot.child.as_mut()?.try_wait();
+        match polled {
+            Ok(Some(status)) => {
+                slot.child = None;
+                break status;
+            }
             Err(_) => return None,
             Ok(None) if start.elapsed() > limit => {
+                let mut child = slot.child.take()?;
                 if kill_when_over {
                     let _ = child.kill();
                 }
                 std::thread::spawn(move || child.wait());
                 return None;
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) => {
+                drop(slot);
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
     };
     let stdout = reader.join().ok()?.ok()?;

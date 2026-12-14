@@ -196,11 +196,18 @@ function Toasts() {
   );
 }
 
+/** The About box's version when the app couldn't say it. */
+export const VERSION_UNKNOWN = "unknown (the app couldn't say)";
+
 function AboutDialog() {
   const { dispatch, platform } = useApp();
   const [version, setVersion] = useState("");
   useEffect(() => {
-    void platform.appInfo().then((info) => setVersion(`${info.version}${info.runtime === "browser" ? " · browser preview" : ` · ${info.os} (${info.arch})`}`));
+    // An app info that fails says so, never an unhandled rejection.
+    void platform.appInfo().then(
+      (info) => setVersion(`${info.version}${info.runtime === "browser" ? " · browser preview" : ` · ${info.os} (${info.arch})`}`),
+      () => setVersion(VERSION_UNKNOWN),
+    );
   }, [platform]);
   return (
     <Modal title="About rlx" onClose={() => dispatch({ type: "about", open: false })}>

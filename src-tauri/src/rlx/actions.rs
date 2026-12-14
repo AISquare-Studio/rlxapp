@@ -244,11 +244,11 @@ pub struct Outcome {
     /// rlx's whole answer, for the UI's summary of it.
     pub data: Value,
     /// After a start that went while the fleet's tmux server was down (the relaxed tmux rule,
-    /// src/rlx/mod.rs): why the server rlx started may not be its own responsible process, as
-    /// `rlx --json doctor` said it ([`tmux_server_is_its_own`]), or that rlx didn't answer and
-    /// the server is still down ([`ACTION_SILENT`]). The run's tmux rule is strict from then on,
-    /// and the person is told, with this (a whole sentence).
-    pub notice: Option<String>,
+    /// src/rlx/mod.rs): the id of the check that follows it on its own (src/rlx/check.rs), whose
+    /// verdict the UI asks for after this outcome (`fleet_checked`): why the server rlx started
+    /// may not be its own responsible process, as rlx's narrow doctor said it
+    /// ([`tmux_server_is_its_own`]), or nothing. None: no check follows.
+    pub check: Option<u64>,
 }
 
 impl Outcome {
@@ -260,7 +260,7 @@ impl Outcome {
             hint: None,
             detail: Some(detail.into()),
             data: Value::Null,
-            notice: None,
+            check: None,
         }
     }
 
@@ -283,20 +283,32 @@ impl Outcome {
                 })
             }),
             data,
-            notice: None,
+            check: None,
         }
     }
 }
 
-/// `rlx --json doctor`: a read, asked only after a start that went while the fleet's tmux
-/// server was down, never on a listing. Only its [`TMUX_HOST_ROW`] is read.
+/// What `rlx doctor --only` is given: the fleet hosts' rows alone (rlx 6a7c329e8,
+/// `services/diagnostics.py` `DoctorOnly`).
+pub const DOCTOR_ONLY: &str = "fleet-hosts";
+
+/// `rlx --json doctor --only fleet-hosts`, the only doctor the app ever runs: a read, asked only
+/// after a start that went while the fleet's tmux server was down, never on a listing. It prints
+/// the 'fleet host tmux' and 'fleet host rlxd' rows of the whole doctor, word for word, and runs
+/// no other check: no Keychain, no network, no agent, nothing written (rlx 6a7c329e8
+/// `doctor_only`). The whole doctor reads one Keychain item per Claude account, so the app could
+/// be what makes macOS ask for it: never that, not even as a fallback. An rlx without `--only`
+/// exits 2, a check that failed like any other. Only its [`TMUX_HOST_ROW`] is read.
 pub fn doctor_argv() -> Vec<String> {
-    ["--json", "doctor"].map(String::from).into()
+    ["--json", "doctor", "--only", DOCTOR_ONLY]
+        .map(String::from)
+        .into()
 }
 
 /// The doctor's row for the fleet's tmux server, there while one runs (rlx caee40c4b,
-/// `services/diagnostics.py` `_host_row`): `ok` with `…; responsible: own` in its detail when
-/// the server is its own responsible process, `warn` when an app is.
+/// `services/diagnostics.py` `_host_row`; the same row under `--only fleet-hosts`, rlx
+/// 6a7c329e8): `ok` with `…; responsible: own` in its detail when the server is its own
+/// responsible process, `warn` when an app is.
 pub const TMUX_HOST_ROW: &str = "fleet host tmux";
 
 /// What the doctor's detail says of a server that is its own responsible process.
@@ -312,7 +324,7 @@ pub const DOCTOR_SILENT: &str =
 pub const ACTION_SILENT: &str =
     "rlx didn't answer, so who owns the fleet's tmux server can't be told.";
 
-/// One row of `rlx --json doctor`, the keys read here.
+/// One row of `rlx --json doctor --only fleet-hosts`, the keys read here.
 #[derive(Deserialize)]
 struct DoctorRow {
     name: String,
@@ -322,9 +334,10 @@ struct DoctorRow {
     detail: Option<String>,
 }
 
-/// Is the fleet's tmux server its own responsible process, as `rlx --json doctor` answered
-/// (`code`, `stdout`)? Bare `--json` prints the rows as one list and exits 0, or 1 when a check
-/// fails: both are read. Yes only for an `ok` [`TMUX_HOST_ROW`] whose detail names
+/// Is the fleet's tmux server its own responsible process, as `rlx --json doctor --only
+/// fleet-hosts` answered (`code`, `stdout`)? Bare `--json` prints the rows as one list (`[]` with
+/// no host running) and exits 0, or 1 when a row fails: both are read. Exit 2 (an rlx without
+/// `--only`, or a usage error) is a failure like any other. Yes only for an `ok` [`TMUX_HOST_ROW`] whose detail names
 /// `responsible: own`. Otherwise what to tell the person, a whole sentence: that row's detail as
 /// rlx wrote it, after `rlx doctor: ` (an app owns the server, or another process that isn't the
 /// server itself, or macOS couldn't say), or why there is no row to go by.
@@ -852,7 +865,7 @@ mod tests {
                 "board --project=prj_demo",
                 "config get",
                 "config set",
-                "doctor",
+                "doctor --only",
                 "fleet pause",
                 "fleet restart",
                 "fleet spawn",
@@ -1022,6 +1035,16 @@ mod tests {
             ),
             HostSetting::Unknown {
                 detail: "screen is not a host".into()
+            }
+        );
+        // rlx 6a7c329e8 gives it a detail in its own words: shown as it is.
+        assert_eq!(
+            read(
+                1,
+                include_bytes!("fixtures/config-set-invalid-value-6a7c329e8.json")
+            ),
+            HostSetting::Unknown {
+                detail: "invalid value for 'fleet.host': 'screen' (it is 'tmux' or 'rlxd')".into()
             }
         );
         assert_eq!(

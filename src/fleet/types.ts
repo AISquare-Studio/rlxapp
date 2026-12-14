@@ -139,12 +139,11 @@ export interface ActionOutcome {
   detail: string | null;
   data: unknown;
   /**
-   * After a start that went while the fleet's tmux server was down: why the server rlx started
-   * may not be its own, a whole sentence (rlx doctor's 'fleet host tmux' row after "rlx doctor: ",
-   * why there is no row, or that rlx didn't answer with the server still down). The run's tmux
-   * rule is strict from then on; the app tells the person, after TMUX_OWNED. Absent or null: nothing.
+   * After a start that went while the fleet's tmux server was down: the id of the check that
+   * follows it on its own (who owns the server rlx started, src-tauri/src/rlx/check.rs). Its
+   * verdict is asked of `FleetBackend.checked` once this outcome is shown. Absent or null: no check.
    */
-  notice?: string | null;
+  check?: number | null;
 }
 
 /** `fleet.host` (rlx 0.11.0): where new agents start. */
@@ -192,6 +191,15 @@ export interface FleetBackend {
   unfollow?(): Promise<void>;
   act(action: FleetAction): Promise<ActionOutcome>;
   /**
+   * The verdict of the check that followed an action (its outcome's `check`), once it is in (it
+   * waits while the check runs, at most rlx doctor's 15 s): why the server rlx started may not be
+   * its own, a whole sentence (rlx doctor's 'fleet host tmux' row after "rlx doctor: ", why there
+   * is no row, that rlx didn't answer with the server still down, or that the window was hidden
+   * first). The run's tmux rule is strict from then on; the app tells the person, after
+   * TMUX_OWNED. null: nothing to tell.
+   */
+  checked(check: number): Promise<string | null>;
+  /**
    * Whether this rlx pauses ONE agent: its `fleet pause --help` names a label. The core asks rlx
    * once per run and keeps the answer; a pause that exits 2 turns it to no.
    */
@@ -206,8 +214,12 @@ export interface FleetBackend {
 /** What the app says instead of starting a fleet (mirrors START_FLEET in src-tauri/src/rlx/mod.rs). */
 export const START_FLEET = "Start the fleet from a terminal first (rlx fleet spawn …)";
 
-/** What the app tells the person, before the outcome's own words, when an outcome carries a `notice`. */
+/** What the app tells the person, before the check's own words, when a check's verdict is a notice. */
 export const TMUX_OWNED = "The fleet's tmux server may stop when rlx.app quits: restart the fleet from a terminal (rlx fleet spawn …).";
+
+/** A tmux start with the server down while a check is pending (mirrors CHECK_PENDING_CODE and CHECK_PENDING in src-tauri/src/rlx/check.rs). */
+export const CHECK_PENDING_CODE = "check_pending";
+export const CHECK_PENDING = "rlx.app is still checking who owns the fleet's tmux server after an earlier start. Try again in a moment.";
 
 /** A pause rlx couldn't read as one agent's (mirrors PAUSE_UNSUPPORTED and PAUSE_NEEDS in src-tauri/src/rlx/actions.rs). */
 export const PAUSE_UNSUPPORTED = "pause_unsupported";

@@ -22,7 +22,9 @@ use std::time::{Duration, Instant};
 /// its answer is a file of `dir` picked by the subcommand. `<name>.code` holds an exit code;
 /// with `<name>.hang` it answers nothing and never ends (until killed); `<name>.run`, a shell
 /// script, runs first (what rlx would do: start the fleet's tmux server, say). One project's
-/// `fleet ls` is `fleet-ls-<project id>` when there is one, else `fleet-ls`.
+/// `fleet ls` is `fleet-ls-<project id>` when there is one, else `fleet-ls`. The narrow doctor
+/// (`doctor --only …`) answers as `doctor`; the whole doctor, which the app must never run, as
+/// `whole-doctor`.
 struct FakeRlx {
     dir: PathBuf,
     bin: PathBuf,
@@ -58,7 +60,8 @@ case "$2 $3" in
   "config set") name=config-set-$5 ;;
   "board "*) name=board ;;
   "fleet "*) name=$3 ;;
-  "doctor "*) name=doctor ;;
+  "doctor --only") name=doctor ;;
+  "doctor "*) name=whole-doctor ;;
   *) name=unknown ;;
 esac
 if [ -f "{d}/$name.run" ]; then sh "{d}/$name.run"; fi
@@ -439,7 +442,7 @@ fn host_unavailable_s_hint_comes_back_verbatim() {
     assert_eq!(outcome.error.as_deref(), Some("host_unavailable"));
     assert_eq!(outcome.reference.as_deref(), Some("fleet.host"));
     assert_eq!(outcome.hint.as_deref(), Some(hint));
-    assert_eq!(outcome.notice, None);
+    assert_eq!(outcome.check, None);
 
     // rlx 0.11.0 #88, pin (e): a restart or resume whose agent's own host can't be used says
     // so the same way, with the agent's label as `ref` (not fleet.host); caee40c4b's own-host
@@ -519,8 +522,10 @@ fn pause_goes_where_rlx_s_help_names_a_label_asked_once_and_is_one_labelled_agen
             pause_call("manager")
         ]
     );
-    // Asked from many threads at once, rlx still answers once.
+    // Asked from many threads at once, rlx still answers once. Its help takes a while (300 ms),
+    // so a caller that asked before the first answer was in would be a second call.
     rig.rlx.forget();
+    std::fs::write(rig.rlx.dir.join("pause-help.run"), "sleep 0.3\n").unwrap();
     let fresh = Arc::new(Shell::default());
     let terminals = Arc::new(fleet_terminals(rig.server.backend(), &rig.rlx));
     let askers: Vec<_> = (0..4)
@@ -2014,7 +2019,8 @@ exec "{real}" "$@"
 
 /// `rlx --json doctor` (bare `--json`: the rows as a list) with the fleet's tmux server its own
 /// responsible process, and a failing row of something else (exit 1 then), in rlx caee40c4b's
-/// words (`services/diagnostics.py` `_host_row`).
+/// words (`services/diagnostics.py` `_host_row`). The narrow doctor's rows are the same rows
+/// (rlx 6a7c329e8); this holds one more, which the app reads past.
 const DOCTOR_OWN: &str = r#"[
   {"name": "home", "status": "ok", "detail": "~/.rlx is there", "fix": null, "ui_fix": null, "offer": null},
   {"name": "tmux", "status": "fail", "detail": "tmux 3.1 is older than 3.2", "fix": "brew upgrade tmux", "ui_fix": null, "offer": null},
@@ -2049,6 +2055,9 @@ fn down(version: Option<&str>, spawn_host: bool) -> Option<Down> {
     }
     rig.rlx.answer("fleet-ls", &fleet.to_string(), 0);
     rig.rlx.answer("doctor", DOCTOR_OWN, 1);
+    // The whole doctor would say the server is its own: an app that fell back to it would look
+    // fine but for the calls, which pin the narrow doctor alone.
+    rig.rlx.answer("whole-doctor", DOCTOR_OWN, 0);
     let tmux = StandInTmux::new(&rig.server.dir, version)?;
     let terminals = fleet_terminals(tmux.backend(rig.server.socket.clone()), &rig.rlx);
     let shell = Shell::default();
@@ -2118,6 +2127,12 @@ impl Down {
 
     fn act(&self, action: &Action) -> Outcome {
         self.shell.act(&self.terminals, action)
+    }
+
+    /// The verdict of the check that followed `outcome`, once it is in (none followed: None).
+    #[cfg(target_os = "macos")]
+    fn notice(&self, outcome: &Outcome) -> Option<String> {
+        outcome.check.and_then(|id| self.shell.checked(id))
     }
 }
 
@@ -2204,7 +2219,7 @@ fn refused_by(shell: &Shell, terminals: &Terminals, project: &str) {
             (Some("host_not_running"), Some(START_FLEET)),
             "{action:?}"
         );
-        assert_eq!(outcome.notice, None);
+        assert_eq!(outcome.check, None);
     }
 }
 
@@ -2236,9 +2251,9 @@ fn spawn() -> Action {
     }
 }
 
-#[cfg(target_os = "macos")]
+/// The narrow doctor, the only one the app runs (rlx 6a7c329e8).
 fn doctor_call() -> Vec<String> {
-    argv(&["--json", "doctor"])
+    argv(&["--json", "doctor", "--only", "fleet-hosts"])
 }
 
 /// Each action that starts an agent, refused as the tmux rule always refused it, rlx not asked.
@@ -2255,7 +2270,7 @@ fn refused_in(down: &Down, project: &str) {
             (Some("host_not_running"), Some(START_FLEET)),
             "{action:?}"
         );
-        assert_eq!(outcome.notice, None);
+        assert_eq!(outcome.check, None);
     }
     assert!(
         down.rig.rlx.calls().is_empty(),
@@ -2327,7 +2342,12 @@ fn on_macos_a_tmux_start_goes_with_the_server_down_and_doctor_is_asked_once_afte
         down.starts_the_server(name);
         let outcome = down.act(&action);
         assert!(outcome.ok, "{action:?}: {outcome:?}");
-        assert_eq!(outcome.notice, None, "{action:?}: the server is its own");
+        assert!(outcome.check.is_some(), "{action:?}: a check follows");
+        assert_eq!(
+            down.notice(&outcome),
+            None,
+            "{action:?}: the server is its own"
+        );
         assert!(down.rig.server.alive(), "rlx started it");
         assert_eq!(
             down.rig.rlx.calls(),
@@ -2358,7 +2378,7 @@ fn on_macos_a_tmux_start_goes_with_the_server_down_and_doctor_is_asked_once_afte
         },
     ] {
         let outcome = down.act(&action);
-        assert_eq!(outcome.notice, None);
+        assert_eq!(outcome.check, None);
         assert_eq!(down.rig.rlx.calls(), [action.argv().unwrap()]);
         down.rig.rlx.forget();
     }
@@ -2378,7 +2398,7 @@ fn on_macos_a_server_an_app_owns_turns_the_run_strict_and_says_so() {
     let outcome = down.act(&restart("manager"));
     assert!(outcome.ok, "{outcome:?}");
     assert_eq!(
-        outcome.notice,
+        down.notice(&outcome),
         Some(format!("rlx doctor: {APP_OWNS}")),
         "the row's detail, as doctor's"
     );
@@ -2442,7 +2462,11 @@ fn on_macos_a_doctor_that_cant_say_the_server_is_its_own_turns_the_run_strict() 
         down.starts_the_server("restart");
         let outcome = down.act(&resume("manager"));
         assert!(outcome.ok, "{outcome:?}");
-        assert_eq!(outcome.notice.as_deref(), Some(said.as_str()), "{answer}");
+        assert_eq!(
+            down.notice(&outcome).as_deref(),
+            Some(said.as_str()),
+            "{answer}"
+        );
         assert_eq!(
             down.rig.rlx.calls(),
             [resume("manager").argv().unwrap(), doctor_call()]
@@ -2467,7 +2491,7 @@ fn on_macos_a_start_that_left_the_server_down_asks_no_doctor_and_keeps_the_rule(
     );
     let outcome = down.act(&restart("manager"));
     assert_eq!(outcome.error.as_deref(), Some("capacity_memory"));
-    assert_eq!(outcome.notice, None);
+    assert_eq!(down.notice(&outcome), None);
     assert!(!down.rig.server.alive());
     assert_eq!(down.rig.rlx.calls(), [restart("manager").argv().unwrap()]);
     down.rig.rlx.forget();
@@ -2476,6 +2500,7 @@ fn on_macos_a_start_that_left_the_server_down_asks_no_doctor_and_keeps_the_rule(
     down.starts_the_server("spawn");
     let outcome = down.act(&spawn());
     assert!(outcome.ok, "{outcome:?}");
+    assert_eq!(down.notice(&outcome), None);
     assert_eq!(
         down.rig.rlx.calls(),
         [spawn().argv().unwrap(), doctor_call()]
@@ -2568,7 +2593,10 @@ fn on_macos_a_start_rlx_didnt_answer_with_the_server_still_down_turns_the_run_st
     silent.rig.rlx.hang("restart");
     let outcome = silent.act(&restart("manager"));
     assert_eq!(outcome.error.as_deref(), Some("no_answer"));
-    assert_eq!(outcome.notice.as_deref(), Some(actions::ACTION_SILENT));
+    assert_eq!(
+        silent.notice(&outcome).as_deref(),
+        Some(actions::ACTION_SILENT)
+    );
     assert_eq!(
         actions::ACTION_SILENT,
         "rlx didn't answer, so who owns the fleet's tmux server can't be told."
@@ -2589,7 +2617,7 @@ fn on_macos_a_start_rlx_didnt_answer_with_the_server_still_down_turns_the_run_st
     late.rig.rlx.hang("restart");
     let outcome = late.act(&restart("manager"));
     assert_eq!(outcome.error.as_deref(), Some("no_answer"));
-    assert_eq!(outcome.notice, None, "the server is its own");
+    assert_eq!(late.notice(&outcome), None, "the server is its own");
     assert!(late.rig.server.alive());
     assert_eq!(
         late.rig.rlx.calls(),
@@ -2640,4 +2668,362 @@ fn off_macos_the_tmux_rule_always_applies() {
     refused_as_ever(&down);
     assert!(!down.rig.server.alive());
     assert_eq!(down.tmux.asked(), 0, "tmux -V is never asked off macOS");
+}
+
+// ---- the check after a tmux start: rlx's narrow doctor, on its own ---------------------------
+
+/// `rlx --json doctor --only fleet-hosts` as rlx 6a7c329e8 answers it (fixtures/README.md).
+const DOCTOR_ONLY_OWN: &str = include_str!("fixtures/doctor-only-6a7c329e8-own.json");
+const DOCTOR_ONLY_APP_OWNS: &str = include_str!("fixtures/doctor-only-6a7c329e8-app-owns.json");
+const DOCTOR_ONLY_NO_HOST: &str = include_str!("fixtures/doctor-only-6a7c329e8-no-host.json");
+
+/// Is `pid`, a child this test's shell started, still running? `kill -0` (signal 0: nothing is
+/// sent): once it is reaped, no.
+fn alive(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// A scratch folder of this test's own, empty.
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("rlxapp-test-check-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Each Rust file of the app with its code: the file up to its own block of tests
+/// (`#[cfg(test)]` then `mod tests {`), or all of it. An out-of-line `mod tests;` is only a
+/// declaration, so the code after it is read; test files (`tests.rs`) are left out.
+fn app_code() -> Vec<(PathBuf, String)> {
+    let mut files = Vec::new();
+    let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            let rust = path.extension().is_some_and(|e| e == "rs");
+            if !rust || path.file_name().is_some_and(|n| n == "tests.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let code = text
+                .split("#[cfg(test)]\nmod tests {")
+                .next()
+                .unwrap_or_default()
+                .to_owned();
+            files.push((path, code));
+        }
+    }
+    files
+}
+
+/// Does a string literal hold `doctor` as an argv word: `"doctor"` itself, or a command line
+/// with it (`"--json doctor"`, `"doctor "`, `"doctor --only …"`)? A sentence that names rlx
+/// doctor ("rlx doctor didn't answer, …") doesn't.
+fn doctor_word(literal: &str) -> bool {
+    literal.trim() == "doctor"
+        || literal.starts_with("doctor ")
+        || literal.ends_with(" doctor")
+        || literal.contains(" doctor -")
+        || literal.contains("--json doctor")
+}
+
+/// The one doctor the app runs is rlx's narrow one (`--json doctor --only fleet-hosts`), from
+/// one builder called from one place, the check; no other code of the app has doctor as an
+/// argv word. The whole doctor reads one Keychain item per Claude account, so the app never
+/// runs it, not even as a fallback.
+#[test]
+fn the_only_doctor_the_app_runs_is_rlx_s_narrow_one() {
+    assert_eq!(actions::doctor_argv(), doctor_call());
+    assert_eq!(actions::DOCTOR_ONLY, "fleet-hosts");
+    assert!(
+        [
+            "doctor",
+            "--json doctor",
+            "doctor ",
+            "doctor --only x",
+            "rlx doctor"
+        ]
+        .into_iter()
+        .all(doctor_word)
+    );
+    assert!(!doctor_word(
+        "rlx doctor didn't answer, so who owns it can't be told."
+    ));
+    let (mut named, mut built) = (Vec::new(), Vec::new());
+    let files = app_code();
+    for (path, code) in &files {
+        for (n, line) in code.lines().enumerate() {
+            let at = format!("{}:{}: {}", path.display(), n + 1, line.trim());
+            // What is between a line's quotes.
+            if line.split('"').skip(1).step_by(2).any(doctor_word) {
+                named.push(at.clone());
+            }
+            if line.contains("doctor_argv()") && !line.contains("fn doctor_argv()") {
+                built.push(at);
+            }
+        }
+    }
+    assert_eq!(named.len(), 1, "{named:#?}");
+    assert!(
+        named[0].contains("rlx/actions.rs:") && named[0].contains("\"--only\", DOCTOR_ONLY"),
+        "{named:#?}"
+    );
+    assert_eq!(built.len(), 1, "{built:#?}");
+    assert!(built[0].contains("rlx/check.rs:"), "{built:#?}");
+    // The whole of a file whose tests are declared out of line is read (src/dashboards/mod.rs).
+    let (_, dashboards) = files
+        .iter()
+        .find(|(path, _)| path.ends_with("dashboards/mod.rs"))
+        .expect("src/dashboards/mod.rs");
+    assert!(dashboards.contains("mod tests;") && dashboards.contains("pub fn put_back_on_exit"));
+}
+
+/// Each answer of the narrow doctor and the check's verdict, on every Unix (the check alone;
+/// the relaxed rule itself is macOS's): its own, nothing; anything else turns the run strict
+/// and says why. Only the narrow doctor is asked, once, whatever it answered: exit 2 (an rlx
+/// without `--only`) is a failure like any other, never a fallback to the whole doctor (which
+/// here would say "own").
+#[test]
+fn the_narrow_doctor_s_answer_is_the_check_s_verdict() {
+    let dir = scratch("verdicts");
+    let rlx = FakeRlx::new(&dir);
+    rlx.answer("whole-doctor", DOCTOR_OWN, 0);
+    const UNKNOWN: &str = "so who owns the fleet's tmux server can't be told.";
+    let app_owns = "rlx doctor: the tmux server asq runs (pid 4242); responsible: pid 88101 (iTerm2) — an app's, so quitting that app can end the tmux server asq and every agent on it";
+    let rlxd_only = r#"[{"name": "fleet host rlxd", "status": "ok", "detail": "rlxd runs (pid 4343); responsible: own", "fix": null, "ui_fix": null, "offer": null}]"#;
+    let failing = r#"[{"name": "fleet host tmux", "status": "fail", "detail": "the tmux server asq didn't answer", "fix": "x", "ui_fix": null, "offer": null}]"#;
+    let cases: [(&str, &str, i32, Option<String>); 8] = [
+        ("own", DOCTOR_ONLY_OWN, 0, None),
+        (
+            "an app owns it",
+            DOCTOR_ONLY_APP_OWNS,
+            0,
+            Some(app_owns.to_owned()),
+        ),
+        (
+            "no host runs",
+            DOCTOR_ONLY_NO_HOST,
+            0,
+            Some(format!(
+                "rlx doctor has no 'fleet host tmux' row, {UNKNOWN}"
+            )),
+        ),
+        (
+            "rlxd's row only",
+            rlxd_only,
+            0,
+            Some(format!(
+                "rlx doctor has no 'fleet host tmux' row, {UNKNOWN}"
+            )),
+        ),
+        (
+            "a failing row, exit 1",
+            failing,
+            1,
+            Some("rlx doctor: the tmux server asq didn't answer".to_owned()),
+        ),
+        (
+            "exit 2: no --only",
+            r#"{"error": "usage"}"#,
+            2,
+            Some(format!("rlx doctor failed (exit 2), {UNKNOWN}")),
+        ),
+        (
+            "nothing readable",
+            "",
+            1,
+            Some(format!("rlx doctor's answer didn't read, {UNKNOWN}")),
+        ),
+        (
+            "past its limit",
+            "",
+            0,
+            Some(actions::DOCTOR_SILENT.to_owned()),
+        ),
+    ];
+    for (why, answer, code, said) in cases {
+        let shell = Shell::default();
+        rlx.forget();
+        rlx.answer("doctor", answer, code);
+        let hang = why == "past its limit";
+        if hang {
+            rlx.hang("doctor");
+        }
+        // Past its limit only when it hangs: the rest answer within a read's own.
+        let limit = if hang { Duration::from_secs(1) } else { LIMIT };
+        let id = shell.check_doctor(&rlx.bin, limit);
+        let pid = hang.then(|| {
+            eventually(LIMIT, "the doctor runs", || shell.doctor_pid().is_some());
+            shell.doctor_pid().unwrap()
+        });
+        assert_eq!(shell.checked(id), said, "{why}");
+        assert_eq!(shell.checks.strict(), said.is_some(), "{why}: strict");
+        assert_eq!(
+            rlx.calls(),
+            [doctor_call()],
+            "{why}: the narrow doctor, once"
+        );
+        if let Some(pid) = pid {
+            eventually(LIMIT, "the doctor past its limit is killed", || !alive(pid));
+        }
+        assert_eq!(shell.doctor_pid(), None, "{why}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The check's doctor, ended before it answered (what the window hiding and the app quitting
+/// call): killed and reaped before `stop_check` returns, on every Unix. A stopped check can't
+/// say the server is its own: the run turns strict, and the person is told why.
+#[test]
+fn a_stopped_check_leaves_no_doctor_running_and_turns_the_run_strict() {
+    let dir = scratch("stopped");
+    let rlx = FakeRlx::new(&dir);
+    rlx.hang("doctor");
+    let shell = Shell::default();
+    let id = shell.check_doctor(&rlx.bin, Duration::from_secs(60));
+    eventually(LIMIT, "the doctor runs", || shell.doctor_pid().is_some());
+    let pid = shell.doctor_pid().unwrap();
+    let started = Instant::now();
+    shell.stop_check();
+    assert!(!alive(pid), "killed and reaped before stop_check returned");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(shell.checked(id).as_deref(), Some(check::CHECK_STOPPED));
+    assert!(shell.checks.strict());
+    assert_eq!(shell.doctor_pid(), None);
+    // Nothing pending is no-op.
+    shell.stop_check();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Waits until the check's hung doctor runs and has said what it was asked: its pid.
+#[cfg(target_os = "macos")]
+fn doctor_running(down: &Down) -> u32 {
+    eventually(LIMIT, "the doctor runs", || {
+        down.shell.doctor_pid().is_some() && down.rig.rlx.calls().contains(&doctor_call())
+    });
+    down.shell.doctor_pid().unwrap()
+}
+
+/// macOS: a start's outcome is given as soon as rlx answers it; the check follows on its own.
+/// With a doctor that hangs, the outcome is back while the doctor still runs, and the verdict
+/// comes only at the doctor's limit.
+#[cfg(target_os = "macos")]
+#[test]
+fn on_macos_the_outcome_comes_before_a_hung_doctor_ends() {
+    let Some(down) = down(Some("tmux 3.4"), true) else {
+        return;
+    };
+    let limit = Duration::from_secs(4);
+    down.shell.set_doctor_limit(limit);
+    down.rig.rlx.hang("doctor");
+    down.starts_the_server("restart");
+    let started = Instant::now();
+    let outcome = down.act(&resume("manager"));
+    let answered = started.elapsed();
+    assert!(outcome.ok, "{outcome:?}");
+    let id = outcome.check.expect("a check follows");
+    // Back before the doctor ended: it runs only now.
+    let pid = doctor_running(&down);
+    assert!(
+        answered < limit,
+        "the outcome waited for doctor: {answered:?}"
+    );
+    let notice = down.shell.checked(id);
+    assert!(started.elapsed() >= limit, "the verdict is the doctor's");
+    assert_eq!(notice.as_deref(), Some(actions::DOCTOR_SILENT));
+    eventually(LIMIT, "the hung doctor is killed", || !alive(pid));
+    assert_eq!(
+        down.rig.rlx.calls(),
+        [resume("manager").argv().unwrap(), doctor_call()]
+    );
+    down.server_down();
+    refused_as_ever(&down);
+}
+
+/// macOS: while a check is pending, no tmux start goes with the server down: each is refused
+/// and rlx isn't asked, until the verdict. A start with the server up goes as ever. Ended there
+/// (the window hidden), its doctor is gone at once and the run is strict.
+#[cfg(target_os = "macos")]
+#[test]
+fn on_macos_no_tmux_start_goes_with_the_server_down_while_a_check_is_pending() {
+    let Some(down) = down(Some("tmux 3.4"), true) else {
+        return;
+    };
+    down.shell.set_doctor_limit(Duration::from_secs(60));
+    down.rig.rlx.hang("doctor");
+    down.starts_the_server("restart");
+    let outcome = down.act(&resume("manager"));
+    assert!(outcome.ok, "{outcome:?}");
+    let id = outcome.check.expect("a check follows");
+    let pid = doctor_running(&down);
+    down.rig.rlx.forget();
+    // The server runs (rlx started it): a spawn goes as ever, with no check of its own.
+    let spawned = down.act(&spawn());
+    assert!(spawned.ok, "{spawned:?}");
+    assert_eq!(spawned.check, None);
+    assert_eq!(down.rig.rlx.calls(), [spawn().argv().unwrap()]);
+    down.rig.rlx.forget();
+    // The server goes down again before the verdict (the test's own private one).
+    down.rig.server.tmux_ok(&["kill-server"]);
+    for action in starts_in("prj_demo") {
+        let refused = down.act(&action);
+        assert_eq!(
+            (refused.error.as_deref(), refused.detail.as_deref()),
+            (Some(check::CHECK_PENDING_CODE), Some(check::CHECK_PENDING)),
+            "{action:?}"
+        );
+        assert_eq!(refused.check, None);
+    }
+    assert!(
+        down.rig.rlx.calls().is_empty(),
+        "{:?}",
+        down.rig.rlx.calls()
+    );
+    assert!(!down.rig.server.alive());
+    down.shell.stop_check();
+    assert!(!alive(pid), "killed and reaped before stop_check returned");
+    assert_eq!(
+        down.shell.checked(id).as_deref(),
+        Some(check::CHECK_STOPPED)
+    );
+    assert_eq!(starts(&down.read()), [false]);
+    refused_as_ever(&down);
+}
+
+/// macOS: a check is pending from the moment its start is let go, before rlx answers it: a
+/// second tmux start meanwhile (a second click on Resume, say) is refused, rlx not asked.
+#[cfg(target_os = "macos")]
+#[test]
+fn on_macos_a_second_tmux_start_while_rlx_still_runs_the_first_is_refused() {
+    let Some(down) = down(Some("tmux 3.4"), true) else {
+        return;
+    };
+    down.shell.set_action_limit(Duration::from_secs(5));
+    down.rig.rlx.hang("restart");
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| down.act(&resume("manager")));
+        eventually(LIMIT, "rlx runs the first start", || {
+            down.rig.rlx.calls() == [resume("manager").argv().unwrap()]
+        });
+        for action in [resume("manager"), spawn()] {
+            let again = down.act(&action);
+            assert_eq!(
+                again.error.as_deref(),
+                Some(check::CHECK_PENDING_CODE),
+                "{action:?}"
+            );
+        }
+        assert_eq!(down.rig.rlx.calls(), [resume("manager").argv().unwrap()]);
+        let first = first.join().unwrap();
+        assert_eq!(first.error.as_deref(), Some("no_answer"));
+        assert_eq!(down.notice(&first).as_deref(), Some(actions::ACTION_SILENT));
+    });
 }

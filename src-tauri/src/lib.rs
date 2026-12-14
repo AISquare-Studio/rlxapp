@@ -179,8 +179,9 @@ fn hide_main<R: Runtime>(window: &tauri::Window<R>) {
 }
 
 /// The window was closed to hidden or minimised: the fleet's follow stream ends (src/rlx/follow.rs),
-/// off the main thread (ending it waits for the child). Unless the window shows again by then:
-/// the stream the UI started for it stays.
+/// and so does a pending check of the tmux server's owner (src/rlx/check.rs: its doctor killed and
+/// reaped), off the main thread (ending either waits for its child). Unless the window shows
+/// again by then: the stream the UI started for it stays.
 fn pause_fleet<R: Runtime>(app: &AppHandle<R>) {
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -192,6 +193,7 @@ fn pause_fleet<R: Runtime>(app: &AppHandle<R>) {
         }
         if let Some(shell) = app.try_state::<rlx::Shell>() {
             shell.pause_follow();
+            shell.stop_check();
         }
     });
 }
@@ -252,6 +254,7 @@ pub fn run() {
             rlx::fleet_follow,
             rlx::fleet_unfollow,
             rlx::fleet_act,
+            rlx::fleet_checked,
             rlx::fleet_can_pause,
             rlx::fleet_board,
             rlx::fleet_host,
@@ -294,9 +297,11 @@ fn on_run_event<R: Runtime>(app: &AppHandle<R>, event: &tauri::RunEvent) {
     // while the window was hidden is put back first.
     if let tauri::RunEvent::Exit = event {
         dashboards::put_back_on_exit(app);
-        // The fleet's follow stream ends with the app (rlx would also notice its parent gone).
+        // The fleet's follow stream ends with the app (rlx would also notice its parent gone),
+        // and so does a pending check's doctor: no child of the app is left running.
         if let Some(shell) = app.try_state::<rlx::Shell>() {
             shell.stop_follow();
+            shell.stop_check();
         }
     }
     // Opening the app again (Finder, Spotlight, the Dock) while it runs hidden brings the
@@ -341,6 +346,63 @@ mod tests {
         on_run_event(app.handle(), &tauri::RunEvent::Exit);
         let kept = json(&std::fs::read_to_string(&file).expect("put back at exit"));
         assert_eq!(kept["dashboards"][0]["name"], "Main");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Quitting (`RunEvent::Exit`) and hiding or minimising the window (`pause_fleet`) each end
+    /// a pending check of the fleet's tmux server: its doctor (here a stand-in rlx that never
+    /// answers; never the real one) is killed and reaped, and the check's verdict says why.
+    #[cfg(unix)]
+    #[test]
+    fn quitting_or_hiding_the_window_leaves_no_doctor_running() {
+        use std::time::{Duration, Instant};
+        let alive = |pid: u32| {
+            std::process::Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        let until = |what: &str, done: &dyn Fn() -> bool| {
+            let start = Instant::now();
+            while !done() {
+                assert!(start.elapsed() < Duration::from_secs(10), "{what}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let dir =
+            std::env::temp_dir().join(format!("rlxapp-test-quit-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let rlx = dir.join("rlx");
+        std::fs::write(&rlx, "#!/bin/sh\nexec sleep 60\n").expect("a stand-in rlx");
+        let mut perms = std::fs::metadata(&rlx).expect("written").permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+        std::fs::set_permissions(&rlx, perms).expect("runnable");
+        for how in ["quit", "hide"] {
+            let app = tauri::test::mock_builder()
+                .build(context())
+                .expect("a mock app");
+            app.manage(rlx::Shell::default());
+            let shell = app.state::<rlx::Shell>();
+            let id = shell.check_doctor(&rlx, Duration::from_secs(60));
+            until("the doctor runs", &|| shell.doctor_pid().is_some());
+            let pid = shell.doctor_pid().expect("running");
+            if how == "quit" {
+                on_run_event(app.handle(), &tauri::RunEvent::Exit);
+                assert!(!alive(pid), "{how}: ended before Exit's handler returned");
+            } else {
+                // Off the main thread, as the window's own events call it.
+                pause_fleet(app.handle());
+                until("the doctor is ended", &|| !alive(pid));
+            }
+            assert_eq!(
+                shell.checked(id).as_deref(),
+                Some(rlx::check::CHECK_STOPPED),
+                "{how}"
+            );
+            assert_eq!(shell.doctor_pid(), None, "{how}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -516,14 +578,15 @@ mod tests {
                 "allow-terminal-resize",
                 "allow-terminal-ack",
                 "allow-terminal-close",
-                // The fleet shell (src/fleet/): rlx's fleet, board, actions (and whether it
-                // pauses one agent) and fleet.host.
+                // The fleet shell (src/fleet/): rlx's fleet, board, actions (the check after a
+                // tmux start, and whether it pauses one agent) and fleet.host.
                 "allow-fleet-read",
                 "allow-fleet-watch",
                 "allow-fleet-unwatch",
                 "allow-fleet-follow",
                 "allow-fleet-unfollow",
                 "allow-fleet-act",
+                "allow-fleet-checked",
                 "allow-fleet-can-pause",
                 "allow-fleet-board",
                 "allow-fleet-host",

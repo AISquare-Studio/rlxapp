@@ -21,11 +21,14 @@
 //!   top-level `spawn_host` (the same rlx change); the tmux the app resolved is 3.2 or newer
 //!   (`tmux -V`, once per run; unknown is older); and the run isn't strict. rlx's start is
 //!   best-effort (it falls back to the old start, the app's), so after each such start, if the
-//!   server now runs, the core asks `rlx --json doctor` once ([`Shell::check_started_server`]):
-//!   unless its 'fleet host tmux' row says the server is its own, the run turns strict (today's
-//!   rule, for the rest of the run) and the person is told. So does a start rlx didn't answer
-//!   while the server is still down: rlx may start it later, and nothing would ask who owns
-//!   it. Linux has no responsible process to disclaim: tmux
+//!   server now runs, the core asks rlx's narrow doctor once (`rlx --json doctor --only
+//!   fleet-hosts`, rlx 6a7c329e8: no Keychain, never the whole doctor; [`check`]): unless its
+//!   'fleet host tmux' row says the server is its own, the run turns strict (today's rule, for
+//!   the rest of the run) and the person is told. So does a start rlx didn't answer while the
+//!   server is still down: rlx may start it later, and nothing would ask who owns it. The start's
+//!   outcome is the UI's as soon as rlx answers it; the check follows on its own, and its verdict
+//!   is its own answer ([`Shell::checked`]). While it is pending, another tmux start with the
+//!   server down is refused. Linux has no responsible process to disclaim: tmux
 //!   daemonizes and rlx adds nothing, so a scope or cgroup kill of the app could still reach a
 //!   server it started; the rule stays there. Windows has no tmux.
 //! - **Pause is one agent's.** `fleet pause <label>` goes only where rlx's own help says it
@@ -33,6 +36,7 @@
 //!   pauses the whole fleet ([`actions`]).
 
 pub mod actions;
+pub mod check;
 pub mod follow;
 pub mod listing;
 #[cfg(all(test, unix))]
@@ -45,6 +49,7 @@ use crate::terminal::fleet::{self, Ptys};
 use crate::terminal::tmux::control::{Notice, Watcher};
 use crate::terminal::{NO_RLX, Terminals, Tools};
 use actions::{Action, Board, BoardJson, HostSetting, Outcome, PAUSE_NEEDS, PAUSE_UNSUPPORTED};
+use check::{Busy, CHECK_PENDING, CHECK_PENDING_CODE, Checks, Probe, Ticket};
 use follow::{Follow, FollowEvent, FollowStart};
 use listing::{FleetProject, ProjectEntry};
 use serde::{Deserialize, Serialize};
@@ -85,7 +90,7 @@ enum Start {
     /// Its host runs (or it starts nothing): as ever.
     AsEver,
     /// A tmux start while the fleet's tmux server is down, under the relaxed rule: rlx starts
-    /// the server, and the core checks after who owns it.
+    /// the server, and the core checks after who owns it ([`check`]).
     StartsTmux,
 }
 
@@ -230,11 +235,10 @@ pub struct Shell {
     /// The version of the tmux the app resolved (`tmux -V`): None until asked, at most once per
     /// run and only on macOS; Some(None) when it couldn't be read, which counts as older.
     tmux_version: Mutex<Option<Option<(u32, u32)>>>,
-    /// The relaxed tmux rule is off for the rest of the run: a tmux server rlx started from the
-    /// app wasn't shown to be its own responsible process. Set only after such a start, never
-    /// cleared.
-    strict: Mutex<bool>,
-    /// How long `rlx --json doctor` may take: LIST_LIMIT, unless a test set another.
+    /// The checks after tmux starts under the relaxed rule, one at a time, and the strict rule
+    /// they may turn on for the rest of the run ([`check`]).
+    checks: Checks,
+    /// How long rlx's narrow doctor may take: LIST_LIMIT, unless a test set another.
     doctor_limit: Mutex<Option<Duration>>,
     /// How long an action may take before rlx is let go: ACTION_LIMIT, unless a test set another.
     action_limit: Mutex<Option<Duration>>,
@@ -705,7 +709,7 @@ impl Shell {
     /// its last answered listing carried.
     fn starts_tmux(&self, terminals: &Terminals, project: &str) -> bool {
         let spawn_host = lock(&self.known).get(project).is_some_and(|k| k.spawn_host);
-        let strict = *lock(&self.strict);
+        let strict = self.checks.strict();
         relaxed(cfg!(target_os = "macos"), strict, spawn_host, || {
             self.tmux_version(terminals)
         })
@@ -722,35 +726,59 @@ impl Shell {
         })
     }
 
-    /// After a start that went while the fleet's tmux server was down ([`Start::StartsTmux`]):
-    /// is the server rlx started its own responsible process? Asked of `rlx --json doctor`, once
-    /// (a read: killed past its limit), only when the server runs now. Its own: nothing. Anything
-    /// else (the row warns, names another process, is missing, or doctor failed or timed out):
-    /// the run turns strict, and what to tell the person. A server still down: when rlx
-    /// `answered`, it was never started and there is nothing to own; when rlx didn't (let go
-    /// past the action's limit, still running), it may start the server yet, later than any
-    /// check, so the run turns strict too ([`actions::ACTION_SILENT`]).
-    fn check_started_server(&self, terminals: &Terminals, answered: bool) -> Option<String> {
-        let tools = terminals.tools().ok()?;
-        if tools.tmux.status() != Status::Ready {
-            if answered {
-                return None;
-            }
-            *lock(&self.strict) = true;
-            return Some(actions::ACTION_SILENT.to_owned());
-        }
-        let rlx = tools.rlx?;
-        let limit = lock(&self.doctor_limit).unwrap_or(LIST_LIMIT);
-        let said = match fleet::run_read(rlx, tools.tmux.env(), &actions::doctor_argv(), limit) {
-            Some(reply) => actions::tmux_server_is_its_own(reply.code, &reply.stdout),
-            None => Err(actions::DOCTOR_SILENT.to_owned()),
+    /// After a start that went while the fleet's tmux server was down ([`Start::StartsTmux`]),
+    /// once rlx answered it (`answered`) or was let go past the action's limit: the check of who
+    /// owns the server, on its own thread ([`check`]), with what it reads with. Without tools or
+    /// rlx to ask (neither can be, after rlx ran the start), who owns it can't be told.
+    fn check_started_server(&self, terminals: &Terminals, answered: bool, ticket: Ticket) {
+        let tools = terminals.tools().ok();
+        let Some((tools, rlx)) = tools.as_ref().and_then(|t| Some((t, t.rlx?))) else {
+            return ticket.settle(Some(actions::DOCTOR_SILENT.to_owned()));
         };
-        let notice = said.err()?;
-        *lock(&self.strict) = true;
-        Some(notice)
+        ticket.run(Probe {
+            rlx: rlx.to_owned(),
+            env: tools.tmux.env().clone(),
+            sockets: tools.tmux.sockets().to_vec(),
+            answered,
+            limit: lock(&self.doctor_limit).unwrap_or(LIST_LIMIT),
+        });
     }
 
-    /// How long `rlx --json doctor` may take (tests).
+    /// The verdict of the check `id` (an outcome's `check`), once it is in: it waits while the
+    /// check is pending, at most its doctor's limit. What to tell the person (the run is strict
+    /// then), or None.
+    pub fn checked(&self, id: u64) -> Option<String> {
+        self.checks.verdict(id)
+    }
+
+    /// Ends the pending check, if any (the window hidden, the app quitting): its doctor is
+    /// killed and reaped before this returns; one not started yet never starts.
+    pub fn stop_check(&self) {
+        self.checks.stop();
+    }
+
+    /// The pending check's doctor, while one runs (tests).
+    #[cfg(test)]
+    pub fn doctor_pid(&self) -> Option<u32> {
+        self.checks.doctor_pid()
+    }
+
+    /// Begins a check and runs only its doctor, with `rlx` (tests: the app's quit and hide).
+    #[cfg(test)]
+    pub fn check_doctor(&self, rlx: &std::path::Path, limit: Duration) -> u64 {
+        let ticket = self.checks.begin().expect("no check pending");
+        let id = ticket.id();
+        ticket.run_doctor(Probe {
+            rlx: rlx.to_owned(),
+            env: crate::terminal::env::ToolEnv::current(),
+            sockets: Vec::new(),
+            answered: true,
+            limit,
+        });
+        id
+    }
+
+    /// How long rlx's narrow doctor may take (tests).
     #[cfg(test)]
     pub fn set_doctor_limit(&self, limit: Duration) {
         *lock(&self.doctor_limit) = Some(limit);
@@ -950,7 +978,9 @@ impl Shell {
         *lock(&self.pause_help_limit) = Some(limit);
     }
 
-    /// Asks rlx to do `action`, and what it answered.
+    /// Asks rlx to do `action`, and what it answered, as soon as it answered. After a tmux start
+    /// with the server down, the check of who owns the server follows on its own: the outcome
+    /// says its id ([`Outcome::check`]), and [`Shell::checked`] its verdict.
     pub fn act(&self, terminals: &Terminals, action: &Action) -> Outcome {
         let argv = match action.argv() {
             Ok(argv) => argv,
@@ -974,6 +1004,16 @@ impl Shell {
             Ok(rlx) => rlx,
             Err(error) => return Outcome::failed("unavailable", error.to_string()),
         };
+        // A tmux start with the server down is checked after; while a check is pending, no
+        // other goes, so none slips through before its verdict.
+        let ticket = match start {
+            Start::AsEver => None,
+            Start::StartsTmux => match self.checks.begin() {
+                Ok(ticket) => Some(ticket),
+                Err(Busy::Strict) => return Outcome::failed("host_not_running", START_FLEET),
+                Err(Busy::Pending) => return Outcome::failed(CHECK_PENDING_CODE, CHECK_PENDING),
+            },
+        };
         let limit = lock(&self.action_limit).unwrap_or(ACTION_LIMIT);
         let reply = fleet::run(rlx, tools.tmux.env(), &argv, limit);
         let answered = reply.is_some();
@@ -991,9 +1031,10 @@ impl Shell {
                 "rlx is still working on it, or couldn't start. The list shows what it did.",
             ),
         };
-        // rlx may have started the fleet's tmux server: who owns it, once.
-        if start == Start::StartsTmux {
-            outcome.notice = self.check_started_server(terminals, answered);
+        // rlx may have started the fleet's tmux server: who owns it, once, on its own.
+        if let Some(ticket) = ticket {
+            outcome.check = Some(ticket.id());
+            self.check_started_server(terminals, answered, ticket);
         }
         outcome
     }
@@ -1203,6 +1244,16 @@ pub async fn fleet_act<R: Runtime>(
         Ok(shell.act(terminals, &action))
     })
     .await
+}
+
+/// The verdict of the check that followed an action (its outcome's `check`), once it is in:
+/// what to tell the person, or null ([`Shell::checked`]).
+#[tauri::command]
+pub async fn fleet_checked<R: Runtime>(
+    app: AppHandle<R>,
+    check: u64,
+) -> Result<Option<String>, TerminalError> {
+    blocking(app, move |shell, _| Ok(shell.checked(check))).await
 }
 
 /// Whether this rlx pauses one agent: asked of rlx once per run ([`Shell::can_pause`]).

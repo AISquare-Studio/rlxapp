@@ -1,0 +1,1 @@
+{"error":"invalid_value","ref":"fleet.host","detail":"invalid value for 'fleet.host': 'screen' (it is 'tmux' or 'rlxd')"}

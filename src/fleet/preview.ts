@@ -5,10 +5,11 @@
  *
  * The browser checks pick its situation through `window.rlxPreviewFleet` (e2e/web/helpers.ts):
  * no fleet server, a `fleet.host` setting, a spawn that rlx refuses with host_unavailable, an rlx
- * that can't pause one agent, or the core's relaxed tmux rule (with doctor's notice after a start).
+ * that can't pause one agent, or the core's relaxed tmux rule (with the check after a start, and its
+ * notice).
  */
 import { PREVIEW_PTY, previewTerminalBackend } from "../terminal/backend.ts";
-import { PAUSE_NEEDS, PAUSE_UNSUPPORTED, PROCESS_STATES, type ActionOutcome, type Board, type FleetAction, type FleetAgent, type FleetBackend, type FleetLine, type FleetProject, type HostSetting, type WatchNotice } from "./types.ts";
+import { CHECK_PENDING, CHECK_PENDING_CODE, PAUSE_NEEDS, PAUSE_UNSUPPORTED, PROCESS_STATES, type ActionOutcome, type Board, type FleetAction, type FleetAgent, type FleetBackend, type FleetLine, type FleetProject, type HostSetting, type WatchNotice } from "./types.ts";
 
 export interface PreviewFleetOptions {
   /** The fleet's tmux server runs (default true). */
@@ -34,8 +35,8 @@ export interface PreviewFleetOptions {
   startsTmux?: boolean;
   /**
    * After a start that went with the server down, the core couldn't tell the server is its own:
-   * the outcome carries this notice (a whole sentence, as the core words it), and the run is
-   * strict from then on (no project starts tmux).
+   * the check that follows the outcome answers this notice (a whole sentence, as the core words
+   * it), and the run is strict from then on (no project starts tmux).
    */
   tmuxNotice?: string;
 }
@@ -150,6 +151,10 @@ export function previewFleetBackend(options: PreviewFleetOptions = {}): FleetBac
   const spawnHostRunning = () => server || (host.state === "set" && host.value === "rlxd");
   let strict = false;
   const relaxed = () => Boolean(options.startsTmux) && !strict;
+  // The check after such a start, as the core runs it: pending until its verdict is asked for,
+  // and meanwhile no other tmux start goes with the server down.
+  let checks = 0;
+  let pending: number | null = null;
   const find = (project: string, label: string) => projects.find((p) => p.id === project)?.agents.find((a) => a.label === label);
   const set = (project: string, label: string, patch: Partial<FleetAgent>) => {
     projects = projects.map((p) => (p.id === project ? { ...p, agents: p.agents.map((a) => (a.label === label ? { ...a, ...patch } : a)) } : p));
@@ -225,10 +230,12 @@ export function previewFleetBackend(options: PreviewFleetOptions = {}): FleetBac
     },
     async act(action) {
       const down = () => failed("host_not_running", "Start the fleet from a terminal first (rlx fleet spawn …)");
+      const busy = () => failed(CHECK_PENDING_CODE, CHECK_PENDING);
       // A start rlx makes with the fleet's tmux server down: the relaxed rule's, checked after.
       let startsTmux = false;
       if (action.kind === "spawn" && !spawnHostRunning()) {
         if (!relaxed()) return down();
+        if (pending !== null) return busy();
         startsTmux = true;
       }
       if (action.kind === "restart" || action.kind === "resume") {
@@ -236,14 +243,21 @@ export function previewFleetBackend(options: PreviewFleetOptions = {}): FleetBac
         if (!a) return failed("not_listed", "rlx didn't list that agent at the last read. Refresh, then try again.");
         if (a.host === "tmux" && !server) {
           if (!relaxed()) return down();
+          if (pending !== null) return busy();
           startsTmux = true;
         }
         if (options.restartHint) return failed("host_unavailable", "no tmux on PATH", options.restartHint, action.label);
       }
+      if (startsTmux) pending = ++checks;
       const outcome = await run(action);
-      if (!startsTmux || !options.tmuxNotice) return outcome;
+      return startsTmux ? { ...outcome, check: pending } : outcome;
+    },
+    checked(check) {
+      if (check !== pending) return Promise.resolve(null);
+      pending = null;
+      if (!options.tmuxNotice) return Promise.resolve(null);
       strict = true;
-      return { ...outcome, notice: options.tmuxNotice };
+      return Promise.resolve(options.tmuxNotice);
     },
     canPause: () => Promise.resolve(canPause),
     board: () => Promise.resolve(structuredClone(BOARD)),

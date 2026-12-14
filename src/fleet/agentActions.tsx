@@ -10,12 +10,13 @@
  * rlx that starts the server disclaimed, tmux 3.2 or newer, the run not strict). An rlxd agent
  * doesn't wait: rlx starts rlxd detached from its caller. Stop and Pause start nothing, so they
  * wait for no host; rlx's own refusal is shown as it wrote it. The core checks the same
- * (src-tauri/src/rlx).
+ * (src-tauri/src/rlx). From the click until rlx answers, an agent's Restart and Resume are held
+ * (startAgain): a second click sends nothing, wherever it is offered; Stop, Pause and Tell aren't.
  */
 import { useEffect, useState, type ReactNode } from "react";
 import type { MenuItem } from "../ui/MoreMenu.tsx";
 import { ConfirmDialog, PauseDialog, StopDialog, TellDialog } from "./dialogs.tsx";
-import { useFleet } from "./context.ts";
+import { STARTING_AGAIN, useFleet } from "./context.ts";
 import { START_FLEET, isLive, type FleetAgent, type FleetProject } from "./types.ts";
 
 type Dialog = "tell" | "stop" | "pause" | "restart" | null;
@@ -34,13 +35,17 @@ export interface AgentActions {
 const STOPPABLE = new Set(["working", "waiting", "attention", "limited", "unknown", "exited", "paused"]);
 
 export function useAgentActions(project: FleetProject, agent: FleetAgent): AgentActions {
-  const { act, state, canPause, askPause } = useFleet();
+  const { act, startAgain, startingAgain, state, canPause, askPause } = useFleet();
   const [dialog, setDialog] = useState<Dialog>(null);
   const live = isLive(agent);
   const paused = agent.state === "paused";
   // The core's word on the relaxed tmux rule: where it applies, rlx may start the server.
   const gate = agent.host === "tmux" && !state.server && !project.startsTmux ? START_FLEET : null;
   const at = { project: project.id, label: agent.label };
+  // This agent's last Restart or Resume is on its way to rlx: no second one until it answers.
+  const starting = startingAgain(project.id, agent.label);
+  const held = Boolean(gate) || starting;
+  const why = gate ?? (starting ? STARTING_AGAIN : undefined);
   // Pause: a live agent's, and only while rlx said it pauses one agent.
   const pausable = live && canPause === true;
 
@@ -49,16 +54,16 @@ export function useAgentActions(project: FleetProject, agent: FleetAgent): Agent
     if (live) askPause();
   }, [live, askPause]);
 
-  const resume = () => void act({ kind: "resume", ...at }, `Resuming ${agent.label}`);
+  const resume = () => void startAgain({ kind: "resume", ...at }, `Resuming ${agent.label}`);
   const more: MenuItem[] = [];
   if (pausable) more.push({ label: "Pause…", onSelect: () => setDialog("pause") });
   if (STOPPABLE.has(agent.state)) more.push({ label: "Stop…", onSelect: () => setDialog("stop") });
-  if (!paused && live) more.push({ label: "Restart…", onSelect: () => setDialog("restart"), disabled: Boolean(gate) });
+  if (!paused && live) more.push({ label: "Restart…", onSelect: () => setDialog("restart"), disabled: held });
 
   let primary: AgentActions["primary"] = null;
   if (live) primary = { label: "Tell…", onSelect: () => setDialog("tell"), disabled: false };
-  else if (paused) primary = { label: "Resume", onSelect: resume, disabled: Boolean(gate), title: gate ?? undefined };
-  else primary = { label: "Restart…", onSelect: () => setDialog("restart"), disabled: Boolean(gate), title: gate ?? undefined };
+  else if (paused) primary = { label: "Resume", onSelect: resume, disabled: held, title: why };
+  else primary = { label: "Restart…", onSelect: () => setDialog("restart"), disabled: held, title: why };
 
   const close = () => setDialog(null);
   const node =
@@ -75,7 +80,7 @@ export function useAgentActions(project: FleetProject, agent: FleetAgent): Agent
     ) : dialog === "pause" && pausable ? (
       <PauseDialog label={agent.label} onClose={close} onPause={() => void act({ kind: "pause", ...at }, `Paused ${agent.label}`)} />
     ) : dialog === "restart" ? (
-      <ConfirmDialog title={`Restart ${agent.label}?`} confirm={`Restart ${agent.label}`} onClose={close} onConfirm={() => void act({ kind: "restart", ...at }, `Restarting ${agent.label}`)}>
+      <ConfirmDialog title={`Restart ${agent.label}?`} confirm={`Restart ${agent.label}`} onClose={close} onConfirm={() => void startAgain({ kind: "restart", ...at }, `Restarting ${agent.label}`)}>
         <p>
           {live ? `rlx ends ${agent.label}'s process and starts it again in its pane, ` : `rlx starts ${agent.label} again, `}
           with its task, worktree and session.

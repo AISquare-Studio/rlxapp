@@ -7,6 +7,17 @@ import { failureText } from "../terminal/types.ts";
 import type { FleetSource, FleetState, Presence } from "./source.ts";
 import { PAUSE_NEEDS, PAUSE_UNSUPPORTED, type ActionOutcome, type FleetAction, type FleetBackend, type FleetProject, type HostSetting } from "./types.ts";
 
+/** An action that starts an agent again on its own host. */
+export type StartAgain = Extract<FleetAction, { kind: "restart" | "resume" }>;
+
+/** What a held Restart or Resume says while the last one is on its way. */
+export const STARTING_AGAIN = "rlx hasn't answered this agent's last start yet.";
+
+/** One agent of one project, as a key. */
+export function agentKey(project: string, label: string): string {
+  return JSON.stringify([project, label]);
+}
+
 /** Where new agents start, and whether that host is running (so a spawn may go). */
 export interface SpawnHost {
   value: "tmux" | "rlxd";
@@ -34,6 +45,14 @@ export interface FleetContextValue {
   setHost(value: string): Promise<HostSetting | null>;
   /** Runs an action through rlx: a toast with what it did (or rlx's hint), then a read. */
   act(action: FleetAction, done: string): Promise<ActionOutcome>;
+  /**
+   * An agent's Restart or Resume, one at a time per agent: from the call until rlx answers (or the
+   * call fails), a second one for that agent sends nothing and gives null. Other agents, and this
+   * agent's Stop, Pause and Tell, are not held.
+   */
+  startAgain(action: StartAgain, done: string): Promise<ActionOutcome | null>;
+  /** That agent's Restart or Resume is on its way to rlx (startAgain). */
+  startingAgain(project: string, label: string): boolean;
   /**
    * This rlx pauses ONE agent (`fleet pause <label>`): null until asked, false after a pause rlx
    * couldn't read as one agent's (exit 2). Pause shows only while it is true.
