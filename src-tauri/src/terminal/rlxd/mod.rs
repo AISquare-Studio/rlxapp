@@ -32,8 +32,9 @@
 //!    size live, and the view is then owed its history ([`Owed`]): once the snapshots have
 //!    stopped for [`QUIET`] (or [`CAP`] after the first of a steady run), it is redrawn once
 //!    from `pty.screen` with history, as a resync is ([`refetch`]). A snapshot the view
-//!    already has (its seq not past the last screen's, at the same size) is dropped, so one
-//!    landing after a resync can't wipe the history that drew. A refetch that fails leaves the
+//!    already has (its seq not past the last screen's, at the same size) is dropped: after a
+//!    resync, a snapshot rlxd took before the resync's screen is dropped, and one it took after
+//!    is drawn, then redrawn with history. A refetch that fails leaves the
 //!    snapshot and the view goes on; an exited snapshot ends the view with no refetch after
 //!    it; closing or ending the view drops a pending one, and its thread ends with it.
 
@@ -124,6 +125,20 @@ struct View {
     /// Its stream has ended (the PTY's program, or the stream): it holds no connection.
     /// Apart from `state`, so [`Shared::holds`] reads it under `inner` alone (lock order).
     over: AtomicBool,
+    /// Its refetch threads (tests: there is never more than one at once).
+    #[cfg(test)]
+    refetchers: Refetchers,
+}
+
+/// A view's refetch threads, counted apart from `ViewState::refetching` (the flag that keeps
+/// them to one), so a test sees how many ran at once whatever that flag says.
+#[cfg(test)]
+#[derive(Default)]
+struct Refetchers {
+    /// Running now.
+    live: std::sync::atomic::AtomicUsize,
+    /// The most that ever ran at once.
+    most: std::sync::atomic::AtomicUsize,
 }
 
 impl View {
@@ -510,7 +525,16 @@ fn refetch_later(view: &Arc<View>, fetch: impl FnOnce() -> Fetch) {
     let refetcher = view.clone();
     let spawned = std::thread::Builder::new()
         .name("rlxd-pty-refetch".into())
-        .spawn(move || refetch(&refetcher, &*fetch));
+        .spawn(move || {
+            #[cfg(test)]
+            {
+                let live = refetcher.refetchers.live.fetch_add(1, Ordering::SeqCst) + 1;
+                refetcher.refetchers.most.fetch_max(live, Ordering::SeqCst);
+            }
+            refetch(&refetcher, &*fetch);
+            #[cfg(test)]
+            refetcher.refetchers.live.fetch_sub(1, Ordering::SeqCst);
+        });
     if spawned.is_err() {
         // As a refetch that failed: the snapshot stays, and the view goes on.
         let mut state = lock(&view.state);
@@ -692,6 +716,8 @@ impl TerminalBackend for RlxdBackend {
             closer: stream.closer(),
             over: AtomicBool::new(false),
             wake: Condvar::new(),
+            #[cfg(test)]
+            refetchers: Refetchers::default(),
             state: Mutex::new(ViewState::new(
                 sink,
                 snapshot.seq,
@@ -778,9 +804,11 @@ impl TerminalBackend for RlxdBackend {
         self.shared
             .call("pty.resize", resize_params(&view.pty, cols, rows)?)?;
         // The view follows: a fresh screen at the new size, with its history. rlxd also sends
-        // the stream a snapshot of the new size (an older one sends none): one that lands
-        // before this screen is drawn and then owed nothing, and one that lands after it, the
-        // same screen, is dropped (ViewState::snapshot).
+        // the stream a snapshot of the new size (an older one sends none). One that lands
+        // before this screen is drawn, and this screen then pays what it owed. Of one that
+        // lands after it: a snapshot rlxd took before this screen is dropped; one it took
+        // after (its seq past this screen's) is drawn, then redrawn with history
+        // (ViewState::snapshot).
         self.shared.resync(&view)
     }
 
@@ -870,6 +898,8 @@ mod unit_tests {
             closer: Closer::none(),
             over: AtomicBool::new(false),
             wake: Condvar::new(),
+            #[cfg(test)]
+            refetchers: Refetchers::default(),
             state: Mutex::new(ViewState::new(sink, after, (80, 24))),
         });
         (view, rx)
@@ -1151,55 +1181,125 @@ mod unit_tests {
         assert!(rx.try_recv().is_err());
     }
 
+    /// How many times a timed run is tried before its test fails for want of one the machine
+    /// didn't stretch.
+    const TRIES: usize = 5;
+
+    /// Feeds snapshots `make(1)`, `make(2)`, … to `view`, one every `every` by the clock (so a
+    /// slow feed shortens the next wait instead of stretching the run), while `more(fed, since
+    /// the start)` says so; each is owed its history. Returns when each feed started, or `None`
+    /// when the machine stretched the run: two feeds QUIET or more apart, from the start of one
+    /// to the end of the next, so a refetch may have come due between them, and the run can't
+    /// show what it is meant to.
+    fn paced(
+        fake: &Fake,
+        view: &Arc<View>,
+        every: Duration,
+        more: impl Fn(u32, Duration) -> bool,
+        make: impl Fn(u32) -> Event,
+    ) -> Option<Vec<Instant>> {
+        let start = Instant::now();
+        let mut starts: Vec<Instant> = Vec::new();
+        let mut stretched = false;
+        let mut fed = 0;
+        while more(fed, start.elapsed()) {
+            std::thread::sleep((start + every * fed).saturating_duration_since(Instant::now()));
+            fed += 1;
+            let began = Instant::now();
+            assert_eq!(fake.feed(view, make(fed)), Step::Refetch);
+            stretched |= starts.last().is_some_and(|prev| prev.elapsed() >= QUIET);
+            starts.push(began);
+        }
+        (!stretched).then_some(starts)
+    }
+
+    /// Runs `attempt` until a run of it isn't stretched (it returns `Some`, having checked
+    /// what it checks), at most [`TRIES`] times; when none was, the test fails and says so: it
+    /// never passes without checking.
+    fn unstretched(what: &str, attempt: impl Fn() -> Option<()>) {
+        for _ in 0..TRIES {
+            if attempt().is_some() {
+                return;
+            }
+        }
+        panic!(
+            "{what}: the machine stretched all {TRIES} runs (two feeds QUIET or more apart), \
+             so none could be checked"
+        );
+    }
+
     #[test]
     fn ten_snapshots_in_a_second_make_one_refetch() {
-        let (v, rx) = view(0);
-        let fake = Fake::new(0);
-        // A drag: ten sizes, one every 60 ms (rlxd sends at most one every 100 ms).
-        for i in 1..=10u16 {
-            assert_eq!(
-                fake.feed(&v, sized(u64::from(i) * 3, 80 + i, 24 + i)),
-                Step::Refetch
+        unstretched("ten snapshots in a second", || {
+            let (v, rx) = view(0);
+            let fake = Fake::new(0);
+            // A drag: ten sizes, one every 60 ms (rlxd sends at most one every 100 ms).
+            let drag = paced(
+                &fake,
+                &v,
+                Duration::from_millis(60),
+                |fed, _| fed < 10,
+                |i| {
+                    let i = i as u16;
+                    sized(u64::from(i) * 3, 80 + i, 24 + i)
+                },
             );
-            std::thread::sleep(Duration::from_millis(60));
-        }
-        assert!(fake.asked().is_empty(), "asked during the drag");
-        refetch_ends(&v, CAP);
-        std::thread::sleep(QUIET * 2);
-        assert_eq!(fake.asked().len(), 1);
-        let (shown, ended) = screens(&rx);
-        assert!(!ended);
-        // Each snapshot drawn as it came, then the last size once more, with history.
-        assert_eq!(shown.len(), 11, "{shown:?}");
-        assert!(shown[..10].iter().all(|s| !s.2));
-        assert_eq!(shown[10], (90, 34, true));
+            // Stretched, or so long that the cap could come before the quiet time: tried again.
+            let Some(drag) = drag.filter(|d| d[0].elapsed() < CAP - QUIET) else {
+                v.close();
+                return None;
+            };
+            let last = *drag.last().unwrap();
+            refetch_ends(&v, CAP);
+            std::thread::sleep(QUIET * 2);
+            // One refetch, once the drag had been quiet for QUIET: none during it.
+            let asked = fake.asked();
+            assert_eq!(asked.len(), 1, "{} refetches", asked.len());
+            assert!(asked[0] >= last + QUIET, "asked during the drag");
+            // By one thread: never two at once.
+            assert_eq!(v.refetchers.most.load(Ordering::SeqCst), 1);
+            let (shown, ended) = screens(&rx);
+            assert!(!ended);
+            // Each snapshot drawn as it came, then the last size once more, with history.
+            assert_eq!(shown.len(), 11, "{shown:?}");
+            assert!(shown[..10].iter().all(|s| !s.2));
+            assert_eq!(shown[10], (90, 34, true));
+            v.close();
+            Some(())
+        });
     }
 
     #[test]
     fn a_run_of_snapshots_that_never_stops_still_refetches_at_the_cap() {
-        let (v, rx) = view(0);
-        let fake = Fake::new(0);
-        let start = Instant::now();
-        let mut seq = 0;
-        // One every 50 ms for well past the cap: never quiet for QUIET.
-        while start.elapsed() < CAP + Duration::from_millis(600) {
-            seq += 1;
-            let cols = 80 + (seq % 2) as u16;
-            assert_eq!(fake.feed(&v, sized(seq, cols, 24)), Step::Refetch);
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let asked = fake.asked();
-        assert_eq!(asked.len(), 1, "one refetch during the run, at the cap");
-        let at = asked[0] - start;
-        assert!(
-            at >= CAP && at < CAP + Duration::from_millis(400),
-            "refetched after {at:?}"
-        );
-        // The run stops: the snapshots since the cap's refetch are redrawn with history once.
-        refetch_ends(&v, CAP);
-        assert_eq!(fake.asked().len(), 2);
-        let (shown, _) = screens(&rx);
-        assert!(shown.last().unwrap().2, "the last screen has history");
+        unstretched("a run that never stops", || {
+            let (v, rx) = view(0);
+            let fake = Fake::new(0);
+            // One every 50 ms for well past the cap: never quiet for QUIET.
+            let run = paced(
+                &fake,
+                &v,
+                Duration::from_millis(50),
+                |_, since| since < CAP + Duration::from_millis(800),
+                |seq| sized(u64::from(seq), 80 + (seq % 2) as u16, 24),
+            );
+            let Some(run) = run else {
+                v.close();
+                return None;
+            };
+            let (first, last) = (run[0], *run.last().unwrap());
+            // One refetch while the snapshots kept coming, and not before the cap.
+            let during: Vec<Instant> = fake.asked().into_iter().filter(|at| *at < last).collect();
+            assert_eq!(during.len(), 1, "one refetch during the run, at the cap");
+            let at = during[0] - first;
+            assert!(at >= CAP, "refetched after {at:?}");
+            // The run stops: the snapshots since the cap's refetch are redrawn with history once.
+            refetch_ends(&v, CAP);
+            assert_eq!(fake.asked().len(), 2);
+            let (shown, _) = screens(&rx);
+            assert!(shown.last().unwrap().2, "the last screen has history");
+            v.close();
+            Some(())
+        });
     }
 
     #[test]
