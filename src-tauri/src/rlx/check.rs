@@ -178,12 +178,16 @@ impl Ticket {
         self.id
     }
 
-    /// Runs the check on its own thread: the outcome of the start is the caller's to give now.
+    /// Runs the check on its own thread: the outcome of the start is the caller's to give now. A
+    /// thread that can't be started drops the ticket unsettled, which settles it as a check that
+    /// didn't answer: the outcome still carries its id, and its verdict is a notice.
     pub fn run(self, probe: Probe) {
-        std::thread::spawn(move || {
-            let notice = self.check(&probe);
-            self.settle(notice);
-        });
+        let _ = std::thread::Builder::new()
+            .name("rlx-check".into())
+            .spawn(move || {
+                let notice = self.check(&probe);
+                self.settle(notice);
+            });
     }
 
     /// The check itself. A server still down: when rlx answered, it was never started and
@@ -219,10 +223,12 @@ impl Ticket {
     /// Only the narrow doctor, on its own thread, skipping the server check (tests).
     #[cfg(test)]
     pub fn run_doctor(self, probe: Probe) {
-        std::thread::spawn(move || {
-            let notice = self.doctor(&probe);
-            self.settle(notice);
-        });
+        let _ = std::thread::Builder::new()
+            .name("rlx-check".into())
+            .spawn(move || {
+                let notice = self.doctor(&probe);
+                self.settle(notice);
+            });
     }
 
     /// The verdict: a notice turns the run strict, then the check is no longer pending.
@@ -254,5 +260,36 @@ impl Ticket {
 impl Drop for Ticket {
     fn drop(&mut self) {
         self.give(Some(actions::DOCTOR_SILENT.to_owned()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A ticket dropped with no verdict (its thread couldn't start, or a panic) settles as a
+    /// check that didn't answer: the run is strict, the verdict a notice, and the gate is free.
+    #[test]
+    fn a_ticket_dropped_unsettled_is_a_check_that_didn_t_answer() {
+        let checks = Checks::default();
+        let ticket = checks.begin().expect("none pending");
+        let id = ticket.id();
+        assert_eq!(checks.begin().err(), Some(Busy::Pending));
+        drop(ticket);
+        assert_eq!(checks.verdict(id).as_deref(), Some(actions::DOCTOR_SILENT));
+        assert!(checks.strict());
+        assert_eq!(checks.begin().err(), Some(Busy::Strict));
+    }
+
+    /// A settled ticket's verdict is given once: its own, nothing, and the gate is free again.
+    #[test]
+    fn a_ticket_settled_own_frees_the_gate_and_keeps_the_rule() {
+        let checks = Checks::default();
+        let ticket = checks.begin().expect("none pending");
+        let id = ticket.id();
+        ticket.settle(None);
+        assert_eq!(checks.verdict(id), None);
+        assert!(!checks.strict());
+        assert!(checks.begin().is_ok());
     }
 }

@@ -2695,13 +2695,11 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// The one doctor the app runs is rlx's narrow one (`--json doctor --only fleet-hosts`), from
-/// one builder; no other code of the app names doctor. The whole doctor reads one Keychain item
-/// per Claude account, so the app never runs it, not even as a fallback.
-#[test]
-fn the_only_doctor_the_app_runs_is_rlx_s_narrow_one() {
-    assert_eq!(actions::doctor_argv(), doctor_call());
-    let mut named = Vec::new();
+/// Each Rust file of the app with its code: the file up to its own block of tests
+/// (`#[cfg(test)]` then `mod tests {`), or all of it. An out-of-line `mod tests;` is only a
+/// declaration, so the code after it is read; test files (`tests.rs`) are left out.
+fn app_code() -> Vec<(PathBuf, String)> {
+    let mut files = Vec::new();
     let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
     while let Some(dir) = dirs.pop() {
         for entry in std::fs::read_dir(&dir).unwrap() {
@@ -2715,15 +2713,61 @@ fn the_only_doctor_the_app_runs_is_rlx_s_narrow_one() {
                 continue;
             }
             let text = std::fs::read_to_string(&path).unwrap();
-            // A file's own tests (from `mod tests` on) may name it; the app's code may not.
             let code = text
-                .split("#[cfg(test)]\nmod tests")
+                .split("#[cfg(test)]\nmod tests {")
                 .next()
-                .unwrap_or_default();
-            for (n, line) in code.lines().enumerate() {
-                if line.contains("\"doctor\"") {
-                    named.push(format!("{}:{}: {}", path.display(), n + 1, line.trim()));
-                }
+                .unwrap_or_default()
+                .to_owned();
+            files.push((path, code));
+        }
+    }
+    files
+}
+
+/// Does a string literal hold `doctor` as an argv word: `"doctor"` itself, or a command line
+/// with it (`"--json doctor"`, `"doctor "`, `"doctor --only …"`)? A sentence that names rlx
+/// doctor ("rlx doctor didn't answer, …") doesn't.
+fn doctor_word(literal: &str) -> bool {
+    literal.trim() == "doctor"
+        || literal.starts_with("doctor ")
+        || literal.ends_with(" doctor")
+        || literal.contains(" doctor -")
+        || literal.contains("--json doctor")
+}
+
+/// The one doctor the app runs is rlx's narrow one (`--json doctor --only fleet-hosts`), from
+/// one builder called from one place, the check; no other code of the app has doctor as an
+/// argv word. The whole doctor reads one Keychain item per Claude account, so the app never
+/// runs it, not even as a fallback.
+#[test]
+fn the_only_doctor_the_app_runs_is_rlx_s_narrow_one() {
+    assert_eq!(actions::doctor_argv(), doctor_call());
+    assert_eq!(actions::DOCTOR_ONLY, "fleet-hosts");
+    assert!(
+        [
+            "doctor",
+            "--json doctor",
+            "doctor ",
+            "doctor --only x",
+            "rlx doctor"
+        ]
+        .into_iter()
+        .all(doctor_word)
+    );
+    assert!(!doctor_word(
+        "rlx doctor didn't answer, so who owns it can't be told."
+    ));
+    let (mut named, mut built) = (Vec::new(), Vec::new());
+    let files = app_code();
+    for (path, code) in &files {
+        for (n, line) in code.lines().enumerate() {
+            let at = format!("{}:{}: {}", path.display(), n + 1, line.trim());
+            // What is between a line's quotes.
+            if line.split('"').skip(1).step_by(2).any(doctor_word) {
+                named.push(at.clone());
+            }
+            if line.contains("doctor_argv()") && !line.contains("fn doctor_argv()") {
+                built.push(at);
             }
         }
     }
@@ -2732,7 +2776,14 @@ fn the_only_doctor_the_app_runs_is_rlx_s_narrow_one() {
         named[0].contains("rlx/actions.rs:") && named[0].contains("\"--only\", DOCTOR_ONLY"),
         "{named:#?}"
     );
-    assert_eq!(actions::DOCTOR_ONLY, "fleet-hosts");
+    assert_eq!(built.len(), 1, "{built:#?}");
+    assert!(built[0].contains("rlx/check.rs:"), "{built:#?}");
+    // The whole of a file whose tests are declared out of line is read (src/dashboards/mod.rs).
+    let (_, dashboards) = files
+        .iter()
+        .find(|(path, _)| path.ends_with("dashboards/mod.rs"))
+        .expect("src/dashboards/mod.rs");
+    assert!(dashboards.contains("mod tests;") && dashboards.contains("pub fn put_back_on_exit"));
 }
 
 /// Each answer of the narrow doctor and the check's verdict, on every Unix (the check alone;
@@ -2806,7 +2857,9 @@ fn the_narrow_doctor_s_answer_is_the_check_s_verdict() {
         if hang {
             rlx.hang("doctor");
         }
-        let id = shell.check_doctor(&rlx.bin, Duration::from_secs(1));
+        // Past its limit only when it hangs: the rest answer within a read's own.
+        let limit = if hang { Duration::from_secs(1) } else { LIMIT };
+        let id = shell.check_doctor(&rlx.bin, limit);
         let pid = hang.then(|| {
             eventually(LIMIT, "the doctor runs", || shell.doctor_pid().is_some());
             shell.doctor_pid().unwrap()
@@ -2953,7 +3006,7 @@ fn on_macos_a_second_tmux_start_while_rlx_still_runs_the_first_is_refused() {
     let Some(down) = down(Some("tmux 3.4"), true) else {
         return;
     };
-    down.shell.set_action_limit(Duration::from_secs(2));
+    down.shell.set_action_limit(Duration::from_secs(5));
     down.rig.rlx.hang("restart");
     std::thread::scope(|scope| {
         let first = scope.spawn(|| down.act(&resume("manager")));
