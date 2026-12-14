@@ -2224,6 +2224,7 @@ fn resume(label: &str) -> Action {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn spawn() -> Action {
     Action::Spawn {
         project: "prj_demo".into(),
