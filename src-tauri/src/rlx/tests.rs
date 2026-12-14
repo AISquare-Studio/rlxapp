@@ -2130,6 +2130,7 @@ impl Down {
     }
 
     /// The verdict of the check that followed `outcome`, once it is in (none followed: None).
+    #[cfg(target_os = "macos")]
     fn notice(&self, outcome: &Outcome) -> Option<String> {
         outcome.check.and_then(|id| self.shell.checked(id))
     }
