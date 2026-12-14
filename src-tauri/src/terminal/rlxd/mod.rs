@@ -1101,7 +1101,8 @@ mod unit_tests {
         }
 
         /// One event of the stream, as the view's reader takes it ([`read_stream`]): a
-        /// snapshot also tells the stand-in what the PTY now is.
+        /// snapshot also tells the stand-in what the PTY now is, before the view has it, as
+        /// rlxd's PTY is ahead of its stream (a refetch meanwhile gets that screen).
         fn feed(&self, view: &Arc<View>, event: Event) -> Step {
             if event.r#type == "pty.snapshot" {
                 let d = &event.data;
@@ -1187,7 +1188,7 @@ mod unit_tests {
 
     /// Feeds snapshots `make(1)`, `make(2)`, … to `view`, one every `every` by the clock (so a
     /// slow feed shortens the next wait instead of stretching the run), while `more(fed, since
-    /// the start)` says so; each is owed its history. Returns when each feed started, or `None`
+    /// the start)` says so; each is owed its history, unless a refetch already showed it. Returns when each feed started, or `None`
     /// when the machine stretched the run: two feeds QUIET or more apart, from the start of one
     /// to the end of the next, so a refetch may have come due between them, and the run can't
     /// show what it is meant to.
@@ -1206,7 +1207,16 @@ mod unit_tests {
             std::thread::sleep((start + every * fed).saturating_duration_since(Instant::now()));
             fed += 1;
             let began = Instant::now();
-            assert_eq!(fake.feed(view, make(fed)), Step::Refetch);
+            let snapshot = make(fed);
+            let seq = snapshot.seq;
+            let step = fake.feed(view, snapshot);
+            // Owed its history; or dropped as one the view already has, when a refetch took
+            // the PTY's screen (the stand-in's PTY is ahead of the stream, as rlxd's is) while
+            // this snapshot waited for the view.
+            assert!(
+                step == Step::Refetch || (step == Step::Go && lock(&view.state).after >= seq),
+                "{step:?} for the snapshot at {seq}"
+            );
             stretched |= starts.last().is_some_and(|prev| prev.elapsed() >= QUIET);
             starts.push(began);
         }
