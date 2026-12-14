@@ -8,7 +8,7 @@ import { useApp } from "../state/context.ts";
 import { failureText } from "../terminal/types.ts";
 import { FleetContext, currentPresence, failedOutcome, outcomeText, pauseFailureText, type FleetContextValue, type SpawnHost } from "./context.ts";
 import { FollowFleetSource, REFRESH, type FleetSource } from "./source.ts";
-import { PAUSE_UNSUPPORTED, isLive, type FleetAction, type HostSetting } from "./types.ts";
+import { PAUSE_UNSUPPORTED, TMUX_OWNED, isLive, type FleetAction, type HostSetting } from "./types.ts";
 
 export function FleetProvider({ children, source: given }: { children: ReactNode; source?: FleetSource }) {
   const { fleet: backend, toast, now } = useApp();
@@ -94,8 +94,17 @@ export function FleetProvider({ children, source: given }: { children: ReactNode
       if (outcome.ok) toast(done, "success");
       else if (action.kind === "pause") toast(pauseFailureText(outcome), "error");
       else if (action.kind !== "spawn") toast(outcomeText(outcome), "error");
-      // A paused row comes either way: the follow stream prints it, or the polled source reads.
-      source.changed(action.project);
+      if (outcome.notice) {
+        // rlx started the fleet's tmux server and doctor couldn't say it is its own, or rlx didn't
+        // answer and may start it yet: the core is strict for the run now. Said until dismissed,
+        // and every project read again (this one with them), so the gates the core lifted come
+        // back everywhere.
+        toast(`${TMUX_OWNED} ${outcome.notice}`, "error");
+        source.reread();
+      } else {
+        // A paused row comes either way: the follow stream prints it, or the polled source reads.
+        source.changed(action.project);
+      }
       return outcome;
     },
     [backend, source, toast],

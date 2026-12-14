@@ -155,6 +155,10 @@ pub struct FleetProject {
     pub tmux_session: Option<String>,
     /// Where new agents start (rlx 0.11.0); None on older rlx.
     pub spawn_host: Option<String>,
+    /// The relaxed tmux rule applies to it (the core's word, src/rlx/mod.rs): a tmux start may
+    /// go while the fleet's tmux server is down, since this rlx starts the server disclaimed from
+    /// the app. False everywhere but macOS.
+    pub starts_tmux: bool,
     /// rlx answered `fleet ls` for it; when false its agents are unknown, not none.
     pub listed: bool,
     /// The agents the sidebar shows: running, paused, or exited with their window still up.
@@ -270,6 +274,7 @@ pub fn project(
         captured: entry.onboarded_at.is_none(),
         tmux_session: None,
         spawn_host: None,
+        starts_tmux: false,
         listed: read.is_some(),
         agents: Vec::new(),
         ended: 0,
@@ -351,6 +356,7 @@ pub fn from_panes(panes: &[PaneInfo]) -> Vec<FleetProject> {
                     captured: false,
                     tmux_session: Some(session.clone()),
                     spawn_host: None,
+                    starts_tmux: false,
                     listed: false,
                     agents: Vec::new(),
                     ended: 0,
@@ -465,6 +471,49 @@ mod tests {
         assert_eq!(coder.model.as_deref(), Some("claude-opus-5-5"));
         assert_eq!(coder.host, Host::Tmux);
         assert!(coder.worktree);
+    }
+
+    #[test]
+    fn rlx_caee40c4b_s_listing_reads_its_spawn_host_hosts_and_ptys_with_null_tmux_keys() {
+        let read = parse(include_bytes!("fixtures/fleet-ls-caee40c4b.json"))
+            .expect("null tmux keys on an rlxd row, and pty_id null on a tmux row, still parse");
+        assert!(has_rlxd_agent(&read), "a running rlxd agent: rlxd is asked");
+        let panes = [
+            pane("%3", "asq-amber-otter", "manager", false),
+            pane("%4", "asq-amber-otter", "coder-login", false),
+            pane("%7", "asq-amber-otter", "tester-ui", true),
+        ];
+        let p = project(&entry(), Some(&read), &panes, &Ptys::Unknown);
+        assert_eq!(p.spawn_host.as_deref(), Some("tmux"));
+        assert!(!p.starts_tmux, "the core's word, never the listing's");
+        let rows: Vec<_> = p
+            .agents
+            .iter()
+            .map(|a| {
+                (
+                    a.label.as_str(),
+                    a.host,
+                    a.target.as_ref().and_then(pane_of),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("manager", Host::Tmux, Some("%3")),
+                ("coder-login", Host::Tmux, Some("%4")),
+                ("reviewer-pr", Host::Tmux, None),
+                ("coder-pty", Host::Rlxd, None),
+                ("tester-ui", Host::Tmux, None),
+            ]
+        );
+        let pty = p.agents.iter().find(|a| a.label == "coder-pty").unwrap();
+        assert!(
+            matches!(&pty.target, Some(Target::Rlxd(t)) if t.pty_id.as_str() == "0123456789abcdef0123456789abcdef"),
+            "{:?}",
+            pty.target
+        );
+        assert_eq!(p.ended, 1);
     }
 
     #[test]

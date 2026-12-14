@@ -49,6 +49,12 @@ export interface FleetProject {
   tmuxSession: string | null;
   /** Where new agents start (rlx 0.11.0); null on older rlx. */
   spawnHost: string | null;
+  /**
+   * The core's word: the relaxed tmux rule applies, so a tmux start (Spawn on tmux, a tmux agent's
+   * Restart or Resume) may go while the fleet's tmux server is down, since this rlx starts the
+   * server disclaimed from the app. macOS only; false once the run is strict.
+   */
+  startsTmux: boolean;
   /** rlx answered `fleet ls` for it; when false its agents are unknown, not none. */
   listed: boolean;
   agents: FleetAgent[];
@@ -132,6 +138,13 @@ export interface ActionOutcome {
   hint: string | null;
   detail: string | null;
   data: unknown;
+  /**
+   * After a start that went while the fleet's tmux server was down: why the server rlx started
+   * may not be its own, a whole sentence (rlx doctor's 'fleet host tmux' row after "rlx doctor: ",
+   * why there is no row, or that rlx didn't answer with the server still down). The run's tmux
+   * rule is strict from then on; the app tells the person, after TMUX_OWNED. Absent or null: nothing.
+   */
+  notice?: string | null;
 }
 
 /** `fleet.host` (rlx 0.11.0): where new agents start. */
@@ -192,6 +205,9 @@ export interface FleetBackend {
 
 /** What the app says instead of starting a fleet (mirrors START_FLEET in src-tauri/src/rlx/mod.rs). */
 export const START_FLEET = "Start the fleet from a terminal first (rlx fleet spawn …)";
+
+/** What the app tells the person, before the outcome's own words, when an outcome carries a `notice`. */
+export const TMUX_OWNED = "The fleet's tmux server may stop when rlx.app quits: restart the fleet from a terminal (rlx fleet spawn …).";
 
 /** A pause rlx couldn't read as one agent's (mirrors PAUSE_UNSUPPORTED and PAUSE_NEEDS in src-tauri/src/rlx/actions.rs). */
 export const PAUSE_UNSUPPORTED = "pause_unsupported";

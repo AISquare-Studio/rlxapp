@@ -4,11 +4,11 @@
  * app every fleet view comes from rlx (./backend.ts).
  *
  * The browser checks pick its situation through `window.rlxPreviewFleet` (e2e/web/helpers.ts):
- * no fleet server, a `fleet.host` setting, a spawn that rlx refuses with host_unavailable, or an
- * rlx that can't pause one agent.
+ * no fleet server, a `fleet.host` setting, a spawn that rlx refuses with host_unavailable, an rlx
+ * that can't pause one agent, or the core's relaxed tmux rule (with doctor's notice after a start).
  */
 import { PREVIEW_PTY, previewTerminalBackend } from "../terminal/backend.ts";
-import { PAUSE_NEEDS, PAUSE_UNSUPPORTED, PROCESS_STATES, type ActionOutcome, type Board, type FleetAgent, type FleetBackend, type FleetLine, type FleetProject, type HostSetting, type WatchNotice } from "./types.ts";
+import { PAUSE_NEEDS, PAUSE_UNSUPPORTED, PROCESS_STATES, type ActionOutcome, type Board, type FleetAction, type FleetAgent, type FleetBackend, type FleetLine, type FleetProject, type HostSetting, type WatchNotice } from "./types.ts";
 
 export interface PreviewFleetOptions {
   /** The fleet's tmux server runs (default true). */
@@ -27,6 +27,17 @@ export interface PreviewFleetOptions {
   pauseExit2?: boolean;
   /** rlx refuses a pause with this error (shown as rlx wrote it). */
   pauseRefusal?: { error: string; detail: string; hint?: string };
+  /**
+   * The core says the relaxed tmux rule applies (macOS, an rlx that starts the tmux server
+   * disclaimed, tmux 3.2 or newer): every project's `startsTmux`, until the run is strict.
+   */
+  startsTmux?: boolean;
+  /**
+   * After a start that went with the server down, the core couldn't tell the server is its own:
+   * the outcome carries this notice (a whole sentence, as the core words it), and the run is
+   * strict from then on (no project starts tmux).
+   */
+  tmuxNotice?: string;
 }
 
 /** The hint the preview's refused spawn shows (as rlx would word one). */
@@ -74,6 +85,7 @@ function seed(): FleetProject[] {
     captured: false,
     tmuxSession: `asq-${codename}`,
     spawnHost: null,
+    startsTmux: false,
     listed: true,
     agents,
     ended: 3,
@@ -133,17 +145,72 @@ export function previewFleetBackend(options: PreviewFleetOptions = {}): FleetBac
   let next = 10;
   let canPause = options.pause ?? true;
   const listeners = new Set<(notice: WatchNotice) => void>();
-  // As the core gates them: a spawn by fleet.host, a restart or resume by the agent's own host.
+  // As the core gates them: a spawn by fleet.host, a restart or resume by the agent's own host;
+  // a tmux start with the server down only where the relaxed rule applies, until the run is strict.
   const spawnHostRunning = () => server || (host.state === "set" && host.value === "rlxd");
+  let strict = false;
+  const relaxed = () => Boolean(options.startsTmux) && !strict;
   const find = (project: string, label: string) => projects.find((p) => p.id === project)?.agents.find((a) => a.label === label);
   const set = (project: string, label: string, patch: Partial<FleetAgent>) => {
     projects = projects.map((p) => (p.id === project ? { ...p, agents: p.agents.map((a) => (a.label === label ? { ...a, ...patch } : a)) } : p));
   };
   const notify = () => queueMicrotask(() => listeners.forEach((l) => l({ kind: "windows" })));
+  // What rlx does for each action, once the gates let it go.
+  const run = (action: FleetAction): Promise<ActionOutcome> => {
+    switch (action.kind) {
+      case "stop": {
+        const a = find(action.project, action.label);
+        if (!a) return Promise.resolve(failed("no_such_agent", `no live agent '${action.label}'`));
+        if (a.state === "exited" || a.state === "paused") {
+          projects = projects.map((p) => (p.id === action.project ? { ...p, agents: p.agents.filter((x) => x.label !== action.label), ended: p.ended + 1 } : p));
+        } else set(action.project, action.label, { state: "exited", target: null, endedAt: new Date().toISOString(), exitStatus: 0, detail: "exit 0" });
+        notify();
+        return Promise.resolve(ok({ killed: true }));
+      }
+      case "pause": {
+        // As the core does: never without a label, never where rlx can't pause one agent.
+        if (!action.label || !action.project) return Promise.resolve(failed("refused", "That label can't be sent to rlx."));
+        if (!canPause || options.pauseExit2) {
+          canPause = false;
+          return Promise.resolve(failed(PAUSE_UNSUPPORTED, PAUSE_NEEDS));
+        }
+        if (options.pauseRefusal) {
+          const { error, detail, hint } = options.pauseRefusal;
+          return Promise.resolve(failed(error, detail, hint ?? null));
+        }
+        const a = find(action.project, action.label);
+        if (!a || !PROCESS_STATES.has(a.state)) return Promise.resolve(failed("no_such_agent", `no running agent '${action.label}'`));
+        const pausedAt = new Date().toISOString();
+        set(action.project, action.label, { state: "paused", target: null, pausedAt, detail: null });
+        notify();
+        return Promise.resolve(ok({ agent: { label: action.label, paused_at: pausedAt }, claims_released: [], release_failed: [], killed: false, marked_only: false }));
+      }
+      case "restart":
+      case "resume":
+        set(action.project, action.label, { state: "working", pausedAt: null, endedAt: null, exitStatus: null, detail: null });
+        notify();
+        return Promise.resolve(ok({ started: true }));
+      case "tell": {
+        const a = find(action.project, action.label);
+        return Promise.resolve(ok({ label: action.label, delivered: true, typed: a?.state === "waiting" ? "yes" : "no", how: a?.state === "waiting" ? "typed" : "board note" }));
+      }
+      case "spawn": {
+        if (options.spawnHint) return Promise.resolve(failed("host_unavailable", "no rlxd socket", options.spawnHint, "fleet.host"));
+        next += 1;
+        const label = action.label || `${action.role}-${next}`;
+        projects = projects.map((p) =>
+          p.id === action.project ? { ...p, agents: [...p.agents, agent(`agt_p${next}`, label, action.role, "working", Number(action.account) || 1, null, { createdAt: new Date().toISOString(), taskId: action.task ?? null })] } : p,
+        );
+        notify();
+        return Promise.resolve(ok({ agent: { label } }));
+      }
+    }
+  };
+
   return {
     read(request) {
       const asked = request.projects ? projects.filter((p) => request.projects!.includes(p.id)) : projects;
-      const lines: FleetLine[] = asked.map((project) => ({ kind: "project", project: structuredClone(project) }));
+      const lines: FleetLine[] = asked.map((project) => ({ kind: "project", project: { ...structuredClone(project), startsTmux: relaxed() } }));
       if (!request.projects) lines.push({ kind: "synced", projects: asked.length });
       const any = projects.some((p) => p.agents.length > 0);
       return Promise.resolve({ status: server || any ? { state: "ready" } : { state: "no-fleet" }, server, problem: null, lines });
@@ -156,63 +223,27 @@ export function previewFleetBackend(options: PreviewFleetOptions = {}): FleetBac
       listeners.clear();
       return Promise.resolve();
     },
-    act(action) {
-      const down = () => Promise.resolve(failed("host_not_running", "Start the fleet from a terminal first (rlx fleet spawn …)"));
-      if (action.kind === "spawn" && !spawnHostRunning()) return down();
+    async act(action) {
+      const down = () => failed("host_not_running", "Start the fleet from a terminal first (rlx fleet spawn …)");
+      // A start rlx makes with the fleet's tmux server down: the relaxed rule's, checked after.
+      let startsTmux = false;
+      if (action.kind === "spawn" && !spawnHostRunning()) {
+        if (!relaxed()) return down();
+        startsTmux = true;
+      }
       if (action.kind === "restart" || action.kind === "resume") {
         const a = find(action.project, action.label);
-        if (!a) return Promise.resolve(failed("not_listed", "rlx didn't list that agent at the last read. Refresh, then try again."));
-        if (a.host === "tmux" && !server) return down();
-        if (options.restartHint) return Promise.resolve(failed("host_unavailable", "no tmux on PATH", options.restartHint, action.label));
+        if (!a) return failed("not_listed", "rlx didn't list that agent at the last read. Refresh, then try again.");
+        if (a.host === "tmux" && !server) {
+          if (!relaxed()) return down();
+          startsTmux = true;
+        }
+        if (options.restartHint) return failed("host_unavailable", "no tmux on PATH", options.restartHint, action.label);
       }
-      switch (action.kind) {
-        case "stop": {
-          const a = find(action.project, action.label);
-          if (!a) return Promise.resolve(failed("no_such_agent", `no live agent '${action.label}'`));
-          if (a.state === "exited" || a.state === "paused") {
-            projects = projects.map((p) => (p.id === action.project ? { ...p, agents: p.agents.filter((x) => x.label !== action.label), ended: p.ended + 1 } : p));
-          } else set(action.project, action.label, { state: "exited", target: null, endedAt: new Date().toISOString(), exitStatus: 0, detail: "exit 0" });
-          notify();
-          return Promise.resolve(ok({ killed: true }));
-        }
-        case "pause": {
-          // As the core does: never without a label, never where rlx can't pause one agent.
-          if (!action.label || !action.project) return Promise.resolve(failed("refused", "That label can't be sent to rlx."));
-          if (!canPause || options.pauseExit2) {
-            canPause = false;
-            return Promise.resolve(failed(PAUSE_UNSUPPORTED, PAUSE_NEEDS));
-          }
-          if (options.pauseRefusal) {
-            const { error, detail, hint } = options.pauseRefusal;
-            return Promise.resolve(failed(error, detail, hint ?? null));
-          }
-          const a = find(action.project, action.label);
-          if (!a || !PROCESS_STATES.has(a.state)) return Promise.resolve(failed("no_such_agent", `no running agent '${action.label}'`));
-          const pausedAt = new Date().toISOString();
-          set(action.project, action.label, { state: "paused", target: null, pausedAt, detail: null });
-          notify();
-          return Promise.resolve(ok({ agent: { label: action.label, paused_at: pausedAt }, claims_released: [], release_failed: [], killed: false, marked_only: false }));
-        }
-        case "restart":
-        case "resume":
-          set(action.project, action.label, { state: "working", pausedAt: null, endedAt: null, exitStatus: null, detail: null });
-          notify();
-          return Promise.resolve(ok({ started: true }));
-        case "tell": {
-          const a = find(action.project, action.label);
-          return Promise.resolve(ok({ label: action.label, delivered: true, typed: a?.state === "waiting" ? "yes" : "no", how: a?.state === "waiting" ? "typed" : "board note" }));
-        }
-        case "spawn": {
-          if (options.spawnHint) return Promise.resolve(failed("host_unavailable", "no rlxd socket", options.spawnHint, "fleet.host"));
-          next += 1;
-          const label = action.label || `${action.role}-${next}`;
-          projects = projects.map((p) =>
-            p.id === action.project ? { ...p, agents: [...p.agents, agent(`agt_p${next}`, label, action.role, "working", Number(action.account) || 1, null, { createdAt: new Date().toISOString(), taskId: action.task ?? null })] } : p,
-          );
-          notify();
-          return Promise.resolve(ok({ agent: { label } }));
-        }
-      }
+      const outcome = await run(action);
+      if (!startsTmux || !options.tmuxNotice) return outcome;
+      strict = true;
+      return { ...outcome, notice: options.tmuxNotice };
     },
     canPause: () => Promise.resolve(canPause),
     board: () => Promise.resolve(structuredClone(BOARD)),

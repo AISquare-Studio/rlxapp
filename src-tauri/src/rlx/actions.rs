@@ -243,6 +243,12 @@ pub struct Outcome {
     pub detail: Option<String>,
     /// rlx's whole answer, for the UI's summary of it.
     pub data: Value,
+    /// After a start that went while the fleet's tmux server was down (the relaxed tmux rule,
+    /// src/rlx/mod.rs): why the server rlx started may not be its own responsible process, as
+    /// `rlx --json doctor` said it ([`tmux_server_is_its_own`]), or that rlx didn't answer and
+    /// the server is still down ([`ACTION_SILENT`]). The run's tmux rule is strict from then on,
+    /// and the person is told, with this (a whole sentence).
+    pub notice: Option<String>,
 }
 
 impl Outcome {
@@ -254,6 +260,7 @@ impl Outcome {
             hint: None,
             detail: Some(detail.into()),
             data: Value::Null,
+            notice: None,
         }
     }
 
@@ -276,7 +283,80 @@ impl Outcome {
                 })
             }),
             data,
+            notice: None,
         }
+    }
+}
+
+/// `rlx --json doctor`: a read, asked only after a start that went while the fleet's tmux
+/// server was down, never on a listing. Only its [`TMUX_HOST_ROW`] is read.
+pub fn doctor_argv() -> Vec<String> {
+    ["--json", "doctor"].map(String::from).into()
+}
+
+/// The doctor's row for the fleet's tmux server, there while one runs (rlx caee40c4b,
+/// `services/diagnostics.py` `_host_row`): `ok` with `…; responsible: own` in its detail when
+/// the server is its own responsible process, `warn` when an app is.
+pub const TMUX_HOST_ROW: &str = "fleet host tmux";
+
+/// What the doctor's detail says of a server that is its own responsible process.
+const RESPONSIBLE_OWN: &str = "responsible: own";
+
+/// What the person is told when rlx's doctor didn't answer (it failed to start, or ran past its
+/// limit and was killed).
+pub const DOCTOR_SILENT: &str =
+    "rlx doctor didn't answer, so who owns the fleet's tmux server can't be told.";
+
+/// What the person is told when rlx didn't answer a start that went with the fleet's tmux server
+/// down, and the server is still down: rlx may start it later, and nothing would check it.
+pub const ACTION_SILENT: &str =
+    "rlx didn't answer, so who owns the fleet's tmux server can't be told.";
+
+/// One row of `rlx --json doctor`, the keys read here.
+#[derive(Deserialize)]
+struct DoctorRow {
+    name: String,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    detail: Option<String>,
+}
+
+/// Is the fleet's tmux server its own responsible process, as `rlx --json doctor` answered
+/// (`code`, `stdout`)? Bare `--json` prints the rows as one list and exits 0, or 1 when a check
+/// fails: both are read. Yes only for an `ok` [`TMUX_HOST_ROW`] whose detail names
+/// `responsible: own`. Otherwise what to tell the person, a whole sentence: that row's detail as
+/// rlx wrote it, after `rlx doctor: ` (an app owns the server, or another process that isn't the
+/// server itself, or macOS couldn't say), or why there is no row to go by.
+pub fn tmux_server_is_its_own(code: Option<i32>, stdout: &[u8]) -> Result<(), String> {
+    const UNKNOWN: &str = "so who owns the fleet's tmux server can't be told.";
+    if !matches!(code, Some(0 | 1)) {
+        return Err(match code {
+            Some(code) => format!("rlx doctor failed (exit {code}), {UNKNOWN}"),
+            None => DOCTOR_SILENT.to_owned(),
+        });
+    }
+    let Ok(rows) = serde_json::from_slice::<Vec<Value>>(stdout) else {
+        return Err(format!("rlx doctor's answer didn't read, {UNKNOWN}"));
+    };
+    let Some(row) = rows
+        .into_iter()
+        .filter_map(|row| serde_json::from_value::<DoctorRow>(row).ok())
+        .find(|row| row.name == TMUX_HOST_ROW)
+    else {
+        return Err(format!(
+            "rlx doctor has no '{TMUX_HOST_ROW}' row, {UNKNOWN}"
+        ));
+    };
+    let detail = row.detail.unwrap_or_default();
+    let own = detail.split(';').any(|part| part.trim() == RESPONSIBLE_OWN);
+    match row.status.as_deref() {
+        Some("ok") if own => Ok(()),
+        status if detail.trim().is_empty() => Err(format!(
+            "rlx doctor's '{TMUX_HOST_ROW}' row is {} and says nothing more, {UNKNOWN}",
+            status.unwrap_or("unknown")
+        )),
+        _ => Err(format!("rlx doctor: {detail}")),
     }
 }
 
@@ -311,7 +391,9 @@ pub fn host_set_argv(value: &str) -> Result<Vec<String>, String> {
 }
 
 /// Reads `config get|set fleet.host`'s answer: `{"fleet.host": "tmux"|"rlxd"}`, or
-/// `{"error": "unknown_key", "ref": "fleet.host"}` on rlx before 0.11.0.
+/// `{"error": "unknown_key", "ref": "fleet.host"}` on rlx before 0.11.0. An `invalid_value`
+/// says its detail, else what [`invalid_value_text`] words from its `ref` (rlx caee40c4b
+/// prints none); any other answer its hint, else its detail, else its code.
 pub fn read_host(outcome: &Outcome) -> HostSetting {
     if outcome.error.as_deref() == Some("unknown_key") {
         return HostSetting::Unsupported;
@@ -319,6 +401,12 @@ pub fn read_host(outcome: &Outcome) -> HostSetting {
     match outcome.data.get(HOST_KEY).and_then(Value::as_str) {
         Some(value) if outcome.ok => HostSetting::Set {
             value: value.to_owned(),
+        },
+        _ if outcome.error.as_deref() == Some(INVALID_VALUE) => HostSetting::Unknown {
+            detail: outcome
+                .detail
+                .clone()
+                .unwrap_or_else(|| invalid_value_text(outcome.reference.as_deref(), cfg!(windows))),
         },
         _ => HostSetting::Unknown {
             detail: outcome
@@ -328,6 +416,23 @@ pub fn read_host(outcome: &Outcome) -> HostSetting {
                 .or_else(|| outcome.error.clone())
                 .unwrap_or_else(|| "rlx didn't say.".into()),
         },
+    }
+}
+
+/// rlx's code for a setting it won't take (`config set`).
+pub const INVALID_VALUE: &str = "invalid_value";
+
+/// What an `invalid_value` with no detail says, worded from its `ref`: rlx caee40c4b prints only
+/// `{"error": "invalid_value", "ref": "fleet.host"}`, for a host it doesn't know and for tmux on
+/// native Windows (`windows`) alike.
+pub fn invalid_value_text(reference: Option<&str>, windows: bool) -> String {
+    match reference {
+        Some(HOST_KEY) if windows => {
+            "fleet.host takes tmux or rlxd; native Windows has no tmux.".to_owned()
+        }
+        Some(HOST_KEY) => "fleet.host takes tmux or rlxd.".to_owned(),
+        Some(key) => format!("rlx refused that value for {key}."),
+        None => "rlx refused that value.".to_owned(),
     }
 }
 
@@ -728,6 +833,7 @@ mod tests {
             host_get_argv(),
             host_set_argv("rlxd").unwrap(),
             board_argv("prj_demo").unwrap(),
+            doctor_argv(),
         ] {
             sent.push(
                 argv[1..]
@@ -746,6 +852,7 @@ mod tests {
                 "board --project=prj_demo",
                 "config get",
                 "config set",
+                "doctor",
                 "fleet pause",
                 "fleet restart",
                 "fleet spawn",
@@ -887,10 +994,34 @@ mod tests {
             read(1, br#"{"error":"unknown_key","ref":"fleet.host"}"#),
             HostSetting::Unsupported
         );
+        // rlx caee40c4b's invalid_value has no detail (a host it doesn't know, or tmux on native
+        // Windows): worded from its ref, never the bare code. A detail, when there is one, wins.
         assert_eq!(
             read(1, br#"{"error":"invalid_value","ref":"fleet.host"}"#),
             HostSetting::Unknown {
-                detail: "invalid_value".into()
+                detail: invalid_value_text(Some("fleet.host"), cfg!(windows))
+            }
+        );
+        assert_eq!(
+            invalid_value_text(Some("fleet.host"), false),
+            "fleet.host takes tmux or rlxd."
+        );
+        assert_eq!(
+            invalid_value_text(Some("fleet.host"), true),
+            "fleet.host takes tmux or rlxd; native Windows has no tmux."
+        );
+        assert_eq!(
+            invalid_value_text(Some("ui.bell"), false),
+            "rlx refused that value for ui.bell."
+        );
+        assert_eq!(invalid_value_text(None, false), "rlx refused that value.");
+        assert_eq!(
+            read(
+                1,
+                br#"{"error":"invalid_value","ref":"fleet.host","hint":"h","detail":"screen is not a host"}"#
+            ),
+            HostSetting::Unknown {
+                detail: "screen is not a host".into()
             }
         );
         assert_eq!(

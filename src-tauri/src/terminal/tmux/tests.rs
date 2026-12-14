@@ -504,3 +504,20 @@ fn a_view_of_a_pane_that_goes_away_ends() {
     shown.until(&rx, LIMIT, |s| s.ended.is_some());
     assert!(server.alive());
 }
+
+#[test]
+fn tmux_s_version_is_read_as_rlx_reads_it_and_anything_else_is_unknown() {
+    use super::parse_version;
+    for (said, version) in [
+        ("tmux 3.4\n", Some((3, 4))),
+        ("tmux 3.2a", Some((3, 2))),
+        ("tmux 3.1c", Some((3, 1))),
+        ("tmux next-3.6", Some((3, 6))),
+        ("tmux 10.12", Some((10, 12))),
+        ("tmux master", None),
+        ("tmux 3", None),
+        ("", None),
+    ] {
+        assert_eq!(parse_version(said), version, "{said:?}");
+    }
+}

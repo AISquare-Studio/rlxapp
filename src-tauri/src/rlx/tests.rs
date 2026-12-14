@@ -20,7 +20,9 @@ use std::time::{Duration, Instant};
 
 /// A fake rlx in `dir`: each call's argv is a line of `calls` (arguments joined by `\x1f`), and
 /// its answer is a file of `dir` picked by the subcommand. `<name>.code` holds an exit code;
-/// with `<name>.hang` it answers nothing and never ends (until killed).
+/// with `<name>.hang` it answers nothing and never ends (until killed); `<name>.run`, a shell
+/// script, runs first (what rlx would do: start the fleet's tmux server, say). One project's
+/// `fleet ls` is `fleet-ls-<project id>` when there is one, else `fleet-ls`.
 struct FakeRlx {
     dir: PathBuf,
     bin: PathBuf,
@@ -50,13 +52,16 @@ fi
 case "$2 $3" in
   "pause --help") name=pause-help ;;
   "project list") name=project-list ;;
-  "fleet ls") name=fleet-ls ;;
+  "fleet ls") name=fleet-ls
+    if [ -f "{d}/fleet-ls-${{5#--project=}}.json" ]; then name="fleet-ls-${{5#--project=}}"; fi ;;
   "config get") name=config-get ;;
   "config set") name=config-set-$5 ;;
   "board "*) name=board ;;
   "fleet "*) name=$3 ;;
+  "doctor "*) name=doctor ;;
   *) name=unknown ;;
 esac
+if [ -f "{d}/$name.run" ]; then sh "{d}/$name.run"; fi
 if [ -f "{d}/$name.hang" ]; then exec sleep 30; fi
 if [ -f "{d}/$name.json" ]; then cat "{d}/$name.json"; else printf '{{}}'; fi
 if [ -f "{d}/$name.code" ]; then exit "$(cat "{d}/$name.code")"; fi
@@ -412,12 +417,37 @@ fn host_unavailable_s_hint_comes_back_verbatim() {
     assert_eq!(outcome.error.as_deref(), Some("host_unavailable"));
     assert_eq!(outcome.hint.as_deref(), Some(hint));
 
+    // rlx caee40c4b on native Windows (`services/fleet.py` `_host_fix`): a new agent's rlxd
+    // isn't installed. The hint is the CLI's, shown as it is.
+    let hint = "Install rlxd with rlx daemon install";
+    rig.rlx.answer(
+        "spawn",
+        &format!(r#"{{"error": "host_unavailable", "ref": "fleet.host", "hint": "{hint}", "detail": "rlxd is not installed"}}"#),
+        1,
+    );
+    let outcome = rig.shell.act(
+        &rig.terminals,
+        &Action::Spawn {
+            project: "prj_demo".into(),
+            role: "coder".into(),
+            label: None,
+            task: None,
+            account: None,
+            prompt: None,
+        },
+    );
+    assert_eq!(outcome.error.as_deref(), Some("host_unavailable"));
+    assert_eq!(outcome.reference.as_deref(), Some("fleet.host"));
+    assert_eq!(outcome.hint.as_deref(), Some(hint));
+    assert_eq!(outcome.notice, None);
+
     // rlx 0.11.0 #88, pin (e): a restart or resume whose agent's own host can't be used says
-    // so the same way, with the agent's label as `ref` (not fleet.host).
+    // so the same way, with the agent's label as `ref` (not fleet.host); caee40c4b's own-host
+    // hint for tmux.
     rig.shell
         .read(&rig.terminals, &ReadRequest::default())
         .unwrap();
-    let hint = "tmux isn't installed: install it, or stop manager and spawn it on rlxd.";
+    let hint = "Install tmux, then restart the agent";
     rig.rlx.answer(
         "restart",
         &format!(
@@ -876,10 +906,13 @@ fn fleet_host_is_read_and_written_only_through_rlx_config() {
         r#"{"error":"invalid_value","ref":"fleet.host"}"#,
         1,
     );
-    assert!(matches!(
+    // rlx caee40c4b's invalid_value carries no detail: said from its ref, not the bare code.
+    assert_eq!(
         rig.shell.set_host(&rig.terminals, "tmux").unwrap(),
-        HostSetting::Unknown { .. }
-    ));
+        HostSetting::Unknown {
+            detail: "fleet.host takes tmux or rlxd.".into()
+        }
+    );
     assert!(rig.shell.set_host(&rig.terminals, "screen").is_err());
     let calls = rig.rlx.calls();
     assert_eq!(
@@ -1925,4 +1958,686 @@ fn following_a_quiet_stream_costs_the_app_no_more_than_idle_polled_reads() {
         pct(polled_cpu, polled_wall),
     );
     assert!(follow_cpu <= polled_cpu, "following costs the app more");
+}
+
+/// A stand-in tmux: `tmux -V` says what the test set (or fails), and each `-V` is a line of
+/// `calls`; every other call goes to the real tmux, so the private test server works as ever.
+struct StandInTmux {
+    dir: PathBuf,
+}
+
+impl StandInTmux {
+    fn new(dir: &Path, version: Option<&str>) -> Option<Self> {
+        let real = crate::terminal::tmux::testkit::tmux()?;
+        let dir = dir.join("stand-in-tmux");
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("tmux");
+        let d = dir.display();
+        let script = format!(
+            r#"#!/bin/sh
+if [ "$1" = "-V" ]; then
+  printf 'V\n' >> "{d}/calls"
+  if [ -f "{d}/version" ]; then cat "{d}/version"; exit 0; fi
+  exit 1
+fi
+exec "{real}" "$@"
+"#,
+            real = real.display()
+        );
+        std::fs::write(&bin, script).unwrap();
+        let mut perms = std::fs::metadata(&bin).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+        std::fs::set_permissions(&bin, perms).unwrap();
+        if let Some(version) = version {
+            std::fs::write(dir.join("version"), format!("{version}\n")).unwrap();
+        }
+        Some(Self { dir })
+    }
+
+    /// A backend over `socket` that finds this tmux first.
+    fn backend(&self, socket: Socket) -> TmuxBackend {
+        let path = std::env::join_paths(std::iter::once(self.dir.clone()).chain(
+            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+        ))
+        .unwrap();
+        TmuxBackend::new(ToolEnv::current().with("PATH", path), vec![socket])
+    }
+
+    /// How many times `tmux -V` was asked.
+    fn asked(&self) -> usize {
+        std::fs::read_to_string(self.dir.join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    }
+}
+
+/// `rlx --json doctor` (bare `--json`: the rows as a list) with the fleet's tmux server its own
+/// responsible process, and a failing row of something else (exit 1 then), in rlx caee40c4b's
+/// words (`services/diagnostics.py` `_host_row`).
+const DOCTOR_OWN: &str = r#"[
+  {"name": "home", "status": "ok", "detail": "~/.rlx is there", "fix": null, "ui_fix": null, "offer": null},
+  {"name": "tmux", "status": "fail", "detail": "tmux 3.1 is older than 3.2", "fix": "brew upgrade tmux", "ui_fix": null, "offer": null},
+  {"name": "fleet host tmux", "status": "ok", "detail": "the tmux server asq runs (pid 4242); responsible: own", "fix": null, "ui_fix": null, "offer": null}
+]"#;
+/// The same, with an app responsible for the server: the row warns.
+#[cfg(target_os = "macos")]
+const APP_OWNS: &str = "the tmux server asq runs (pid 4242); responsible: pid 777 (rlx) — an app's, so quitting that app can end the tmux server asq and every agent on it";
+
+#[cfg(target_os = "macos")]
+fn doctor_app_owns() -> String {
+    format!(
+        r#"[{{"name": "fleet host tmux", "status": "warn", "detail": "{APP_OWNS}", "fix": "Stop the agents on it and start them again: a host rlx starts now is its own", "ui_fix": null, "offer": null}}]"#
+    )
+}
+
+/// The fleet as rlx caee40c4b lists it (a top-level `spawn_host` when `spawn_host`), its tmux
+/// server down, read by a new shell over a stand-in tmux that says `version`.
+struct Down {
+    rig: Rig,
+    tmux: StandInTmux,
+    terminals: Terminals,
+    shell: Shell,
+}
+
+fn down(version: Option<&str>, spawn_host: bool) -> Option<Down> {
+    let rig = rig()?;
+    let mut fleet: serde_json::Value =
+        serde_json::from_str(&listing(&rig.server, &rig.manager, &rig.coder)).unwrap();
+    if spawn_host {
+        fleet["spawn_host"] = "tmux".into();
+    }
+    rig.rlx.answer("fleet-ls", &fleet.to_string(), 0);
+    rig.rlx.answer("doctor", DOCTOR_OWN, 1);
+    let tmux = StandInTmux::new(&rig.server.dir, version)?;
+    let terminals = fleet_terminals(tmux.backend(rig.server.socket.clone()), &rig.rlx);
+    let shell = Shell::default();
+    shell.set_doctor_limit(Duration::from_secs(2));
+    let down = Down {
+        rig,
+        tmux,
+        terminals,
+        shell,
+    };
+    down.server_down();
+    Some(down)
+}
+
+impl Down {
+    /// The fleet's tmux server goes down (the test's own private one), and the shell reads.
+    fn server_down(&self) -> FleetRead {
+        if self.rig.server.alive() {
+            self.rig.server.tmux_ok(&["kill-server"]);
+        }
+        let read = self.read();
+        assert!(!read.server);
+        read
+    }
+
+    /// A full read, which never asks doctor (what was asked before it is forgotten).
+    fn read(&self) -> FleetRead {
+        self.read_with(&ReadRequest::default())
+    }
+
+    /// A read of `project` alone: the others keep what their last listing said.
+    #[cfg(target_os = "macos")]
+    fn read_only(&self, project: &str) -> FleetRead {
+        self.read_with(&ReadRequest {
+            projects: Some(vec![project.to_owned()]),
+            ..ReadRequest::default()
+        })
+    }
+
+    fn read_with(&self, request: &ReadRequest) -> FleetRead {
+        self.rig.rlx.forget();
+        let read = self.shell.read(&self.terminals, request).unwrap();
+        let calls = self.rig.rlx.calls();
+        assert!(
+            calls
+                .iter()
+                .all(|argv| argv.get(1).map(String::as_str) != Some("doctor")),
+            "a read asks no doctor: {calls:?}"
+        );
+        self.rig.rlx.forget();
+        read
+    }
+
+    /// rlx's `name` (restart, spawn) starts the fleet's tmux server, as rlx does when none runs.
+    fn starts_the_server(&self, name: &str) {
+        let real = crate::terminal::tmux::testkit::tmux().unwrap();
+        std::fs::write(
+            self.rig.rlx.dir.join(format!("{name}.run")),
+            format!(
+                "'{}' -L '{}' -f /dev/null new-session -d -s asq-demo 'sleep 600'\n",
+                real.display(),
+                self.rig.server.name
+            ),
+        )
+        .unwrap();
+    }
+
+    fn act(&self, action: &Action) -> Outcome {
+        self.shell.act(&self.terminals, action)
+    }
+}
+
+fn starts(read: &FleetRead) -> Vec<bool> {
+    projects(read).iter().map(|p| p.starts_tmux).collect()
+}
+
+/// Each project line's `starts_tmux`, in order.
+#[cfg(target_os = "macos")]
+fn marks(lines: &[FleetLine]) -> Vec<(String, bool)> {
+    lines
+        .iter()
+        .filter_map(|line| match line {
+            FleetLine::Project { project } => Some((project.id.clone(), project.starts_tmux)),
+            FleetLine::Removed { .. } | FleetLine::Synced { .. } => None,
+        })
+        .collect()
+}
+
+/// A second fleet project beside prj_demo: prj_ops, with the same agents (tmux, by label) and its
+/// own `fleet ls` answer, which never carries `spawn_host`. Its listing.
+#[cfg(target_os = "macos")]
+fn with_ops(down: &Down) -> String {
+    let mut list: serde_json::Value = serde_json::from_str(PROJECTS).unwrap();
+    list.as_array_mut().unwrap().push(serde_json::json!({
+        "id": "prj_ops", "root": "/work/ops", "codename": "ops", "name": "ops", "pinned": false
+    }));
+    down.rig.rlx.answer("project-list", &list.to_string(), 0);
+    let ops = listing(&down.rig.server, &down.rig.manager, &down.rig.coder)
+        .replace("prj_demo", "prj_ops")
+        .replace("asq-demo", "asq-ops")
+        .replace("/work/demo", "/work/ops")
+        .replace("\"demo\"", "\"ops\"")
+        .replace("demo-app", "ops")
+        .replace("agt_", "agt_ops_");
+    down.rig.rlx.answer("fleet-ls-prj_ops", &ops, 0);
+    ops
+}
+
+/// prj_demo's listing as `down` answers it, with `spawn_host` or without (an older rlx).
+#[cfg(target_os = "macos")]
+fn demo_listing(down: &Down, spawn_host: bool) -> String {
+    let mut fleet: serde_json::Value = serde_json::from_str(&listing(
+        &down.rig.server,
+        &down.rig.manager,
+        &down.rig.coder,
+    ))
+    .unwrap();
+    if spawn_host {
+        fleet["spawn_host"] = "tmux".into();
+    }
+    fleet.to_string()
+}
+
+/// Spawn, Restart and Resume of `manager` in `project`.
+fn starts_in(project: &str) -> [Action; 3] {
+    [
+        Action::Spawn {
+            project: project.into(),
+            role: "coder".into(),
+            label: None,
+            task: None,
+            account: None,
+            prompt: None,
+        },
+        Action::Restart {
+            project: project.into(),
+            label: "manager".into(),
+        },
+        Action::Resume {
+            project: project.into(),
+            label: "manager".into(),
+        },
+    ]
+}
+
+/// Each start in `project` through `shell`, refused as the tmux rule always refused it.
+#[cfg(target_os = "macos")]
+fn refused_by(shell: &Shell, terminals: &Terminals, project: &str) {
+    for action in starts_in(project) {
+        let outcome = shell.act(terminals, &action);
+        assert_eq!(
+            (outcome.error.as_deref(), outcome.detail.as_deref()),
+            (Some("host_not_running"), Some(START_FLEET)),
+            "{action:?}"
+        );
+        assert_eq!(outcome.notice, None);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn restart(label: &str) -> Action {
+    Action::Restart {
+        project: "prj_demo".into(),
+        label: label.into(),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn resume(label: &str) -> Action {
+    Action::Resume {
+        project: "prj_demo".into(),
+        label: label.into(),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn spawn() -> Action {
+    Action::Spawn {
+        project: "prj_demo".into(),
+        role: "coder".into(),
+        label: None,
+        task: None,
+        account: None,
+        prompt: None,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn doctor_call() -> Vec<String> {
+    argv(&["--json", "doctor"])
+}
+
+/// Each action that starts an agent, refused as the tmux rule always refused it, rlx not asked.
+fn refused_as_ever(down: &Down) {
+    refused_in(down, "prj_demo");
+}
+
+/// The same in `project`.
+fn refused_in(down: &Down, project: &str) {
+    for action in starts_in(project) {
+        let outcome = down.act(&action);
+        assert_eq!(
+            (outcome.error.as_deref(), outcome.detail.as_deref()),
+            (Some("host_not_running"), Some(START_FLEET)),
+            "{action:?}"
+        );
+        assert_eq!(outcome.notice, None);
+    }
+    assert!(
+        down.rig.rlx.calls().is_empty(),
+        "{:?}",
+        down.rig.rlx.calls()
+    );
+}
+
+#[test]
+fn the_relaxed_rule_needs_macos_spawn_host_tmux_3_2_and_a_run_not_strict() {
+    let asked = std::cell::Cell::new(0);
+    let tmux = |version: Option<(u32, u32)>| {
+        let asked = &asked;
+        move || {
+            asked.set(asked.get() + 1);
+            version
+        }
+    };
+    assert!(relaxed(true, false, true, tmux(Some((3, 2)))));
+    assert!(relaxed(true, false, true, tmux(Some((3, 4)))));
+    assert!(relaxed(true, false, true, tmux(Some((4, 0)))));
+    assert_eq!(asked.get(), 3);
+    // Each one missing: the tmux rule as ever.
+    assert!(
+        !relaxed(true, false, true, tmux(Some((3, 1)))),
+        "tmux 3.1 has no -D"
+    );
+    assert!(
+        !relaxed(true, false, true, tmux(None)),
+        "an unknown tmux counts as older"
+    );
+    asked.set(0);
+    assert!(
+        !relaxed(false, false, true, tmux(Some((3, 4)))),
+        "not macOS"
+    );
+    assert!(!relaxed(true, true, true, tmux(Some((3, 4)))), "strict");
+    assert!(
+        !relaxed(true, false, false, tmux(Some((3, 4)))),
+        "no spawn_host"
+    );
+    assert_eq!(asked.get(), 0, "tmux -V is asked only once the rest hold");
+}
+
+/// macOS: with rlx caee40c4b (`spawn_host`) and tmux 3.2 or newer, Spawn, Restart and Resume of a
+/// tmux agent go while the fleet's tmux server is down. After each, once rlx answered and the
+/// server runs, doctor is asked once: the server its own, nothing to tell. Never on a read, never
+/// for Stop or Tell; tmux -V once per run.
+#[cfg(target_os = "macos")]
+#[test]
+fn on_macos_a_tmux_start_goes_with_the_server_down_and_doctor_is_asked_once_after_it() {
+    let Some(down) = down(Some("tmux 3.4"), true) else {
+        return;
+    };
+    let read = down.read();
+    assert_eq!(
+        starts(&read),
+        [true],
+        "prj_demo; prj_notes isn't in the fleet"
+    );
+    assert_eq!(down.tmux.asked(), 1);
+    for action in [restart("manager"), resume("manager"), spawn()] {
+        down.server_down();
+        let name = if matches!(action, Action::Spawn { .. }) {
+            "spawn"
+        } else {
+            "restart"
+        };
+        down.starts_the_server(name);
+        let outcome = down.act(&action);
+        assert!(outcome.ok, "{action:?}: {outcome:?}");
+        assert_eq!(outcome.notice, None, "{action:?}: the server is its own");
+        assert!(down.rig.server.alive(), "rlx started it");
+        assert_eq!(
+            down.rig.rlx.calls(),
+            [action.argv().unwrap(), doctor_call()],
+            "{action:?}: the action, then doctor once"
+        );
+        down.rig.rlx.forget();
+    }
+    // Reads ask no doctor, with the server up (the last start's) or down; Stop and Tell start
+    // nothing, so none either.
+    for _ in 0..3 {
+        assert!(down.read().server);
+    }
+    down.server_down();
+    for _ in 0..3 {
+        assert_eq!(starts(&down.read()), [true]);
+    }
+    for action in [
+        Action::Stop {
+            project: "prj_demo".into(),
+            label: "manager".into(),
+            force: false,
+        },
+        Action::Tell {
+            project: "prj_demo".into(),
+            label: "manager".into(),
+            text: "hello".into(),
+        },
+    ] {
+        let outcome = down.act(&action);
+        assert_eq!(outcome.notice, None);
+        assert_eq!(down.rig.rlx.calls(), [action.argv().unwrap()]);
+        down.rig.rlx.forget();
+    }
+    assert_eq!(down.tmux.asked(), 1, "tmux -V once per run");
+}
+
+/// macOS: an app holds the server rlx started (its fallback start): the person is told with the
+/// row's detail, and the run is strict from then on, exactly as the tmux rule always was.
+#[cfg(target_os = "macos")]
+#[test]
+fn on_macos_a_server_an_app_owns_turns_the_run_strict_and_says_so() {
+    let Some(down) = down(Some("tmux 3.4"), true) else {
+        return;
+    };
+    down.rig.rlx.answer("doctor", &doctor_app_owns(), 0);
+    down.starts_the_server("restart");
+    let outcome = down.act(&restart("manager"));
+    assert!(outcome.ok, "{outcome:?}");
+    assert_eq!(
+        outcome.notice,
+        Some(format!("rlx doctor: {APP_OWNS}")),
+        "the row's detail, as doctor's"
+    );
+    assert_eq!(
+        down.rig.rlx.calls(),
+        [restart("manager").argv().unwrap(), doctor_call()]
+    );
+    // Strict for the rest of the run: the projects say so, and every start is refused again.
+    let read = down.server_down();
+    assert_eq!(starts(&read), [false]);
+    assert_eq!(starts(&down.read()), [false]);
+    refused_as_ever(&down);
+}
+
+/// macOS: anything but a row that says the server is its own turns the run strict and is said:
+/// a row naming another process, an ok row that can't say, no row, doctor failing, doctor's
+/// answer unreadable, doctor past its limit.
+#[cfg(target_os = "macos")]
+#[test]
+fn on_macos_a_doctor_that_cant_say_the_server_is_its_own_turns_the_run_strict() {
+    let terminal = "the tmux server asq runs (pid 4242); responsible: pid 31 (sshd)";
+    let row = |status: &str, detail: &str| {
+        format!(r#"[{{"name": "fleet host tmux", "status": "{status}", "detail": "{detail}"}}]"#)
+    };
+    let cases: Vec<(String, i32, bool, String)> = vec![
+        (row("ok", terminal), 0, false, format!("rlx doctor: {terminal}")),
+        (
+            row("ok", "the tmux server asq runs (pid 4242)"),
+            0,
+            false,
+            "rlx doctor: the tmux server asq runs (pid 4242)".to_owned(),
+        ),
+        (
+            r#"[{"name": "home", "status": "ok", "detail": "~/.rlx is there"}]"#.to_owned(),
+            0,
+            false,
+            "rlx doctor has no 'fleet host tmux' row, so who owns the fleet's tmux server can't be told.".to_owned(),
+        ),
+        (
+            r#"{"error": "usage"}"#.to_owned(),
+            2,
+            false,
+            "rlx doctor failed (exit 2), so who owns the fleet's tmux server can't be told.".to_owned(),
+        ),
+        (
+            "not json".to_owned(),
+            0,
+            false,
+            "rlx doctor's answer didn't read, so who owns the fleet's tmux server can't be told.".to_owned(),
+        ),
+        (String::new(), 0, true, actions::DOCTOR_SILENT.to_owned()),
+    ];
+    for (answer, code, hang, said) in cases {
+        let Some(down) = down(Some("tmux 3.4"), true) else {
+            return;
+        };
+        down.rig.rlx.answer("doctor", &answer, code);
+        if hang {
+            down.rig.rlx.hang("doctor");
+        }
+        down.starts_the_server("restart");
+        let outcome = down.act(&resume("manager"));
+        assert!(outcome.ok, "{outcome:?}");
+        assert_eq!(outcome.notice.as_deref(), Some(said.as_str()), "{answer}");
+        assert_eq!(
+            down.rig.rlx.calls(),
+            [resume("manager").argv().unwrap(), doctor_call()]
+        );
+        down.server_down();
+        refused_as_ever(&down);
+    }
+}
+
+/// macOS: a start rlx answered while the server stayed down started nothing, so there is no host
+/// to own: no doctor, and the rule stays relaxed.
+#[cfg(target_os = "macos")]
+#[test]
+fn on_macos_a_start_that_left_the_server_down_asks_no_doctor_and_keeps_the_rule() {
+    let Some(down) = down(Some("tmux 3.4"), true) else {
+        return;
+    };
+    down.rig.rlx.answer(
+        "restart",
+        r#"{"error": "capacity_memory", "detail": "not enough memory for another agent"}"#,
+        1,
+    );
+    let outcome = down.act(&restart("manager"));
+    assert_eq!(outcome.error.as_deref(), Some("capacity_memory"));
+    assert_eq!(outcome.notice, None);
+    assert!(!down.rig.server.alive());
+    assert_eq!(down.rig.rlx.calls(), [restart("manager").argv().unwrap()]);
+    down.rig.rlx.forget();
+    assert_eq!(starts(&down.read()), [true]);
+    // And the next start still goes.
+    down.starts_the_server("spawn");
+    let outcome = down.act(&spawn());
+    assert!(outcome.ok, "{outcome:?}");
+    assert_eq!(
+        down.rig.rlx.calls(),
+        [spawn().argv().unwrap(), doctor_call()]
+    );
+}
+
+/// macOS: the relaxed rule is each project's own, from its own last answered listing. A project
+/// whose listing carried no `spawn_host` waits for the server, whatever another project's said;
+/// and a project whose next listing has none any more (an older rlx answered) waits again, even
+/// when only it was read.
+#[cfg(target_os = "macos")]
+#[test]
+fn on_macos_the_relaxed_rule_goes_by_each_project_s_own_last_listing() {
+    let Some(down) = down(Some("tmux 3.4"), true) else {
+        return;
+    };
+    with_ops(&down);
+    assert_eq!(starts(&down.read()), [true, false], "prj_demo, prj_ops");
+    refused_in(&down, "prj_ops");
+    // prj_demo's next listing has no spawn_host: read on its own (prj_ops keeps its listing).
+    down.rig
+        .rlx
+        .answer("fleet-ls", &demo_listing(&down, false), 0);
+    assert_eq!(starts(&down.read_only("prj_demo")), [false]);
+    refused_in(&down, "prj_demo");
+    assert_eq!(starts(&down.read()), [false, false]);
+}
+
+/// macOS: the same through the follow stream: each project's line is marked from its own
+/// listing, a later line without `spawn_host` takes it back, and the gate goes by the same.
+#[cfg(target_os = "macos")]
+#[test]
+fn on_macos_the_follow_stream_marks_each_project_from_its_own_listing() {
+    let Some(down) = down(Some("tmux 3.4"), true) else {
+        return;
+    };
+    let ops = with_ops(&down);
+    down.rig.rlx.stream(
+        "follow.ndjson",
+        &format!(
+            "{}\n{}\n{{\"synced\": true, \"projects\": 2}}\n",
+            follow_line(&demo_listing(&down, true)),
+            follow_line(&ops)
+        ),
+    );
+    let terminals = Arc::new(fleet_terminals(
+        down.tmux.backend(down.rig.server.socket.clone()),
+        &down.rig.rlx,
+    ));
+    let shell = Arc::new(Shell::default());
+    let (started, rx) = start_follow(&shell, &terminals);
+    assert_eq!(started, FollowStart::Following);
+    let FollowEvent::Lines { server, lines, .. } = rx.recv_timeout(LIMIT).expect("the start batch")
+    else {
+        panic!("lines first")
+    };
+    assert!(!server);
+    assert_eq!(
+        marks(&lines),
+        [("prj_demo".to_owned(), true), ("prj_ops".to_owned(), false)]
+    );
+    refused_by(&shell, &terminals, "prj_ops");
+    // prj_demo's next line has no spawn_host: its mark and its gate go back.
+    down.rig.rlx.stream(
+        "follow-0.ndjson",
+        &format!("{}\n", follow_line(&demo_listing(&down, false))),
+    );
+    let FollowEvent::Lines { lines, .. } = rx.recv_timeout(LIMIT).expect("the change") else {
+        panic!("lines")
+    };
+    assert_eq!(marks(&lines), [("prj_demo".to_owned(), false)]);
+    refused_by(&shell, &terminals, "prj_demo");
+    assert!(shell.stop_follow());
+}
+
+/// macOS: a start rlx didn't answer (let go past the action's limit, still running) with the
+/// server still down: rlx may start it later, as the app's, and nothing would check, so the run
+/// turns strict and the person is told, with no doctor. Had the server come up by then, doctor
+/// is asked as after any start.
+#[cfg(target_os = "macos")]
+#[test]
+fn on_macos_a_start_rlx_didnt_answer_with_the_server_still_down_turns_the_run_strict() {
+    let Some(silent) = down(Some("tmux 3.4"), true) else {
+        return;
+    };
+    let Some(late) = down(Some("tmux 3.4"), true) else {
+        return;
+    };
+    silent.shell.set_action_limit(Duration::from_secs(1));
+    silent.rig.rlx.hang("restart");
+    let outcome = silent.act(&restart("manager"));
+    assert_eq!(outcome.error.as_deref(), Some("no_answer"));
+    assert_eq!(outcome.notice.as_deref(), Some(actions::ACTION_SILENT));
+    assert_eq!(
+        actions::ACTION_SILENT,
+        "rlx didn't answer, so who owns the fleet's tmux server can't be told."
+    );
+    assert!(!silent.rig.server.alive());
+    assert_eq!(
+        silent.rig.rlx.calls(),
+        [restart("manager").argv().unwrap()],
+        "no doctor: there is no server to ask about"
+    );
+    silent.rig.rlx.forget();
+    assert_eq!(starts(&silent.read()), [false]);
+    refused_as_ever(&silent);
+
+    // No answer, but rlx had started the server by then: doctor is asked, and its own is fine.
+    late.shell.set_action_limit(Duration::from_secs(1));
+    late.starts_the_server("restart");
+    late.rig.rlx.hang("restart");
+    let outcome = late.act(&restart("manager"));
+    assert_eq!(outcome.error.as_deref(), Some("no_answer"));
+    assert_eq!(outcome.notice, None, "the server is its own");
+    assert!(late.rig.server.alive());
+    assert_eq!(
+        late.rig.rlx.calls(),
+        [restart("manager").argv().unwrap(), doctor_call()]
+    );
+    late.server_down();
+    assert_eq!(starts(&late.read()), [true]);
+}
+
+/// macOS: each condition missing, the tmux rule as ever (START_FLEET, rlx not asked): an rlx
+/// whose listing has no `spawn_host` (0.10.x), a tmux before 3.2, a tmux whose version can't be
+/// read. tmux -V is asked only once a listing had `spawn_host`.
+#[cfg(target_os = "macos")]
+#[test]
+fn on_macos_without_each_condition_the_tmux_rule_applies_as_ever() {
+    let Some(old_rlx) = down(Some("tmux 3.4"), false) else {
+        return;
+    };
+    assert_eq!(starts(&old_rlx.read()), [false]);
+    refused_as_ever(&old_rlx);
+    assert_eq!(
+        old_rlx.tmux.asked(),
+        0,
+        "no spawn_host: tmux is never asked"
+    );
+    drop(old_rlx);
+    for version in [Some("tmux 3.1c"), None, Some("tmux master")] {
+        let Some(down) = down(version, true) else {
+            return;
+        };
+        assert_eq!(starts(&down.read()), [false], "{version:?}");
+        refused_as_ever(&down);
+        assert_eq!(down.tmux.asked(), 1, "{version:?}: asked once, and kept");
+    }
+}
+
+/// Linux (and every OS but macOS): no responsible process to disclaim, so the tmux rule always
+/// applies, whatever rlx and tmux are. tmux -V is never asked.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn off_macos_the_tmux_rule_always_applies() {
+    let Some(down) = down(Some("tmux 3.4"), true) else {
+        return;
+    };
+    assert_eq!(starts(&down.read()), [false]);
+    down.starts_the_server("restart");
+    down.starts_the_server("spawn");
+    refused_as_ever(&down);
+    assert!(!down.rig.server.alive());
+    assert_eq!(down.tmux.asked(), 0, "tmux -V is never asked off macOS");
 }

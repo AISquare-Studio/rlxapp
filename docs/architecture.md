@@ -470,7 +470,7 @@ These are turned into one escape sequence that rebuilds the screen, the scroll r
 *Transport.* rlxd-client (rlx's own crate, pinned to rlx rc/0.11.0 at ae0b8561 until 0.11.0 is tagged) gives the home's paths, the ownership checks and the wire types. The connection itself is the app's (rlxd/conn.rs): rlxd-client's `Connection` keeps its socket private, so a view's blocked read couldn't be woken when the view closes.
 - Where: macOS and Linux connect to `<home>/run/rlxd.sock`, or `/tmp/rlxd-<uid>/<hash>.sock` when the home is nested too deep for a socket path. Windows opens `\\.\pipe\rlxd-<hash>`.
 - Before the token goes out, the socket must be this user's: a private short-socket folder, a socket this user owns, and a peer whose uid is this user's. On Windows the pipe's server must run as this user (its SID). Anything else is refused and nothing is sent.
-- `hello {token, protocol_version: 1, client: "rlx.app", client_version, role: "tui"}`, the token read from `<home>/rlxd/token`.
+- `hello {token, protocol_version: 1, client: "rlx.app", client_version, role: "tui"}`, the token read from `<home>/rlxd/token`. rlxd answers any hello it can't read with `unauthorized`, a wrong token included, so the app says "rlxd refused the connection (token or hello)" and blames neither. `incompatible_protocol` (and `invalid_params`, `invalid_request`) still says "needs rlx 0.11.0".
 - rlxd allows one stream per connection. So each open view has its own connection, which carries only its `pty.subscribe`. The requests (`status`, `pty.list`, `pty.screen`, `pty.write`, `pty.resize`) share one more. Windows' synchronous pipes serialize a handle's reads and writes, so a write never goes on a connection a reader is blocked on.
 - Closing a view shuts its socket down, which ends the blocked read at once. On Windows a synchronous pipe read can't be cancelled without `unsafe` (which the crate forbids): the view stops delivering at once, and its reader ends with the next frame.
 - On macOS and Linux a request waits at most 10 s for its reply, `hello`'s included (the limit is set as the socket connects), and a view's stream at most 10 s for its first frame (then as long as its PTY is quiet). Windows has no read timeout on a pipe, so there is no reply limit there: a hung rlxd holds a write, a list or an open until it answers or stops.
@@ -633,19 +633,23 @@ A 10 s grace covers output racing the read. So a quiet tmux fleet costs a `tmux 
 | Tell | `fleet tell --project=<id> -- <label> <text>` | the outcome |
 | Spawn | `fleet spawn --project=<id> [--label=…] [--task=…] [--account=…] [--prompt=…] <role>` | the outcome; `agent.label` or `label` to open the new agent |
 | Where new agents start | `config get fleet.host`, `config set fleet.host tmux\|rlxd` | `fleet.host` |
+| Who owns the tmux server rlx just started (macOS, the relaxed tmux rule only) | `doctor` (no project; once after such a start, killed past 15 s; never on a read) | a list of rows, exit 0 or 1 (1: some check failed); the row whose `name` is `fleet host tmux`: `status` and `detail` strings |
 
 Any other key is ignored, so rlx may add keys. A key of the wrong type fails that answer: one project's `fleet ls` with a wrong type loses that project's read (it keeps its earlier agents), so the types above are part of the contract.
 
 An outcome is the command's JSON with exit 0, or rlx's error object (`error`, `ref`, `hint`, `detail`, all strings, exit 1). The codes read:
 - `unknown_key` from `config get fleet.host`: rlx before 0.11.0, so tmux, unchangeable.
 - Exit 2 from a pause: rlx read the label as a usage error (an rlx before 0.11.0). The app's own `pause_unsupported` says "This rlx can't pause one agent; it needs rlx 0.11.0." and Pause is hidden for the run. A pause's other errors (`no_such_agent`; `fleet_error` for anything else pause refuses, a hand-over say; `fleet_unavailable` with no tmux) show as rlx wrote them: code, detail, then hint.
-- Every other code is shown as rlx wrote it: its `hint`, else its `detail`, else the code. `host_unavailable` (a spawn whose host can't be used; from rlx 0.11.0 #88 also a restart or resume, with the agent's label as `ref`) shows its hint verbatim: Spawn's at the top of its dialog, scrolled into view, and Restart's or Resume's in a toast, both whole on screen at 960x640 and 480x640. An error's toast stays until it is dismissed; any other goes after 4.5 s. `invalid_value` from `config set` shows its detail.
+- Every other code is shown as rlx wrote it: its `hint`, else its `detail`, else the code. `host_unavailable` (a spawn whose host can't be used; from rlx 0.11.0 #88 also a restart or resume, with the agent's label as `ref`) shows its hint verbatim: Spawn's at the top of its dialog, scrolled into view, and Restart's or Resume's in a toast, both whole on screen at 960x640 and 480x640. An error's toast stays until it is dismissed; any other goes after 4.5 s.
+- `invalid_value` from `config set` shows its detail when it has one. rlx caee40c4b gives none (`{"error": "invalid_value", "ref": "fleet.host"}`, for a host it doesn't know and for tmux on native Windows alike), so the core words it from `ref`: "fleet.host takes tmux or rlxd.", and on native Windows "fleet.host takes tmux or rlxd; native Windows has no tmux." (`invalid_value_text`, src-tauri/src/rlx/actions.rs).
+- A capacity refusal (`capacity_busy`: auto admission held a Spawn or Restart while the machine is busy) has only `retry_at <ISO time>` as its hint; its sentence is the detail. A hint of that form is never shown bare: the detail is, with "Try again after <the time, local>." when the time parses (`outcomeText`, src/fleet/context.ts). With no detail (rlx caee40c4b always gives one), a sentence stands in, never the bare code: "rlx is holding new agents while the machine is busy." for `capacity_busy`.
 
 **tmux calls** (every one with `-N` and the server's `-L <name>` or `-S <path>`, through the allowlist):
 - `list-panes -a -F '#{pane_id}\t#{pane_width}\t#{pane_height}\t#{pane_dead}\t#{session_name}\t#{window_name}\t#{pane_current_command}'`
 - `list-panes -a -F '#{session_name}\t#{window_activity}'` (the activity gate)
 - `list-sessions -F '#{session_id}\t#{session_name}'` (the watcher's session)
 - the watcher's `attach-session`
+- `tmux -V` (no server named, so it reaches none and starts none): the tmux's version, at most once per run, on macOS only, and only once a listing carried `spawn_host` (the relaxed tmux rule below)
 
 **rlxd calls** (through `RlxdBackend`, role `tui`, over the lazy connection: connect, ask, let go unless a view holds it):
 - `pty.list`, once per read, and only when a listing has a running rlxd agent (an rlxd row with a `pty_id`, not ended, not held). A PTY rlxd no longer lists is no target; the sizes come from it. If rlxd doesn't answer, the rows keep their targets and opening one says why.
@@ -672,10 +676,29 @@ Spawn, Restart and Resume start a process, so both the UI and the core refuse th
 - Restart and Resume start the agent again on its OWN host, whatever `fleet.host` says (rlx 0.11.0's rule). A tmux agent needs the fleet's tmux server up. An rlxd agent goes: an rlx with rlxd agents starts rlxd detached from its caller (rlx #869). The core takes each agent's host from the last listing, and refuses an agent it didn't show (`not_listed`).
 - Spawn starts on `fleet.host`: tmux needs the server up; rlxd goes. When the server is down and only the cached setting says rlxd, the core asks `config get fleet.host` again first (one call per spawn), since it may have been changed in a terminal.
 
-The refusal says "Start the fleet from a terminal first (rlx fleet spawn …)". After every action the app reads that project again. Once rlx 0.11.0 #88 is merged (every host rlx starts is disclaimed from its caller), the tmux rule can be relaxed.
+The refusal says "Start the fleet from a terminal first (rlx fleet spawn …)". After every action the app reads that project again.
+
+**The tmux rule, relaxed on macOS.** rlx caee40c4b (its #88) starts the fleet's tmux server disclaimed from its caller: `core/tmux.py` `start_disclaimed` runs `tmux -D` through posix_spawn with `responsibility_spawnattrs_setdisclaim` and `POSIX_SPAWN_SETSID` (`core/responsible.py`), so the server is its own responsible process and quitting the app that asked can't take it down. So on macOS a tmux start (Spawn on tmux, a tmux agent's Restart or Resume) goes while the server is down, and rlx starts it, when ALL hold (`relaxed`, src-tauri/src/rlx/mod.rs); otherwise the rule above, unchanged:
+- the app runs on macOS (`cfg!(target_os = "macos")`);
+- that project's own last answered listing (a read's or the follow stream's) carried a top-level `spawn_host`, which came in the same rlx change (0.10.x prints none). Another project's listing doesn't count, and a later listing without it takes it back;
+- the tmux the app resolved is 3.2 or newer (`tmux -V`, asked once per run, only on macOS and only once a listing carried `spawn_host`; one it can't read counts as older): rlx needs `-D`, and on an older tmux it starts the server as before;
+- the run isn't strict.
+
+rlx's disclaimed start is best-effort: it falls back to the old start (the caller's, one log line) when macOS lacks the private functions, tmux has no `-D`, or posix_spawn fails. So after each such start the core checks the outcome, if the server now runs: ONE `rlx --json doctor` (a read, killed past 15 s), and its `fleet host tmux` row (rlx's `services/diagnostics.py` `_host_row`: `the tmux server asq runs (pid N); responsible: own`, or the owner's name, `warn` when an app owns it).
+- `ok` with `responsible: own`: nothing to say.
+- Anything else (the row warns, names another responsible process, can't say who; no such row; doctor fails, says nothing readable, or times out): the run is strict, kept in the core (`Shell`), never cleared, so the rule above is back for the rest of the run. The outcome carries a `notice`, a whole sentence: "rlx doctor: <the row's detail>", or why there is none. The app says, in an error toast that stays until dismissed: "The fleet's tmux server may stop when rlx.app quits: restart the fleet from a terminal (rlx fleet spawn …). <notice>". The UI reads every project again then, so each project's gate comes back.
+
+If the server is still down after the action:
+- rlx answered: nothing was started, so there is nothing to own. Doctor isn't asked and the run stays as it was.
+- rlx didn't answer (let go past the action's limit, 180 s, still running): it may start the server later, through its fallback as the app's, and every later start would see the server up and check nothing. So the run turns strict, with the notice "rlx didn't answer, so who owns the fleet's tmux server can't be told." Doctor isn't asked: there is no server to ask about.
+
+The UI gates on the core's answer: every project the core builds (a read's or the follow stream's) carries `startsTmux`, the relaxed rule as the core's gate would decide it then. A tmux agent's Restart and Resume, and Spawn on tmux, wait for the server only where it is false. The core stays the authority and refuses as before where the rule doesn't apply. Ordinary reads ask rlx nothing more for it. Restart and Resume of an rlxd agent, and every Stop, Tell and Pause, are as before.
+
+Linux keeps the rule: it has no responsible process to disclaim, tmux daemonizes into its own session and rlx adds nothing, so a cgroup or scope kill of the app (a systemd user scope, say) could still reach a server rlx started from it. Native Windows has no tmux; there Settings offers rlxd only (rlx refuses `config set fleet.host tmux` with `invalid_value`).
 
 **Where new agents start** (Settings › Developer): "New agents start in: tmux / rlxd".
 - It is read from `fleet ls`'s `spawn_host`, else `config get fleet.host`, and written only by `config set`.
+- Native Windows has no tmux, so only rlxd is offered there (`app_info`'s `os` is `windows`): rlx caee40c4b refuses `config set fleet.host tmux` there with `invalid_value`. No host is offered until the app knows its OS, so tmux never shows there, even for a moment. If rlx says `fleet.host` is tmux on native Windows (set before, or by hand), the note says "rlx's fleet.host is tmux, which native Windows doesn't have: choose rlxd.", and rlxd is offered, unchecked.
 - rlx before 0.11.0 answers `unknown_key`. The choice is then disabled with "needs rlx 0.11.0".
 - An answer rlx couldn't give disables the choice only until it is asked again: after a failed `config set`, and when the window gets focus while Settings shows, once the last answer is 10 s old (the fleet's own focus staleness: each ask is an rlx process).
 

@@ -70,8 +70,21 @@ export function currentPresence(): Presence {
   return document.hasFocus() ? "focused" : "background";
 }
 
-/** rlx's answer in words: its hint verbatim when it gave one. */
+/** A capacity refusal's hint: only `retry_at <ISO time>` (rlx caee40c4b's `capacity_busy`), its sentence in the detail. */
+const RETRY_AT = /^retry_at (\S+)$/;
+
+/**
+ * rlx's answer in words: its hint verbatim when it gave one. A hint that is only `retry_at <time>`
+ * (a held Spawn or Restart, `capacity_busy`) is no sentence: the detail is said instead, with the
+ * retry time in local time when it parses.
+ */
 export function outcomeText(outcome: ActionOutcome): string {
+  const retry = outcome.hint ? RETRY_AT.exec(outcome.hint) : null;
+  if (retry) {
+    const at = Date.parse(retry[1]!);
+    const said = outcome.detail ?? (outcome.error === "capacity_busy" ? "rlx is holding new agents while the machine is busy." : "rlx is holding it for now.");
+    return Number.isNaN(at) ? said : `${said} Try again after ${new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`;
+  }
   return outcome.hint ?? outcome.detail ?? outcome.error ?? "rlx didn't say why.";
 }
 
