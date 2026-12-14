@@ -12,3 +12,12 @@
   `src/aisquare/cli/fleet.py`, rendered by typer alone with no terminal (80 columns, no colour).
   rlx itself was never run. cdf875981's usage line takes a `[label]`; v0.10.4's has options
   only, and there a bare `fleet pause` pauses the whole fleet.
+- `doctor-only-6a7c329e8-own.json`, `doctor-only-6a7c329e8-app-owns.json`,
+  `doctor-only-6a7c329e8-no-host.json`: `rlx --json doctor --only fleet-hosts` as rlx 6a7c329e8
+  prints it (`services/diagnostics.py` `doctor_only` and `_host_row`, `models.py`
+  `DoctorCheck`; the rows and words of `tests/test_doctor_only.py`): the tmux server its own
+  responsible process; an app responsible for it (the row warns); and no host running (`[]`,
+  exit 0). rlxd's row is there whenever rlxd runs, and is read past.
+- `config-set-invalid-value-6a7c329e8.json`: `rlx --json config set fleet.host screen` (exit 1)
+  as rlx 6a7c329e8 answers it off native Windows, its `detail` in rlx's own words
+  (`tests/test_app_contract.py`).

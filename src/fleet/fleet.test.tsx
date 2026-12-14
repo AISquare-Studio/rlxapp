@@ -12,9 +12,10 @@ import { browserPlatform } from "../platform/index.ts";
 import { fakeServices } from "../test/fakeServices.ts";
 import { PREVIEW_PTY } from "../terminal/backend.ts";
 import type { PreviewFleetOptions } from "./preview.ts";
-import { PAUSE_NEEDS, START_FLEET, TMUX_OWNED } from "./types.ts";
+import { CHECK_PENDING, PAUSE_NEEDS, START_FLEET, TMUX_OWNED } from "./types.ts";
 import { COPIED_MS, CopyCommand } from "./FleetScreen.tsx";
 import { outcomeText } from "./context.ts";
+import { OS_UNKNOWN_NOTE } from "../screens/Settings.tsx";
 
 vi.mock("@xterm/xterm", async () => ({ Terminal: (await import("../test/fakeXterm.ts")).FakeTerminal }));
 vi.mock("@xterm/addon-webgl", async () => ({ WebglAddon: (await import("../test/fakeXterm.ts")).FakeAddon }));
@@ -162,6 +163,25 @@ describe("Pause: one agent, where rlx pauses one", () => {
     fireEvent.click(within(nav).getByRole("button", { name: "demo-app actions" }));
     expect(screen.getByRole("menuitem", { name: "Board" })).toBeTruthy();
     expect(screen.queryByRole("menuitem", { name: /pause/i })).toBeNull();
+  });
+
+  it("isn't offered while rlx hasn't said whether it pauses one agent", async () => {
+    const { nav, canPause } = await open();
+    let said!: (yes: boolean) => void;
+    canPause.mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          said = resolve;
+        }),
+    );
+    await openAgent(nav, "coder-login");
+    await waitFor(() => expect(canPause).toHaveBeenCalledTimes(1));
+    // Asked, not answered: no Pause yet.
+    expect(menuItems("coder-login")).toEqual(["Stop…", "Restart…"]);
+    await act(async () => {
+      said(true);
+    });
+    await waitFor(() => expect(menuItems("coder-login")).toEqual(["Pause…", "Stop…", "Restart…"]));
   });
 
   it("asks once however many live agents show", async () => {
@@ -321,6 +341,9 @@ describe("an agent's actions", () => {
         fireEvent.click(screen.getByRole("button", { name: "Resume" }));
       });
       expect(acts).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        await Promise.resolve();
+      });
       expect(toastTexts()).toEqual([notice]);
       // Every project is read again at once (no `projects`: a full read), not only the one acted on.
       expect(reads.mock.calls.map(([request]) => request.projects)).toContain(undefined);
@@ -343,6 +366,65 @@ describe("an agent's actions", () => {
     expect(within(form).getByTestId("spawn-gate").textContent).toBe(START_FLEET);
     expect((screen.getByRole("button", { name: "Spawn" }) as HTMLButtonElement).disabled).toBe(true);
     expect(acts).toHaveBeenCalledTimes(1);
+  });
+
+  it("a start's outcome shows as soon as rlx answers it; the check's notice follows as its own event", async () => {
+    const said = "rlx doctor didn't answer, so who owns the fleet's tmux server can't be told.";
+    const notice = `${TMUX_OWNED} ${said}`;
+    const { nav, acts, services } = await open({ server: false, startsTmux: true, tmuxNotice: said });
+    await openAgent(nav, "reviewer-pricing");
+    // The check runs on: its verdict is held back until the test lets it go.
+    let verdictIn!: () => void;
+    const held = new Promise<void>((resolve) => {
+      verdictIn = resolve;
+    });
+    const asked = services.fleet.checked.bind(services.fleet);
+    const checked = vi.spyOn(services.fleet, "checked").mockImplementation(async (id) => {
+      await held;
+      return asked(id);
+    });
+    const reads = vi.spyOn(services.fleet, "read");
+    const successes = () => [...document.querySelectorAll(".toast--success")].map((t) => t.textContent);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    });
+    // The outcome: its toast, and its project read again, with the check still running.
+    expect(await acts.mock.results[0]!.value).toMatchObject({ ok: true, check: 1 });
+    expect(successes()).toEqual(["Resuming reviewer-pricing"]);
+    await waitFor(() => expect(reads.mock.calls.map(([request]) => request.projects)).toContainEqual([APP]));
+    expect(checked).toHaveBeenCalledWith(1);
+    expect(toastTexts()).toEqual([]);
+    expect(reads.mock.calls.map(([request]) => request.projects)).not.toContain(undefined);
+    // The row is Working now, so there is no Resume to click twice.
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Resume" })).toBeNull());
+    // The verdict: its notice, then every project read again.
+    const before = reads.mock.calls.length;
+    await act(async () => {
+      verdictIn();
+    });
+    await waitFor(() => expect(toastTexts()).toEqual([notice]));
+    await waitFor(() => expect(reads.mock.calls.slice(before).map(([request]) => request.projects)).toContain(undefined));
+    expect(acts).toHaveBeenCalledTimes(1);
+  });
+
+  it("a tmux start with the server down while a check is pending is refused, as the core refuses it", async () => {
+    const { nav, acts, services } = await open({ server: false, startsTmux: true });
+    // The UI never asks for the verdict here: the check stays pending.
+    vi.spyOn(services.fleet, "checked").mockImplementation(() => new Promise(() => {}));
+    await openAgent(nav, "reviewer-pricing");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    });
+    await openAgent(nav, "coder-rate-limit");
+    fireEvent.click(screen.getByRole("button", { name: "Restart…" }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Restart coder-rate-limit" }));
+    });
+    expect(acts).toHaveBeenCalledTimes(2);
+    const refused = await acts.mock.results[1]!.value;
+    expect(refused).toMatchObject({ ok: false, error: "check_pending" });
+    expect(refused.check ?? null).toBeNull();
+    await waitFor(() => expect(toastTexts()).toEqual([CHECK_PENDING]));
   });
 
   it("an error's toast (Restart's host_unavailable hint) stays until it is dismissed; any other goes after 4.5 s", async () => {
@@ -583,6 +665,22 @@ describe("New agents start in (fleet.host)", () => {
       expect(within(field).getByTestId("fleet-host-note").textContent).not.toContain("Windows");
       unmount();
     }
+  });
+
+  it("an app that couldn't learn its OS offers both hosts and says so; the Agents section says it too", async () => {
+    // The shell's version line is answered; Settings' asks fail.
+    let failing = 0;
+    const platform = { ...browserPlatform, appInfo: () => (failing > 0 ? (failing++, Promise.reject(new Error("no app info"))) : browserPlatform.appInfo()) };
+    const services = fakeServices({ fleet: { host: { state: "set", value: "tmux" } }, stepMs: 50 });
+    render(<App platform={platform} {...services} />);
+    const nav = await screen.findByRole("navigation", { name: "Navigation" });
+    failing = 1;
+    fireEvent.click(within(nav).getByRole("button", { name: "Settings" }));
+    const field = await screen.findByTestId("fleet-host");
+    await waitFor(() => expect(within(field).getAllByRole("radio").map((r) => (r as HTMLInputElement).value)).toEqual(["tmux", "rlxd"]));
+    await waitFor(() => expect(within(field).getByTestId("fleet-host-note").textContent).toContain(OS_UNKNOWN_NOTE));
+    expect(await screen.findByTestId("agents-where-lost")).toBeTruthy();
+    expect(failing - 1).toBe(2);
   });
 
   it("unknown: says what rlx said, and changes nothing", async () => {

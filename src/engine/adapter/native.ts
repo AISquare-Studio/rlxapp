@@ -119,6 +119,11 @@ export function nativeFleetAct(action: FleetAction): Promise<ActionOutcome> {
   return invoke<ActionOutcome>("fleet_act", { action });
 }
 
+/** The verdict of the check that followed an action (the core waits for it): a notice, or null. */
+export function nativeFleetChecked(check: number): Promise<string | null> {
+  return invoke<string | null>("fleet_checked", { check });
+}
+
 /** Whether this rlx pauses one agent (the core asks `rlx fleet pause --help` once per run). */
 export function nativeFleetCanPause(): Promise<boolean> {
   return invoke<boolean>("fleet_can_pause");

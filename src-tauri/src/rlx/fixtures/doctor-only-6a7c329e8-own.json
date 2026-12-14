@@ -1,0 +1,1 @@
+[{"name": "fleet host tmux", "status": "ok", "detail": "the tmux server asq runs (pid 4242); responsible: own", "fix": null, "ui_fix": null, "offer": null}, {"name": "fleet host rlxd", "status": "ok", "detail": "rlxd runs (pid 4343); responsible: own; stays up: rlxd holds 1 live PTY", "fix": null, "ui_fix": null, "offer": null}]

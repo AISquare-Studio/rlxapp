@@ -86,6 +86,24 @@ export function FleetProvider({ children, source: given }: { children: ReactNode
     backend.canPause().then(setCanPause, () => setCanPause(false));
   }, [backend]);
 
+  // After a start that went with the fleet's tmux server down, the core checks who owns the
+  // server on its own: its verdict, asked once the outcome is shown, is a second event.
+  const followCheck = useCallback(
+    async (check: number) => {
+      const notice = await backend.checked(check).catch(() => undefined);
+      // Not heard (the core is the judge either way): every project read again, so each gate is
+      // the core's word.
+      if (notice === undefined) return source.reread();
+      if (!notice) return;
+      // rlx started the fleet's tmux server and doctor couldn't say it is its own, or rlx didn't
+      // answer and may start it yet: the core is strict for the run now. Said until dismissed,
+      // and every project read again, so the gates the core lifted come back everywhere.
+      toast(`${TMUX_OWNED} ${notice}`, "error");
+      source.reread();
+    },
+    [backend, source, toast],
+  );
+
   const act = useCallback(
     async (action: FleetAction, done: string) => {
       const outcome = await backend.act(action).catch(failedOutcome);
@@ -94,20 +112,13 @@ export function FleetProvider({ children, source: given }: { children: ReactNode
       if (outcome.ok) toast(done, "success");
       else if (action.kind === "pause") toast(pauseFailureText(outcome), "error");
       else if (action.kind !== "spawn") toast(outcomeText(outcome), "error");
-      if (outcome.notice) {
-        // rlx started the fleet's tmux server and doctor couldn't say it is its own, or rlx didn't
-        // answer and may start it yet: the core is strict for the run now. Said until dismissed,
-        // and every project read again (this one with them), so the gates the core lifted come
-        // back everywhere.
-        toast(`${TMUX_OWNED} ${outcome.notice}`, "error");
-        source.reread();
-      } else {
-        // A paused row comes either way: the follow stream prints it, or the polled source reads.
-        source.changed(action.project);
-      }
+      // The outcome first, as soon as rlx answered: a paused row comes either way (the follow
+      // stream prints it, or the polled source reads), then the check's verdict, if one follows.
+      source.changed(action.project);
+      if (outcome.check != null) void followCheck(outcome.check);
       return outcome;
     },
-    [backend, source, toast],
+    [backend, source, toast, followCheck],
   );
 
   const host = useMemo<SpawnHost>(() => {

@@ -177,11 +177,18 @@ export function Settings({ osDark }: { osDark: boolean }) {
 function AgentsSection() {
   const { platform } = useApp();
   const [where, setWhere] = useState<{ exe: string | null; os: string; temporary: boolean } | null>(null);
+  const [lost, setLost] = useState(false);
   useEffect(() => {
     let live = true;
-    void platform.appInfo().then((info) => {
-      if (live) setWhere({ exe: info.exe, os: info.os, temporary: info.exeTemporary });
-    });
+    // Never "asking" for good: an app that couldn't say where it is says so.
+    void platform.appInfo().then(
+      (info) => {
+        if (live) setWhere({ exe: info.exe, os: info.os, temporary: info.exeTemporary });
+      },
+      () => {
+        if (live) setLost(true);
+      },
+    );
     return () => {
       live = false;
     };
@@ -191,7 +198,11 @@ function AgentsSection() {
       <h2 id="agents-title">Agents</h2>
       <div className="field" data-testid="agents-dashboards">
         <span>Let your fleet agents use dashboards</span>
-        {!where?.exe ? (
+        {lost ? (
+          <p className="muted" data-testid="agents-where-lost">
+            The app couldn't say where it is, so there is no command to copy. Open Settings again to ask again.
+          </p>
+        ) : !where?.exe ? (
           <p className="muted">Asking the app where it is…</p>
         ) : where.temporary ? (
           <TemporaryAdvice os={where.os} />
@@ -269,6 +280,11 @@ const HOSTS = [
   { id: "rlxd", label: "rlxd" },
 ] as const;
 
+/** The OS when the app couldn't say which it is (its app info failed). */
+const OS_UNKNOWN = "unknown";
+/** Said with the host picker then: both hosts are offered. */
+export const OS_UNKNOWN_NOTE = "The app couldn't tell which OS it runs on, so both hosts are offered: rlx refuses one this machine can't run.";
+
 /**
  * Where new agents start: rlx's `fleet.host`, read with `rlx config get` (or a listing's
  * spawn_host) and written with `rlx config set`, never by editing config.toml. An rlx before
@@ -276,6 +292,7 @@ const HOSTS = [
  * `config set fleet.host tmux` there (invalid_value, rlx caee40c4b), so tmux isn't offered; no
  * host is offered until the app knows its OS, so it never shows for a moment there either. A
  * fleet.host already tmux on native Windows (set before, or by hand) is said, and rlxd offered.
+ * An app that couldn't learn its OS offers both, and says so.
  */
 function FleetHostField() {
   const { hostSetting, readHost, readHostIfStale, setHost, host } = useFleet();
@@ -284,9 +301,16 @@ function FleetHostField() {
   const [os, setOs] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
-    void platform.appInfo().then((info) => {
-      if (live) setOs(info.os);
-    });
+    // Never an empty picker: an OS the app couldn't learn offers both hosts, with a note, and rlx
+    // refuses one this machine can't run in its own words (invalid_value's detail, rlx 6a7c329e8).
+    void platform.appInfo().then(
+      (info) => {
+        if (live) setOs(info.os);
+      },
+      () => {
+        if (live) setOs(OS_UNKNOWN);
+      },
+    );
     return () => {
       live = false;
     };
@@ -341,7 +365,7 @@ function FleetHostField() {
               ? `rlx didn't say: ${unknown}`
               : windows && value === "tmux"
                 ? "rlx's fleet.host is tmux, which native Windows doesn't have: choose rlxd."
-                : `rlx's fleet.host. Agents already running stay where they are.${windows ? " Native Windows has no tmux." : ""}`}
+                : `rlx's fleet.host. Agents already running stay where they are.${windows ? " Native Windows has no tmux." : os === OS_UNKNOWN ? ` ${OS_UNKNOWN_NOTE}` : ""}`}
       </p>
     </fieldset>
   );

@@ -23,6 +23,7 @@
     "allow-fleet-follow",
     "allow-fleet-unfollow",
     "allow-fleet-act",
+    "allow-fleet-checked",
     "allow-fleet-can-pause",
     "allow-fleet-board",
     "allow-fleet-host",
