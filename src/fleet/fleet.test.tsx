@@ -12,10 +12,13 @@ import { browserPlatform } from "../platform/index.ts";
 import { fakeServices } from "../test/fakeServices.ts";
 import { PREVIEW_PTY } from "../terminal/backend.ts";
 import type { PreviewFleetOptions } from "./preview.ts";
-import { CHECK_PENDING, PAUSE_NEEDS, START_FLEET, TMUX_OWNED } from "./types.ts";
+import { CHECK_PENDING, PAUSE_NEEDS, START_FLEET, TMUX_OWNED, type ActionOutcome } from "./types.ts";
 import { COPIED_MS, CopyCommand } from "./FleetScreen.tsx";
-import { outcomeText } from "./context.ts";
+import { STARTING_AGAIN, outcomeText, useFleet } from "./context.ts";
+import { FleetProvider } from "./FleetProvider.tsx";
+import { AppProvider } from "../state/AppProvider.tsx";
 import { OS_UNKNOWN_NOTE } from "../screens/Settings.tsx";
+import { VERSION_UNKNOWN } from "../shell/Shell.tsx";
 
 vi.mock("@xterm/xterm", async () => ({ Terminal: (await import("../test/fakeXterm.ts")).FakeTerminal }));
 vi.mock("@xterm/addon-webgl", async () => ({ WebglAddon: (await import("../test/fakeXterm.ts")).FakeAddon }));
@@ -407,6 +410,142 @@ describe("an agent's actions", () => {
     expect(acts).toHaveBeenCalledTimes(1);
   });
 
+  describe("an agent's Restart and Resume, from the click until rlx answers", () => {
+    const answered: ActionOutcome = { ok: true, error: null, ref: null, hint: null, detail: null, data: {} };
+    /** The next act is held until the test answers it. */
+    function holdNextAct(acts: ReturnType<typeof vi.spyOn>) {
+      let answer!: (outcome: ActionOutcome) => void;
+      let fail!: (error: Error) => void;
+      acts.mockImplementationOnce(
+        () =>
+          new Promise<ActionOutcome>((resolve, reject) => {
+            answer = resolve;
+            fail = reject;
+          }),
+      );
+      return { answer: (outcome: ActionOutcome) => answer(outcome), fail: (error: Error) => fail(error) };
+    }
+    const resumeButton = () => screen.getByRole("button", { name: "Resume" }) as HTMLButtonElement;
+    /**
+     * An agent's ⋯ menu, opened once while `check` runs on it (each item and whether it is
+     * disabled), then closed. `check` may wait: it only reads, so a wait never loops on the
+     * menu's own opening and closing.
+     */
+    async function inMenu(label: string, check: (items: () => [string, boolean][]) => Promise<void> | void) {
+      fireEvent.click(screen.getByRole("button", { name: `${label} actions` }));
+      try {
+        await check(() => screen.getAllByRole("menuitem").map((item): [string, boolean] => [item.textContent ?? "", (item as HTMLButtonElement).disabled]));
+      } finally {
+        fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+      }
+    }
+
+    it("two fast clicks on Resume send one restart; Stop stays usable, and Resume comes back once rlx answers", async () => {
+      const { nav, acts } = await open();
+      await openAgent(nav, "reviewer-pricing");
+      const held = holdNextAct(acts);
+      fireEvent.click(resumeButton());
+      fireEvent.click(resumeButton());
+      expect(acts).toHaveBeenCalledTimes(1);
+      expect(acts).toHaveBeenCalledWith({ kind: "resume", project: APP, label: "reviewer-pricing" });
+      await waitFor(() => expect(resumeButton().disabled).toBe(true));
+      expect(resumeButton().title).toBe(STARTING_AGAIN);
+      fireEvent.click(resumeButton());
+      expect(acts).toHaveBeenCalledTimes(1);
+      // Its Stop isn't held.
+      await inMenu("reviewer-pricing", (items) => expect(items()).toEqual([["Stop…", false]]));
+      await act(async () => {
+        held.answer(answered);
+      });
+      await waitFor(() => expect(resumeButton().disabled).toBe(false));
+      await act(async () => {
+        fireEvent.click(resumeButton());
+      });
+      expect(acts).toHaveBeenCalledTimes(2);
+    });
+
+    it("two calls in one tick, before React shows the first: the second sends nothing", async () => {
+      const services = fakeServices({ stepMs: 50 });
+      const acts = vi.spyOn(services.fleet, "act");
+      const results: (ActionOutcome | null)[] = [];
+      function Twice() {
+        const { startAgain } = useFleet();
+        const twice = () => {
+          for (let i = 0; i < 2; i += 1) void startAgain({ kind: "resume", project: APP, label: "reviewer-pricing" }, "Resuming reviewer-pricing").then((r) => results.push(r));
+        };
+        return (
+          <button type="button" onClick={twice}>
+            twice
+          </button>
+        );
+      }
+      render(
+        <AppProvider core={services.core} engine={services.engine} fleet={services.fleet} platform={browserPlatform} demo={services.demo}>
+          <FleetProvider>
+            <Twice />
+          </FleetProvider>
+        </AppProvider>,
+      );
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "twice" }));
+      });
+      await waitFor(() => expect(results).toHaveLength(2));
+      expect(acts).toHaveBeenCalledTimes(1);
+      expect(results[0]).toBeNull();
+      expect(results[1]).toMatchObject({ ok: true });
+    });
+
+    it("is released when the call fails, and says why", async () => {
+      const { nav, acts } = await open();
+      await openAgent(nav, "reviewer-pricing");
+      const held = holdNextAct(acts);
+      fireEvent.click(resumeButton());
+      await waitFor(() => expect(resumeButton().disabled).toBe(true));
+      await act(async () => {
+        held.fail(new Error("the app's call failed"));
+      });
+      await waitFor(() => expect(resumeButton().disabled).toBe(false));
+      expect(toastTexts().join(" ")).toContain("the app's call failed");
+      await act(async () => {
+        fireEvent.click(resumeButton());
+      });
+      expect(acts).toHaveBeenCalledTimes(2);
+    });
+
+    it("holds that agent only: a live agent's Restart in its menu is held, its Tell and Stop aren't, and another agent's Restart goes", async () => {
+      const { nav, acts } = await open();
+      await openAgent(nav, "coder-login");
+      const held = holdNextAct(acts);
+      menu("coder-login actions", "Restart…");
+      fireEvent.click(screen.getByRole("button", { name: "Restart coder-login" }));
+      expect(acts).toHaveBeenCalledTimes(1);
+      await inMenu("coder-login", async (items) => {
+        await waitFor(() => expect(items()).toContainEqual(["Restart…", true]));
+        expect(items()).toContainEqual(["Stop…", false]);
+      });
+      expect((screen.getByRole("button", { name: "Tell…" }) as HTMLButtonElement).disabled).toBe(false);
+      // Another agent, meanwhile: its Restart goes.
+      await openAgent(nav, "coder-rate-limit");
+      const restart = screen.getByRole("button", { name: "Restart…" }) as HTMLButtonElement;
+      expect(restart.disabled).toBe(false);
+      fireEvent.click(restart);
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Restart coder-rate-limit" }));
+      });
+      expect(acts).toHaveBeenCalledTimes(2);
+      expect(acts).toHaveBeenLastCalledWith({ kind: "restart", project: "prj_preview_api", label: "coder-rate-limit" });
+      // The first is still held until rlx answers it, wherever it is shown.
+      await openAgent(nav, "coder-login");
+      await inMenu("coder-login", (items) => expect(items()).toContainEqual(["Restart…", true]));
+      await act(async () => {
+        held.answer(answered);
+      });
+      await inMenu("coder-login", async (items) => {
+        await waitFor(() => expect(items()).toContainEqual(["Restart…", false]));
+      });
+    });
+  });
+
   it("a tmux start with the server down while a check is pending is refused, as the core refuses it", async () => {
     const { nav, acts, services } = await open({ server: false, startsTmux: true });
     // The UI never asks for the verdict here: the check stays pending.
@@ -668,19 +807,21 @@ describe("New agents start in (fleet.host)", () => {
   });
 
   it("an app that couldn't learn its OS offers both hosts and says so; the Agents section says it too", async () => {
-    // The shell's version line is answered; Settings' asks fail.
-    let failing = 0;
-    const platform = { ...browserPlatform, appInfo: () => (failing > 0 ? (failing++, Promise.reject(new Error("no app info"))) : browserPlatform.appInfo()) };
+    // Every ask fails: Settings' two and the About box's.
+    let failed = 0;
+    const platform = { ...browserPlatform, appInfo: () => (failed++, Promise.reject(new Error("no app info"))) };
     const services = fakeServices({ fleet: { host: { state: "set", value: "tmux" } }, stepMs: 50 });
     render(<App platform={platform} {...services} />);
     const nav = await screen.findByRole("navigation", { name: "Navigation" });
-    failing = 1;
     fireEvent.click(within(nav).getByRole("button", { name: "Settings" }));
     const field = await screen.findByTestId("fleet-host");
     await waitFor(() => expect(within(field).getAllByRole("radio").map((r) => (r as HTMLInputElement).value)).toEqual(["tmux", "rlxd"]));
     await waitFor(() => expect(within(field).getByTestId("fleet-host-note").textContent).toContain(OS_UNKNOWN_NOTE));
     expect(await screen.findByTestId("agents-where-lost")).toBeTruthy();
-    expect(failing - 1).toBe(2);
+    expect(failed).toBe(2);
+    fireEvent.click(screen.getAllByRole("button", { name: "About rlx" })[0]!);
+    await waitFor(() => expect(screen.getByTestId("about-version").textContent).toBe(`Version ${VERSION_UNKNOWN}`));
+    expect(failed).toBe(3);
   });
 
   it("unknown: says what rlx said, and changes nothing", async () => {

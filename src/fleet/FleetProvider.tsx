@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useApp } from "../state/context.ts";
 import { failureText } from "../terminal/types.ts";
-import { FleetContext, currentPresence, failedOutcome, outcomeText, pauseFailureText, type FleetContextValue, type SpawnHost } from "./context.ts";
+import { FleetContext, agentKey, currentPresence, failedOutcome, outcomeText, pauseFailureText, type FleetContextValue, type SpawnHost, type StartAgain } from "./context.ts";
 import { FollowFleetSource, REFRESH, type FleetSource } from "./source.ts";
 import { PAUSE_UNSUPPORTED, TMUX_OWNED, isLive, type FleetAction, type HostSetting } from "./types.ts";
 
@@ -121,6 +121,29 @@ export function FleetProvider({ children, source: given }: { children: ReactNode
     [backend, source, toast, followCheck],
   );
 
+  // Each agent's Restart or Resume on its way to rlx: a second click, wherever it is offered,
+  // sends nothing until rlx answers the first (a restart rlx is already running would run twice).
+  // The ref holds it at once, before React shows it; the state shows it.
+  const inFlight = useRef(new Set<string>());
+  const [starting, setStarting] = useState<ReadonlySet<string>>(() => new Set());
+  const startAgain = useCallback(
+    async (action: StartAgain, done: string) => {
+      const key = agentKey(action.project, action.label);
+      if (inFlight.current.has(key)) return null;
+      inFlight.current.add(key);
+      setStarting(new Set(inFlight.current));
+      try {
+        return await act(action, done);
+      } finally {
+        // Always released: an answer, a refusal or a call that failed.
+        inFlight.current.delete(key);
+        setStarting(new Set(inFlight.current));
+      }
+    },
+    [act],
+  );
+  const startingAgain = useCallback((project: string, label: string) => starting.has(agentKey(project, label)), [starting]);
+
   const host = useMemo<SpawnHost>(() => {
     const setValue = hostSetting?.state === "set" ? hostSetting.value : null;
     const value = (spawnHost ?? setValue) === "rlxd" ? "rlxd" : "tmux";
@@ -141,6 +164,8 @@ export function FleetProvider({ children, source: given }: { children: ReactNode
       readHostIfStale,
       setHost,
       act,
+      startAgain,
+      startingAgain,
       canPause,
       askPause,
       spawnOpen,
@@ -151,7 +176,7 @@ export function FleetProvider({ children, source: given }: { children: ReactNode
       allProjects,
       setAllProjects,
     }),
-    [source, state, backend, host, hostSetting, readHost, readHostIfStale, setHost, act, canPause, askPause, spawnOpen, liveCount, visible, allProjects],
+    [source, state, backend, host, hostSetting, readHost, readHostIfStale, setHost, act, startAgain, startingAgain, canPause, askPause, spawnOpen, liveCount, visible, allProjects],
   );
   return <FleetContext.Provider value={value}>{children}</FleetContext.Provider>;
 }
