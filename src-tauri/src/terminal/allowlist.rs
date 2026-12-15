@@ -108,7 +108,8 @@ pub const RLXD_METHODS: &[&str] = &[
     "status",
     // The PTYs, to size the rlxd agents' rows and drop the gone ones.
     "pty.list",
-    // A view's screen with its history: on open, after a lag, after the explicit resize.
+    // A view's screen with its history: on open, after a lag, after the explicit resize, and
+    // once after a size change's snapshots (anyone's resize) stop: the refetch.
     "pty.screen",
     // A view's stream: the snapshot, then pty.output and pty.exited (read_only false, so the
     // same role may type; no connection of the app's ever subscribes as app).
