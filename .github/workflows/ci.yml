@@ -29,7 +29,7 @@ env:
   # The rlx rev src-tauri/Cargo.toml pins rlxd-client to: the rlxd tests' rlxd is built from
   # it, and the "rlxd pin" step fails unless src-tauri/Cargo.lock says the same. A re-pin
   # changes Cargo.toml and this line together.
-  RLXD_REV: ae0b85617febbf98414dd5cf6d405f4d0be46b23
+  RLXD_REV: 6a989231b31fc652a20748021aaf808c81cf51ff
 
 # THE LAYOUT
 #   app     one job per OS (macOS, Windows, Linux). Each job runs:
